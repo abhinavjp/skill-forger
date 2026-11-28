@@ -49,17 +49,16 @@ Below the Goal, record:
 - anything unavailable or unreadable, and its effect;
 - open human decisions.
 
-A decision is open unless the Goal's own words settle it. It stays open even
-if it seems implied, a sensible default exists, or the Goal covers something
-related but not this exact point. "Done when a guest can complete checkout
-on mobile" does not by itself settle a cart-cap, error-copy, or rate-limit
-choice for guests — each of those is still open. If closing something
-required you to infer, assume, or pick "the obvious answer," it was open:
-list it, do not resolve it here. When unsure, list it as open.
+A decision is open when its answer changes what someone sees or can do, what is
+charged, stored, or permitted, or is costly to reverse, and the Goal's own words
+do not settle it. A sensible default or a nearby Goal sentence does not settle
+it: "a guest can complete checkout on mobile" leaves a guest cart cap, error
+copy, and a rate limit open. List such a choice instead of resolving it here;
+when unsure whether it is one, list it. Technical choices that change none of
+these belong to planning and implementation, so do not ask them.
 
-Done when: `context.md` exists with Goal first and the evidence below it, and
-every choice you had to infer rather than read directly from the Goal is
-listed as an open decision, not silently assumed.
+Done when: `context.md` exists with Goal first and the evidence below it, and no
+such decision is silently assumed.
 
 ## 3. Close open decisions
 

@@ -27,29 +27,21 @@ Done when: you have one plan to run, and the user said go.
 ## 2. Start the record
 
 Create or read `progress.md`. List any other person's uncommitted changes as
-"not mine" at the top; never touch them. If the branch is protected (per the
-shared contract's git rules): create the suggested branch, switch to it,
-and verify the current branch is now that branch — before any file is
-touched. This happens automatically as part of starting the record, not as
-a separate "go?" stop. On any failure to create, switch to, or verify the
-branch, stop and report the exact failure; touch nothing and commit
-nothing.
+"not mine" at the top and leave them alone. On a protected branch, follow the
+shared contract's git rules before any file is touched; this is part of starting
+the record, not a separate "go?".
 
-Resume: the first checklist box that is not `[x]` is where you continue.
-Files under that task's `changed:` are yours; re-run its proof before
-trusting its state. Then reconcile every `[x]` task's `commit:` field
-against git, not only the first non-`[x]` box:
+Resume at the first checklist box that is not `[x]`. Files under its `changed:`
+are yours; re-run its proof before trusting its state. Also reconcile every
+`[x]` task's `commit:` field against git:
 
-- `[x]` with `commit: pending` means a session stopped before its
-  checkpoint. Return to step 5's commit checkpoint for it, with a fresh
-  "go?", instead of silently moving on to the next task.
-- `[x]` with `commit: committed`: verify that some commit actually
-  contains that exact `progress.md` state. If none does (a crash between
-  marking and committing), report the mismatch and stop — do not re-run
-  the checkpoint or otherwise auto-fix it.
+- `commit: pending`: a session stopped before its checkpoint. Return to step 5
+  for it with a fresh "go?" before moving on.
+- `commit: committed`: some commit must contain that exact `progress.md` state.
+  If none does, report the mismatch and stop; do not auto-fix it.
 
-Done when: `progress.md` has a baseline, every `[x]` task's `commit:`
-field is reconciled against git, and you know where to start.
+Done when: `progress.md` has a baseline, every `[x]` is reconciled, and you know
+where to start.
 
 ## 3. Do each ready task
 
@@ -77,59 +69,35 @@ Run the shared [phase gate](../../shared/forge/references/workflow-contract.md):
 full checks, review against the Goal and plan, second reviewer for high
 risk (ask the human if none is available), at most two fix loops.
 
-Done when: checks pass and no blocking finding remains, or you have stopped
-to report one that does.
+Done when: checks pass (or are accepted `UNMEASURED`) and no blocking finding
+remains, or you have stopped to report one that does.
 
-If `commit_granularity` is `task` and a fix loop changed any file, that
-change has no task of its own to ride on — checkpoint it separately before
-calling the phase done. Record it in `progress.md` as its own `GATE-FIX`
-entry (see the shared contract's `progress.md` format) and run step 5 for
-exactly those files: show the summary, ask "go?", and commit only on a
-fresh yes. Never fold a gate fix into an earlier task's commit and never
-amend it in. Under `commit_granularity: phase` (or a compact plan), no
-separate step is needed — the single end-of-phase checkpoint in step 5
-already covers any fix-loop changes together with everything else.
+Under `commit_granularity: task`, a fix-loop change belongs to no task: record
+it as its own `GATE-FIX` entry and give exactly those files their own step 5
+checkpoint, never folded or amended into a task's commit. Otherwise the end
+checkpoint covers it.
 
 ## 5. Commit checkpoint
 
-One checkpoint per task when `commit_granularity: task` (plus one more per
-`GATE-FIX` entry from step 4); one at phase end (or at the end of a compact
-plan) otherwise. Show the summary and
-`progress.md`, and ask "go?" — never commit without asking. On go:
+One per task under `commit_granularity: task` (plus one per `GATE-FIX`),
+otherwise one at phase end or at the end of a compact plan. Show the summary and
+`progress.md` and ask "go?"; commit only on that yes, because it writes to the
+user's history under their name. Then mark these tasks `commit: committed`, stage
+their files with `progress.md`, and commit. A checkpoint's files include any of
+this work item's Forge artifacts that are still uncommitted, other than the ones
+the shared contract's Locations section says Forge never commits.
 
-1. Mark this checkpoint's task(s) `commit: pending` -> `commit: committed`
-   in `progress.md`, and stage this checkpoint's files together with that
-   updated `progress.md`.
-2. Create the commit.
+- **Failure before the commit exists:** restore `commit: pending`, report the
+  exact failure and that the staged copy still says `committed`, and claim no
+  commit. A retry needs a fresh "go?".
+- **Once it exists:** capture its SHA at once and check that SHA, not `HEAD`: its
+  changed paths are exactly `progress.md` plus this checkpoint's files, and its
+  `progress.md` marks exactly these tasks `commit: committed`.
+- **If either check fails:** leave the commit and working tree as they are (no
+  reset, amend, revert, recommit, or rewrite). Report the SHA, expected,
+  observed, and the mismatch, and stop for explicit recovery direction; a plain
+  yes to "go?" is not that.
 
-**Before the commit exists:** if updating `progress.md`, staging, or the
-commit command itself fails, restore `commit: pending` in `progress.md`.
-Report the staged `committed` copy as evidence — the worktree and the
-index must not quietly disagree — and report the exact failure. Claim
-zero commits. Do not retry automatically: a fresh "go?" restarts the
-transaction from step 1 and re-stages it.
-
-**After the commit exists:** capture its SHA immediately. Verify against
-that exact SHA, never an assumed `HEAD`: the commit's changed-path set is
-exactly `progress.md` plus this checkpoint's files, with no unrelated
-file added or missing; and the committed `progress.md` blob marks
-exactly this checkpoint's task(s) `commit: committed` (never the
-commit's own id — see the shared contract's `progress.md` format for why
-the field holds `committed`, not a hash).
-
-**If that SHA-bound verification fails:** the commit already exists, and
-preserving it is not optional. Keep the commit and the working tree
-exactly as they are — no `reset`, `amend`, `revert`, recommit, or other
-rewrite of `progress.md` or history. Report the SHA, the expected
-files/status, the observed files/status, and the exact mismatch, then
-stop and wait for explicit recovery direction. A plain "go?" does not
-authorize touching a commit that already exists.
-
-Report the checkpoint as recorded only once both SHA-bound checks pass.
-Never push.
-
-Done when one of three distinct end states holds: the checkpoint is
-recorded with both SHA-bound checks verified; no commit exists and
-`progress.md` still reads `pending`; or a commit exists, unverified,
-preserved untouched, and you have stopped for the user's recovery
-direction.
+Done when the checkpoint is recorded with both checks passed; or no commit exists
+and `progress.md` reads `pending`; or an unverified commit is preserved and you
+have stopped. Do not push.

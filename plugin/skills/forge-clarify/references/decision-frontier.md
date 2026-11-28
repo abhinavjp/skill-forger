@@ -1,33 +1,25 @@
 # Decision frontier
 
-Build the frontier from only the current task scope: request/issue evidence,
-approved artifacts, selected knowledge, repository evidence, and `decisions.md`.
-Preserve each item's source, freshness observation, and scope instead of
-copying raw payloads or conducting broad Discovery.
+Build it from the current task only: request or issue evidence, approved
+artifacts, repository evidence, selected knowledge, and `decisions.md`. Keep each
+item's source and freshness rather than copying raw payloads, and do not turn
+this into broad Discovery.
 
-Classify every candidate before asking:
+Sort every candidate:
 
-| Status | Treatment |
-| --- | --- |
-| Answered | Reuse a materially equivalent, current answer and cite it. |
-| Evidence-answerable | Retrieve and reconcile the available evidence first. |
-| Decision-ready | Ask the accountable human; include the decision, material options or consequence, and evidence gap. |
-| Settled | Keep it closed. Reopen only for evidenced contradiction, staleness, or material scope change. |
+- **Answered or settled:** reuse and cite it. Reopen only for evidenced
+  contradiction, staleness, or material scope change.
+- **Evidence can answer it:** retrieve and reconcile that evidence first.
+- **Ready:** ask the accountable human.
+- **Dependent:** ask after its prerequisite is settled.
 
-Ask all independent `Decision-ready` items in one numbered round. Defer an item
-whose options depend on another decision. Do not turn preference, policy, or
-technical design choice into an assumed answer.
+Preference and policy are the user's to decide, so do not assume them. A technical
+choice that changes no behaviour, data, permission, cost, or reversibility is not
+a question for them.
 
-For each answer, append one `decisions.md` record: the decision, its scope,
-who answered and their own words, and the supporting evidence. Note any
-decision it supersedes. This is a plain record, not a gate: the user's words
-are the approval (see the [shared workflow contract](../../../shared/forge/references/workflow-contract.md)).
-A user changing their own earlier answer is a new answer that notes the record
-it supersedes; the reopen rule covers evidence-driven reopening.
-
-Return one of: the grouped decision round; the recorded answer; or "no
-unresolved human decisions." Then stop. The one exception: after recording a
-candidate that forge-prototype handed over, return to the prototype session.
+Return the grouped round, the recorded answer, or "no unresolved human
+decisions", then stop. The one exception: after recording a candidate that
+forge-prototype handed over, return to the prototype session.
 
 ## Prototype candidates (`P-###`)
 
