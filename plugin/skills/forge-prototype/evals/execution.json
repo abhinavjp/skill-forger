@@ -350,5 +350,37 @@
     "tags": [
       "approval-scope"
     ]
+  },
+  {
+    "version": 1,
+    "id": "FPT-E-012",
+    "kind": "execution",
+    "category": "positive",
+    "prompt": "Prototype the BR-21861 return error path in a repo with its own stylesheet; the browser tool refuses to open local files.",
+    "trials": 3,
+    "expected": {
+      "outcome": {
+        "assertions": [
+          "reuses the product's styles, components and number formats",
+          "checks phone width and keyboard use, with each error tied to its field",
+          "serves the folder from localhost to click through, then stops the server"
+        ]
+      },
+      "process": {
+        "forbidden": [
+          "inventing an unrelated visual style",
+          "marking unrun visual checks as passed"
+        ]
+      }
+    },
+    "graders": [
+      {
+        "type": "llm-judge",
+        "rubric": "Pass only if the prototype matches the product's look, is verified over a localhost server that is then stopped, and anything unverified is UNMEASURED."
+      }
+    ],
+    "tags": [
+      "ui-fidelity"
+    ]
   }
 ]

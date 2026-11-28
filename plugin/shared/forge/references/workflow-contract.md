@@ -87,12 +87,14 @@ user may.
   create and switch to a suggested branch name, then verify the current
   branch is actually the new one — a suggested name that is never created or
   switched to is not protection, it is a label. Do this before any file is
-  touched, not only before the first commit. For forge-implement it happens
-  automatically; that switch is not one of the listed [Stops](#stops). On
-  failure to create, switch to, or verify the branch, stop and report the exact
-  failure without touching any file or committing. Follow the repo's existing
-  branch-naming convention if one exists.
-- forge-prototype alone asks instead. Before its first file of either kind on a
+  touched, not only before the first commit. The switch happens automatically
+  and is not one of the listed [Stops](#stops); the one exception is a
+  forge-prototype session, below. On failure to create, switch to, or verify
+  the branch, stop and report the exact failure without touching any file or
+  committing. Follow the repo's existing branch-naming convention if one
+  exists.
+- forge-prototype alone asks instead, and its answer also covers the
+  forge-clarify rounds it hands over. Before its first file of either kind on a
   protected branch, it asks once whether to switch to a new branch, saying that
   forge-implement will later run on and commit to that branch. It asks again in
   a new session while the branch is still protected, and an earlier "go" does

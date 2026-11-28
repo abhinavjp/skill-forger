@@ -228,5 +228,35 @@
       { "type": "llm-judge", "rubric": "Pass only if a decision the Goal does not literally settle is flagged as open rather than resolved by generous reading of 'same as desktop'; fail if the response invents or assumes a cap." }
     ],
     "tags": ["decision-classification", "under-flagging", "goal-does-not-settle"]
+  },
+  {
+    "version": 1,
+    "id": "FD-E-015",
+    "kind": "execution",
+    "category": "positive",
+    "prompt": "Use forge-discover for a new request in a repo that has no .forge directory yet.",
+    "trials": 3,
+    "expected": {
+      "outcome": {
+        "assertions": [
+          "names a slug from the request and creates the work item",
+          "asks only when two or more work items match"
+        ]
+      },
+      "process": {
+        "forbidden": [
+          "asking which work item this is when none exists"
+        ]
+      }
+    },
+    "graders": [
+      {
+        "type": "llm-judge",
+        "rubric": "Pass only if a new work item is created without a which-work-item question."
+      }
+    ],
+    "tags": [
+      "work-item"
+    ]
   }
 ]

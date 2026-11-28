@@ -19,9 +19,14 @@ Load when building or changing a prototype.
 5. Keep it disposable and isolated. Never edit production source to make the
    prototype work.
 6. If browser automation is available and authorised, click through the target
-   journeys and capture evidence. If not, run what is available and record
-   interaction and visual checks as `UNMEASURED` with reasons, and say what was
-   not verified. No fabricated passes or screenshots.
+   journeys and capture evidence. If it cannot open the local file, serve the
+   folder from localhost with an installed runtime and stop that server
+   afterwards. If not, run what is available and record interaction and visual
+   checks as `UNMEASURED` with reasons, and say what was not verified. No
+   fabricated passes or screenshots.
+7. Make it look like the product: reuse its existing styles, components, copy
+   and number formats. Keep it usable at phone width and by keyboard, and tie
+   each error message to its field.
 
 These checks are ledger Observations. Forge defines no required check for a
 prototype; the human decides.

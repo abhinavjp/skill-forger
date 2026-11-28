@@ -18,8 +18,8 @@ beyond this — send any other open human decision to
 [forge-clarify](../forge-clarify/SKILL.md) instead of asking it here.
 
 Name the work item slug from the request. Match it against any existing
-`.forge/<slug>/` before creating a new one; 0 or 2+ matches means ask which
-work item this is.
+`.forge/<slug>/`: with none, create it; with 2+ matches, ask which work item
+this is.
 
 Done when: you can write the Goal in the user's own words.
 
