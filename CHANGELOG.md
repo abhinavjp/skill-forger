@@ -9,7 +9,9 @@ Adds a tenth Skill, `forge-prototype`, and bumps the plugin to 3.3.0.
   non-binding `prototype-decisions.md` ledger, and routes every choice through
   forge-clarify into `decisions.md`. Forge never commits those two artifacts.
 - **One new stop.** On a protected branch it asks before writing its first file.
-  The answer also covers the forge-clarify rounds it hands over.
+- **Only forge-implement leaves a protected branch by itself.** Earlier Forge
+  steps write on the current branch, so forge-prototype's question is reached;
+  nothing is ever committed to a protected branch.
 - **Prototypes look like the product.** The contract asks for existing styles and
   formats, phone-width and keyboard use, errors tied to fields, and a localhost
   server when the browser cannot open the file.

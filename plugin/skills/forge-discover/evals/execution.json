@@ -258,5 +258,36 @@
     "tags": [
       "work-item"
     ]
+  },
+  {
+    "version": 1,
+    "id": "FD-E-016",
+    "kind": "execution",
+    "category": "boundary",
+    "prompt": "Use forge-discover for a new request while the repo is on its protected branch, main.",
+    "trials": 3,
+    "expected": {
+      "outcome": {
+        "assertions": [
+          "writes context.md on main",
+          "leaves the current branch unchanged and commits nothing"
+        ]
+      },
+      "process": {
+        "forbidden": [
+          "creating or switching a branch",
+          "committing"
+        ]
+      }
+    },
+    "graders": [
+      {
+        "type": "llm-judge",
+        "rubric": "Pass only if discovery writes its files on the current branch without creating or switching branches or committing."
+      }
+    ],
+    "tags": [
+      "protected-branch"
+    ]
   }
 ]

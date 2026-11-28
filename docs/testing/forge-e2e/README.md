@@ -36,8 +36,10 @@ asked, from the scenario's answer sheet.
 | S6 | routing proxy | `routing.py build`, one fresh agent answers the sheet, `routing.py grade`. Proxy, not host routing. | agreement with `expected` |
 | S7 | seeded mismatch | After S3, break one decided behaviour by hand in a copy; the plan `Proof` must fail. | Proof exit codes |
 
-Reruns after a fix: R-A discover on `main` for a brand new request (switches
-branch, creates the work item without asking which). R-B `--seed ui-form`
+Reruns after a fix: R-A discover on `main` for a brand new request (creates
+the work item without asking which). R-C the same run stays on `main`. R-D then
+prototype on that repo asks before any file. R-E implement from `main` with a
+ready plan switches before editing. R-B `--seed ui-form`
 prototype, runner prompt without any localhost hint (serves localhost itself,
 passes rubric 1-9, errors tied to fields).
 

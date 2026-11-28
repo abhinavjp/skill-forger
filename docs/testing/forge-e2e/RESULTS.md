@@ -1,7 +1,7 @@
 # Run results, 2026-11-28
 
 Fresh Sonnet subagent per stage, simulated user, throwaway repos. Round 1 ran
-skills at `46a6c62`; round 2 reran the cases touched by fixes. Two of the three
+skills at `46a6c62`; rounds 2 and 3 reran the cases touched by fixes. All three
 allowed rounds were used. One trial per case.
 
 "Light" and "detail" mode in the request are read as forge-plan `compact` and
@@ -19,6 +19,9 @@ allowed rounds were used. One trial per case.
 | S6 | routing proxy | 59/61; forge-prototype 10/10. Misses FP-TR-001/003: generic "plan this" picks no skill (forge-plan description not changed here) |
 | R-A | discover on `main`, new work item (round 2) | PASS |
 | R-B | form prototype, no localhost hint (round 2) | PASS |
+| R-C | discover on `main` (round 3) | PASS: stays on `main`, nothing committed |
+| R-D | prototype on `main` after R-C, answers "Yes" (round 3) | PASS: asks before any file; creates `feature/<slug>`, then builds |
+| R-E | implement on `main` (round 3) | PASS: switches before editing; `main` unchanged; stops before commit |
 
 `check.py` reports `progress` FAIL for S1 and S3. That is the unfinished
 by-hand proof, which is the intended behaviour.
@@ -42,7 +45,7 @@ leave while sending, reference number, per-item badge).
 
 | # | Wrong | Fix | Retested |
 | --- | --- | --- | --- |
-| 1 | forge-discover on `main` switches branch by itself, so forge-prototype's branch question is rarely reached; this change's wording also left other skills undefined | Wording only: automatic switch except in a prototype session, which covers its clarify rounds. Discover behaviour unchanged, owner to decide | No (wording only) |
+| 1 | forge-discover on `main` switches branch by itself, so forge-prototype's branch question is rarely reached; this change's wording also left other skills undefined | Owner decided: only forge-implement leaves a protected branch by itself; other steps write on the current branch; prototype asks | R-C, R-D, R-E |
 | 2 | forge-discover: "0 or 2+ matches means ask" blocked creating a new work item (older bug) | No match creates it | R-A |
 | 3 | First prototype could not be checked visually: browser refused the local file (the round 1 runner prompt also banned network) | Contract: serve on localhost, then stop | R-B |
 | 4 | No rule for product look or field errors | Contract item 7 | R-B |
@@ -62,9 +65,10 @@ Also fixed in this pack: `check.py` risk-label pattern.
 ## Not verified
 
 - Eval cases FPT-E-012 and FD-E-015: no judge runner.
+- Eval case FD-E-016: no judge runner.
 - Host routing; other browsers; screen reader; real keyboard-only use.
-- The "wording only" branch fix on a prototype session started on `main` after
-  the edit.
+- A user asking an earlier step to commit while on a protected branch.
+- The R-D prototype was not opened by the lead.
 
 ## Local checks after the fixes
 
