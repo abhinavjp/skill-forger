@@ -99,7 +99,10 @@ plan) otherwise. Show the summary and
 
 1. Mark this checkpoint's task(s) `commit: pending` -> `commit: committed`
    in `progress.md`, and stage this checkpoint's files together with that
-   updated `progress.md`.
+   updated `progress.md`. A checkpoint's files include this work item's
+   still-uncommitted Forge artifacts, except those the shared contract's
+   Locations section says Forge never commits, another phase's `progress.md`,
+   and anything listed as "not mine".
 2. Create the commit.
 
 **Before the commit exists:** if updating `progress.md`, staging, or the

@@ -19,13 +19,16 @@ Adds a tenth Skill, `forge-prototype`, and bumps the plugin to 3.3.0.
   matches.
 - **"Looks good" in a prototype review** continues the review and records no
   decision. Approval elsewhere is unchanged.
+- **Fix:** forge-implement's commit checkpoint includes the work item's
+  still-uncommitted Forge files, which the earlier wording left ambiguous. The
+  ledger and `prototype/` stay uncommitted.
 - **Edits to existing Skills.** forge-discover records a UI prototype
   assessment and leaves a "prototype first" decision open while closing the
   others; forge-clarify reads uncited ledger entries and records a chosen or
   dropped question with a behaviour line and `Source: P-###`; forge-spec is
   not ready while a ledger entry has no citing decision. The shared contract
-  counts such an entry as an open decision. forge-plan and forge-implement are
-  unchanged.
+  counts such an entry as an open decision. forge-plan is unchanged;
+  forge-implement changes only by the commit checkpoint fix.
 - **Why its own Skill.** A forge-spec subsection would mix building with
   specifying, and a generic prototype skill lives outside this repository, so
   it cannot own `.forge` artifacts or the clarify handoff. The extra catalog
