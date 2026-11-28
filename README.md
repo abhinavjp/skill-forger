@@ -70,6 +70,17 @@ duplicate, conflicting Skill entries. Each guide states its route's own uninstal
 
 ## Validate the plugin
 
+There is no hosted CI. Run the checks on your machine before merging, on your
+default Python and on 3.8, the oldest version supported:
+
+```bash
+python packaging/run_local_checks.py
+uv run --no-project --python 3.8 packaging/run_local_checks.py
+```
+
+`uv` downloads Python 3.8 if it is missing; without `uv`, run the script with
+any 3.8 interpreter. For the package validator alone:
+
 ```bash
 python packaging/validate_plugin.py
 ```

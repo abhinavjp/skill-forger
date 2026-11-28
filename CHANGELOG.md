@@ -29,6 +29,8 @@ Adds a tenth Skill, `forge-prototype`, and bumps the plugin to 3.3.0.
   not ready while a ledger entry has no citing decision. The shared contract
   counts such an entry as an open decision. forge-plan is unchanged;
   forge-implement changes only by the commit checkpoint fix.
+- **Checks run locally.** The GitHub Actions workflow is removed;
+  `packaging/run_local_checks.py` runs its checks and the Forge eval checks.
 - **Why its own Skill.** A forge-spec subsection would mix building with
   specifying, and a generic prototype skill lives outside this repository, so
   it cannot own `.forge` artifacts or the clarify handoff. The extra catalog
