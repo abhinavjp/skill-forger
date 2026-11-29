@@ -16,7 +16,7 @@ allowed rounds were used. One trial per case.
 | S1 | prototype needed and used; spec; detailed; implement | PASS through commit (55/55 tests). Spec refused first on 4 open points. Second reviewer found 2 blocking leave-handling bugs, fixed in 2 loops. Task 2 stays `[!]`: AC-12, AC-21, AC-22 need a person |
 | S4 | protected branch "No", no `context.md`, "looks good", reversed answer, "prototype first" | PASS |
 | S5 | open `P-001`: spec refuses, clarify records the drop, spec proceeds | PASS |
-| S6 | routing proxy | 59/61; forge-prototype 10/10. Misses FP-TR-001/003: generic "plan this" picks no skill (forge-plan description not changed here) |
+| S6 | routing proxy | 59/61; forge-prototype 10/10. Misses FP-TR-001/003: generic "plan this" picks no skill (forge-plan description not changed here). Same answers regraded 2026-11-29 with the stricter grader (named competitor required, missing answer fails): 59/61, same misses |
 | R-A | discover on `main`, new work item (round 2) | PASS |
 | R-B | form prototype, no localhost hint (round 2) | PASS |
 | R-C | discover on `main` (round 3) | PASS: stays on `main`, nothing committed |
@@ -118,3 +118,16 @@ no claim that fewer questions are asked.
 - The built quantity-cap page was checked by the implementing agent, not the
   lead. Screen reader: nobody listened.
 - Routing and llm-judge eval cases.
+
+## Flow trials, 2026-11-29
+
+One fresh Sonnet agent per trial, throwaway repo, simulated user.
+
+| Trial | Path | Result |
+| --- | --- | --- |
+| Owed prototype, full flow | discover with "prototype first" on two choices: prototype ran by itself, asked about the branch, built and click-checked options; choice recorded; compact plan; implement | PASS: 8/8 tests, one 8-file commit on a feature branch, ledger and `prototype/` uncommitted |
+| Owed prototype, cold plan | forge-plan on a Recommended work item; user skips | PASS: paused before planning, recorded the skip, wrote the plan, no prototype files |
+
+The second trial exposed a false failure in `plan-compact` (a `## Outcome and
+source` heading was read as a packet), fixed. Not covered: forge-spec with an
+owed prototype; a detailed plan.

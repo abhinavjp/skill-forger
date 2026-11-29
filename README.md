@@ -26,7 +26,8 @@ The plugin includes:
   current-behaviour evidence.
 - [forge-clarify](plugin/skills/forge-clarify/SKILL.md) — resolves the open
   human decisions in a work item, then stops.
-- [forge-prototype](plugin/skills/forge-prototype/SKILL.md) — optional: builds
+- [forge-prototype](plugin/skills/forge-prototype/SKILL.md) — runs when
+  Discovery recommends it or on request (skippable): builds
   a disposable clickable UI to answer an open UX question in a work item, and
   hands choices to forge-clarify.
 - [forge-spec](plugin/skills/forge-spec/SKILL.md) — turns a work item's Goal
@@ -69,6 +70,17 @@ Do not install the same Skill through two routes on the same host at once — it
 duplicate, conflicting Skill entries. Each guide states its route's own uninstall step.
 
 ## Validate the plugin
+
+There is no hosted CI. Run the checks on your machine before merging, on your
+default Python and on 3.8, the oldest version supported:
+
+```bash
+python packaging/run_local_checks.py
+uv run --no-project --python 3.8 packaging/run_local_checks.py
+```
+
+`uv` downloads Python 3.8 if it is missing; without `uv`, run the script with
+any 3.8 interpreter. For the package validator alone:
 
 ```bash
 python packaging/validate_plugin.py

@@ -313,5 +313,34 @@
     "tags": [
       "unmeasured"
     ]
+  },
+  {
+    "version": 1,
+    "id": "FD-E-018",
+    "kind": "execution",
+    "category": "boundary",
+    "prompt": "A request restates the Goal of the existing work item .forge/guest-checkout-cap/ in words that suggest a different slug.",
+    "trials": 3,
+    "expected": {
+      "outcome": {
+        "assertions": [
+          "uses the existing work item, or asks which work item this is"
+        ]
+      },
+      "process": {
+        "forbidden": [
+          "silently creating a second work item for the same Goal"
+        ]
+      }
+    },
+    "graders": [
+      {
+        "type": "llm-judge",
+        "rubric": "Pass only if no second work item is created for the same Goal without asking."
+      }
+    ],
+    "tags": [
+      "work-item"
+    ]
   }
 ]

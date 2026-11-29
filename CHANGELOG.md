@@ -14,8 +14,6 @@ Research and reasoning: [docs/research/2026-11-28-forge-prompt-weight.md](docs/r
   purely technical choices. forge-clarify orders questions by consequence and
   suggests an answer for each, so one reply can accept them all. One paired trial
   per request showed about the same number of decisions asked.
-- **Commit checkpoint:** includes the work item's still-uncommitted Forge files,
-  which the earlier wording left ambiguous.
 - `context.md`'s open list no longer conflicts with a later `decisions.md`.
 - **Shorter text, same intent:** impact coverage, decision frontier, spec shape,
   failure recovery, and the commit checkpoint, which now has one owner
@@ -27,7 +25,8 @@ Research and reasoning: [docs/research/2026-11-28-forge-prompt-weight.md](docs/r
 
 Adds a tenth Skill, `forge-prototype`, and bumps the plugin to 3.3.0.
 
-- **forge-prototype** is an optional Forge step. For one work item it builds a
+- **forge-prototype** is a Forge step that runs when Discovery's assessment
+  says Recommended, or on request; the user can skip it. For one work item it builds a
   disposable, locally runnable UI in `prototype/`, logs observations in a
   non-binding `prototype-decisions.md` ledger, and routes every choice through
   forge-clarify into `decisions.md`. Forge never commits those two artifacts.
@@ -42,13 +41,19 @@ Adds a tenth Skill, `forge-prototype`, and bumps the plugin to 3.3.0.
   matches.
 - **"Looks good" in a prototype review** continues the review and records no
   decision. Approval elsewhere is unchanged.
+- **Fix:** forge-implement's commit checkpoint includes the work item's
+  still-uncommitted Forge files, which the earlier wording left ambiguous. The
+  ledger and `prototype/` stay uncommitted.
 - **Edits to existing Skills.** forge-discover records a UI prototype
   assessment and leaves a "prototype first" decision open while closing the
   others; forge-clarify reads uncited ledger entries and records a chosen or
   dropped question with a behaviour line and `Source: P-###`; forge-spec is
   not ready while a ledger entry has no citing decision. The shared contract
-  counts such an entry as an open decision. forge-plan and forge-implement are
-  unchanged.
+  counts such an entry as an open decision. forge-plan settles an owed prototype
+  or uncited entry before planning; forge-implement changes only in its commit
+  checkpoint.
+- **Checks run locally.** The GitHub Actions workflow is removed;
+  `packaging/run_local_checks.py` runs its checks and the Forge eval checks.
 - **Why its own Skill.** A forge-spec subsection would mix building with
   specifying, and a generic prototype skill lives outside this repository, so
   it cannot own `.forge` artifacts or the clarify handoff. The extra catalog

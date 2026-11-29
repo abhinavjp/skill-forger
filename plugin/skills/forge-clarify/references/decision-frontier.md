@@ -33,6 +33,7 @@ so ask. The record must stand alone, because the ledger is non-binding:
 - `Behaviour:` one line stating the chosen behaviour, or
   `none (question dropped)`;
 - the evidence, carrying the reason for any check that was only `UNMEASURED`;
-- `Source: P-###`, a pointer only.
+- `Source:` every `P-###` for this question (an entry and those it replaces),
+  comma-separated on one line; a pointer only.
 
 Add no other ids or statuses.

@@ -80,12 +80,14 @@ checkpoint covers it.
 ## 5. Commit checkpoint
 
 One per task under `commit_granularity: task` (plus one per `GATE-FIX`),
-otherwise one at phase end or at the end of a compact plan. Show the summary and
+otherwise one at phase end or at the end of a compact plan. A checkpoint's files
+include this work item's still-uncommitted Forge artifacts, except those the
+shared contract's Locations section says Forge never commits, another phase's
+`progress.md`, and anything listed as "not mine"; a `GATE-FIX` checkpoint holds
+only its own files. Show the summary, the files to be committed, and
 `progress.md` and ask "go?"; commit only on that yes, because it writes to the
-user's history under their name. Then mark these tasks `commit: committed`, stage
-their files with `progress.md`, and commit. A checkpoint's files include any of
-this work item's Forge artifacts that are still uncommitted, other than the ones
-the shared contract's Locations section says Forge never commits.
+user's history under their name. Then mark these tasks `commit: committed`,
+stage the checkpoint's files with `progress.md`, and commit.
 
 - **Failure before the commit exists:** restore `commit: pending`, report the
   exact failure and that the staged copy still says `committed`, and claim no

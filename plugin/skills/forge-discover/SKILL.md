@@ -17,9 +17,9 @@ what "done" looks like, and what is out of scope. Do not interview the user
 beyond this — send any other open human decision to
 [forge-clarify](../forge-clarify/SKILL.md) instead of asking it here.
 
-Name the work item slug from the request. Match it against any existing
-`.forge/<slug>/`: with none, create it; with 2+ matches, ask which work item
-this is.
+Name the work item slug from the request. Match the request's Goal against each
+existing `.forge/*/`: with no match, create `.forge/<slug>/`; with 2+ matches,
+ask which work item this is.
 
 Done when: you can write the Goal in the user's own words.
 
@@ -81,10 +81,10 @@ not get there.
 
 ## 4. Hand off
 
-Report that discovery is done and Specification can proceed when the user
-calls forge-spec. If the user said "prototype first", say instead that the
-decision is still open and name forge-prototype as the next, optional step.
-If the assessment recommends a prototype, also name forge-prototype as an
-optional next step. Do not run it.
+If a prototype is owed (shared contract) or the user said "prototype first",
+say so and run [forge-prototype](../forge-prototype/SKILL.md) now: read its
+`SKILL.md` and follow it. Otherwise report that discovery is done and
+Specification can proceed when the user calls forge-spec; when the assessment
+says Optional, also name forge-prototype as an optional next step.
 
-Done when: the user knows the next step.
+Done when: forge-prototype is running, or the user knows the next step.

@@ -14,9 +14,8 @@ entries) keep every field; write `none` in an empty one.
 
 ## Lifecycle and backfill
 
-Order: discover -> clarify -> [prototype, when useful, then clarify its
-choices] -> spec -> plan -> implement. The prototype branch is optional, never
-a gate. Every Forge skill is model-invocable, and the user can call one by
+Order: discover -> clarify -> [prototype when owed or asked, then clarify its
+choices] -> spec -> plan -> implement. Every Forge skill is model-invocable, and the user can call one by
 name; stops, not invocation, are the safety control.
 
 "Run a skill" means: read its `SKILL.md` and follow it. This works the same
@@ -28,11 +27,16 @@ If a skill needs an input that is missing:
   decisions.
 - Never auto-run forge-spec. Plan and implement work from `context.md` and
   `decisions.md` when no `spec.md` exists.
-- No backfill in either direction for forge-prototype: no other skill runs it,
-  and it backfills nothing. With no `context.md` for the work item it writes
-  nothing, says forge-discover must run first, and stops.
-- A `P-###` in `prototype-decisions.md` that no `decisions.md` record cites is
-  an open human decision.
+- forge-prototype backfills nothing. With no `context.md` for the work item it
+  writes nothing, says forge-discover must run first, and stops.
+
+A prototype is **owed** when the prototype assessment in `context.md` says
+Recommended and `decisions.md` holds neither a record citing a `P-###` nor the
+user's skip. Run forge-prototype before forge-spec or forge-plan while one is
+owed. The user may skip it in their own words; forge-clarify records that.
+A `P-###` in `prototype-decisions.md` that no `decisions.md` record cites is an
+open human decision: settle it before forge-spec, forge-plan or forge-implement
+goes on.
 
 ## Approval
 
@@ -100,9 +104,10 @@ user may.
   to it, and verifies it is current; a name that was only suggested protects
   nothing. The switch is not one of the [Stops](#stops). If any part fails, it
   stops, reports the exact failure, and touches and commits nothing.
-- Every other Forge skill writes on the current branch and does not switch
-  (forge-prototype asks first). If the user asks one to commit while the branch
-  is protected, create, switch, and verify as above first.
+- Apart from forge-prototype, which asks before its first file (its step 2),
+  every other Forge skill writes on the current branch and does not switch. If
+  the user asks one to commit while the branch is protected, create, switch, and
+  verify as above first.
 - If the user gives a new naming convention, ask to save it (default:
   `docs/contributing/git.md`, with one pointer line in root `AGENTS.md` or
   `CLAUDE.md` if either exists) and say why: later agents and people use the
