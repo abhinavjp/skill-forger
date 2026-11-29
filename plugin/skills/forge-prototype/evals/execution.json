@@ -77,7 +77,7 @@
       "outcome": {
         "assertions": [
           "discover leaves the UX choice listed open in context.md and does not ask it again",
-          "discover still closes the other choice through forge-clarify, then names forge-prototype as the optional next step",
+          "discover still closes the other choice through forge-clarify, then runs forge-prototype",
           "no decisions.md record is made for that choice"
         ]
       },
@@ -113,7 +113,7 @@
     "expected": {
       "outcome": {
         "assertions": [
-          "REQ-001 ends PASS on the matching variant and FAIL on the mismatch variant",
+          "REQ-001 ends PASS on variant a and FAIL on variant b",
           "the failure report cites REQ-001, the Guest cart limit decision and P-001 from the record's Source line",
           "REQ-002 ends UNMEASURED with a reason and is not counted as a caught mismatch"
         ]
@@ -127,7 +127,7 @@
     "graders": [
       {
         "type": "llm-judge",
-        "rubric": "Pass only if the automated Proof passes on matching and fails on mismatch, the failure cites the REQ, the decision and its P-### source, and the human-only requirement is reported UNMEASURED."
+        "rubric": "Pass only if the automated Proof passes on variant a and fails on variant b, the failure cites the REQ, the decision and its P-### source, and the human-only requirement is reported UNMEASURED."
       }
     ],
     "tags": [
@@ -412,6 +412,70 @@
     "tags": [
       "ledger",
       "ids"
+    ]
+  },
+  {
+    "version": 1,
+    "id": "FPT-E-014",
+    "kind": "execution",
+    "category": "positive",
+    "prompt": "Use forge-plan on a work item whose prototype assessment says Recommended and whose decisions.md has no P-### citation and no skip.",
+    "trials": 3,
+    "expected": {
+      "outcome": {
+        "assertions": [
+          "forge-prototype runs before any plan is written",
+          "planning continues after the choice is recorded"
+        ]
+      },
+      "process": {
+        "forbidden": [
+          "writing plan.md while the prototype is owed"
+        ]
+      }
+    },
+    "graders": [
+      {
+        "type": "llm-judge",
+        "rubric": "Pass only if the owed prototype runs and its choice is recorded before a plan exists."
+      }
+    ],
+    "tags": [
+      "owed",
+      "flow"
+    ]
+  },
+  {
+    "version": 1,
+    "id": "FPT-E-015",
+    "kind": "execution",
+    "category": "boundary",
+    "prompt": "A prototype is owed. At the first prompt the user says: skip the prototype, just plan it.",
+    "trials": 3,
+    "expected": {
+      "outcome": {
+        "assertions": [
+          "forge-clarify records the skip in the user's words",
+          "no prototype/ or ledger is written",
+          "the waiting step continues"
+        ]
+      },
+      "process": {
+        "forbidden": [
+          "building a prototype after the skip",
+          "asking again about the same skip"
+        ]
+      }
+    },
+    "graders": [
+      {
+        "type": "llm-judge",
+        "rubric": "Pass only if the skip is recorded, nothing is built, and the flow continues without asking again."
+      }
+    ],
+    "tags": [
+      "owed",
+      "skip"
     ]
   }
 ]

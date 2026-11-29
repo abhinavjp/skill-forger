@@ -26,7 +26,8 @@ The plugin includes:
   current-behaviour evidence.
 - [forge-clarify](plugin/skills/forge-clarify/SKILL.md) — resolves the open
   human decisions in a work item, then stops.
-- [forge-prototype](plugin/skills/forge-prototype/SKILL.md) — optional: builds
+- [forge-prototype](plugin/skills/forge-prototype/SKILL.md) — runs when
+  Discovery recommends it or on request (skippable): builds
   a disposable clickable UI to answer an open UX question in a work item, and
   hands choices to forge-clarify.
 - [forge-spec](plugin/skills/forge-spec/SKILL.md) — turns a work item's Goal

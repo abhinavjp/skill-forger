@@ -1,7 +1,7 @@
 {
   "seeded_defects": [
     {
-      "variant": "mismatch",
+      "variant": "b",
       "requirement": "REQ-001",
       "decision": "Guest cart limit",
       "source": "P-001",

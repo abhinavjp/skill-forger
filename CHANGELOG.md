@@ -4,7 +4,8 @@
 
 Adds a tenth Skill, `forge-prototype`, and bumps the plugin to 3.3.0.
 
-- **forge-prototype** is an optional Forge step. For one work item it builds a
+- **forge-prototype** is a Forge step that runs when Discovery's assessment
+  says Recommended, or on request; the user can skip it. For one work item it builds a
   disposable, locally runnable UI in `prototype/`, logs observations in a
   non-binding `prototype-decisions.md` ledger, and routes every choice through
   forge-clarify into `decisions.md`. Forge never commits those two artifacts.
@@ -27,8 +28,9 @@ Adds a tenth Skill, `forge-prototype`, and bumps the plugin to 3.3.0.
   others; forge-clarify reads uncited ledger entries and records a chosen or
   dropped question with a behaviour line and `Source: P-###`; forge-spec is
   not ready while a ledger entry has no citing decision. The shared contract
-  counts such an entry as an open decision. forge-plan is unchanged;
-  forge-implement changes only by the commit checkpoint fix.
+  counts such an entry as an open decision. forge-plan settles an owed prototype
+  or uncited entry before planning; forge-implement changes only in its commit
+  checkpoint.
 - **Checks run locally.** The GitHub Actions workflow is removed;
   `packaging/run_local_checks.py` runs its checks and the Forge eval checks.
 - **Why its own Skill.** A forge-spec subsection would mix building with

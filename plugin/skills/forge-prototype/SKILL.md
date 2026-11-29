@@ -5,7 +5,7 @@ description: Forge work item prototype step. Builds a disposable clickable UI fo
 
 # Forge Prototype
 
-Optional stage. Runs when the user asks for it; no other skill runs it. Follow
+Runs when a prototype is owed or the user asks for one. Follow
 the shared [workflow contract](../../shared/forge/references/workflow-contract.md)
 for work-item identification, approval, stops, locations, and git rules.
 
@@ -16,7 +16,8 @@ write nothing, say forge-discover must run first, and stop. Backfill nothing.
 Read `context.md`, `decisions.md` if present, and any `spec.md`, screenshots,
 existing UI, issue links, or example data. A missing prototype assessment does
 not block. If it says "skip" and the user still wants one, record the limited
-purpose in the ledger header.
+purpose in the ledger header. If the user skips an owed prototype, have
+forge-clarify record that and return to the step that was waiting.
 
 Done when: one work item and the UX questions to answer are known.
 
@@ -74,6 +75,8 @@ that question. Only forge-clarify writes `decisions.md`. Say it recorded the
 choice only after re-reading that file, then return here. If a choice conflicts with `spec.md`,
 show both sides as a blocker; after clarify records the user's resolution, the
 user re-invokes forge-spec.
+
+Once recorded, continue the step that was waiting on this prototype, if any.
 
 Done when: the question is answered and recorded, or you have reported the
 conflict, unusable environment, or failed check that blocks truthful progress.

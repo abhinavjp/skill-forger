@@ -76,3 +76,16 @@ Python 3.11.14 and 3.8.20: compile, packaging tests and validator, forge-plan
 and shared static evals, behavioural evals (`--strict` fails as expected),
 shared eval unit tests: PASS. `validate_evals.py` for six Forge skills and
 `git diff --check`: PASS.
+
+## Flow trials, 2026-11-29
+
+One fresh Sonnet agent per trial, throwaway repo, simulated user.
+
+| Trial | Path | Result |
+| --- | --- | --- |
+| Owed prototype, full flow | discover with "prototype first" on two choices: prototype ran by itself, asked about the branch, built and click-checked options; choice recorded; compact plan; implement | PASS: 8/8 tests, one 8-file commit on a feature branch, ledger and `prototype/` uncommitted |
+| Owed prototype, cold plan | forge-plan on a Recommended work item; user skips | PASS: paused before planning, recorded the skip, wrote the plan, no prototype files |
+
+The second trial exposed a false failure in `plan-compact` (a `## Outcome and
+source` heading was read as a packet), fixed. Not covered: forge-spec with an
+owed prototype; a detailed plan.

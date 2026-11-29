@@ -76,10 +76,11 @@ def ledger(root):
 
 # A URL with a scheme or "//host" in a place that makes the page load or call it.
 EXTERNAL = re.compile(
-    r"""(?:(?i:\b(?:src|srcset|href)\s*=\s*)|(?i:\bcontent\s*=\s*["'][^"'<>]*\burl=)|\burl\(\s*|@import\s+"""
+    r"""(?:(?i:\b(?:src|srcset|href|action)\s*=\s*)|(?i:\bsrcset\s*=\s*["'][^"'<>]*,\s*)"""
+    r"""|(?i:\bcontent\s*=\s*["'][^"'<>]*\burl=)|(?<!new )(?i:\burl)\(\s*|@import\s+"""
     r"""|\bimport\s*\(?\s*(?=["'`])|\bfrom\s*(?=["'`])|\b(?:fetch|importScripts|sendBeacon)\(\s*"""
     r"""|\.open\(\s*["'][A-Za-z]+["']\s*,\s*|\bnew\s+(?:WebSocket|EventSource)\(\s*)"""
-    r"""["'`]?(?:(?:https?|wss?):)?//[\w\[]""")
+    r"""["'`]?(?:(?i:https?|wss?):)?//[\w\[]""")
 
 
 def prototype_files(root):
@@ -106,10 +107,10 @@ def all_cited(root):
 
 def decision_records(root):
     text = read(work_item(root) / "decisions.md")
-    bare = [chunk.splitlines()[0] for chunk in re.split(r"(?m)^(?=#{2,} )", text)
+    bare = [chunk.splitlines()[0] for chunk in re.split(r"(?m)^(?=##? )", text)
             if cited(chunk) and "Behaviour:" not in chunk]
     assert not bare, "a Source record lacks a Behaviour line: {}".format(bare[:3])
-    sources = [line for line in re.findall(r"^.*Source:.*$", text, re.M) if re.search(r"P-\d{3}", line)]
+    sources = re.findall(r"(?m)^[\s>*_`#-]*Source:.*P-\d{3}", text)  # not quotes inside other lines
     assert text.count("Behaviour:") >= len(sources), "fewer Behaviour lines than Source records"
 
 
@@ -141,7 +142,7 @@ def plan_shape(item):
     heads = ["## Outcome", "## Write scope", "## Must not change", "## Changes", "## Proof", "## Depends on"]
     for path in found:
         body = path.read_text(encoding="utf-8")
-        for chunk in re.split(r"(?=^## Outcome)", body, flags=re.M)[1:]:
+        for chunk in re.split(r"(?=^## Outcome[ \t]*$)", body, flags=re.M)[1:]:
             positions = [chunk.find(h) for h in heads]
             assert all(p >= 0 for p in positions), "missing heading in " + path.name
             assert positions == sorted(positions), "heading order wrong in " + path.name

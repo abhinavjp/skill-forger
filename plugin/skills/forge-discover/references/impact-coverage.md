@@ -25,8 +25,8 @@ blocker according to its actual impact; do not load unrelated visuals.
 
 ## Prototype assessment (UI work only)
 
-Record one short recommendation and its reason below the Goal. It is not a
-decision. Non-UI work gets none. Ask: which material uncertainty would a
+Under a `## Prototype assessment` heading below the Goal, record one label from
+the list below and its reason. It is not a decision. Non-UI work gets none. Ask: which material uncertainty would a
 clickable UI answer better than a written example, screenshot, or acceptance
 test?
 

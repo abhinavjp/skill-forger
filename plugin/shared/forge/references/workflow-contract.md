@@ -6,9 +6,8 @@ root `CONTEXT.md` and used as-is.
 
 ## Lifecycle and backfill
 
-Order: discover -> clarify -> [prototype, when useful, then clarify its
-choices] -> spec -> plan -> implement. The prototype branch is optional, never
-a gate. Every Forge skill is model-invocable, and the user can call one by
+Order: discover -> clarify -> [prototype when owed or asked, then clarify its
+choices] -> spec -> plan -> implement. Every Forge skill is model-invocable, and the user can call one by
 name; stops, not invocation, are the safety control.
 
 "Run a skill" means: read its `SKILL.md` and follow it. This works the same
@@ -20,11 +19,16 @@ If a skill needs an input that is missing:
   decisions.
 - Never auto-run forge-spec. Plan and implement work from `context.md` and
   `decisions.md` when no `spec.md` exists.
-- No backfill in either direction for forge-prototype: no other skill runs it,
-  and it backfills nothing. With no `context.md` for the work item it writes
-  nothing, says forge-discover must run first, and stops.
-- A `P-###` in `prototype-decisions.md` that no `decisions.md` record cites is
-  an open human decision.
+- forge-prototype backfills nothing. With no `context.md` for the work item it
+  writes nothing, says forge-discover must run first, and stops.
+
+A prototype is **owed** when the prototype assessment in `context.md` says
+Recommended and `decisions.md` holds neither a record citing a `P-###` nor the
+user's skip. Run forge-prototype before forge-spec or forge-plan while one is
+owed. The user may skip it in their own words; forge-clarify records that.
+A `P-###` in `prototype-decisions.md` that no `decisions.md` record cites is an
+open human decision: settle it before forge-spec, forge-plan or forge-implement
+goes on.
 
 ## Approval
 

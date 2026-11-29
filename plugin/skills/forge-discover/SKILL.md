@@ -82,10 +82,10 @@ not get there.
 
 ## 4. Hand off
 
-Report that discovery is done and Specification can proceed when the user
-calls forge-spec. If the user said "prototype first", say instead that the
-decision is still open and name forge-prototype as the next, optional step.
-If the assessment recommends a prototype, also name forge-prototype as an
-optional next step. Do not run it.
+If a prototype is owed (shared contract) or the user said "prototype first",
+say so and run [forge-prototype](../forge-prototype/SKILL.md) now: read its
+`SKILL.md` and follow it. Otherwise report that discovery is done and
+Specification can proceed when the user calls forge-spec; when the assessment
+says Optional, also name forge-prototype as an optional next step.
 
-Done when: the user knows the next step.
+Done when: forge-prototype is running, or the user knows the next step.
