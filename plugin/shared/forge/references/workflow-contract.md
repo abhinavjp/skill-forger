@@ -6,8 +6,9 @@ root `CONTEXT.md` and used as-is.
 
 ## Lifecycle and backfill
 
-Order: discover -> clarify -> spec -> plan -> implement. The user calls each
-skill by name.
+Order: discover -> clarify -> [prototype when owed or asked, then clarify its
+choices] -> spec -> plan -> implement. Every Forge skill is model-invocable, and the user can call one by
+name; stops, not invocation, are the safety control.
 
 "Run a skill" means: read its `SKILL.md` and follow it. This works the same
 whether the user typed the invocation or another skill is backfilling it.
@@ -18,12 +19,26 @@ If a skill needs an input that is missing:
   decisions.
 - Never auto-run forge-spec. Plan and implement work from `context.md` and
   `decisions.md` when no `spec.md` exists.
+- forge-prototype backfills nothing. With no `context.md` for the work item it
+  writes nothing, says forge-discover must run first, and stops.
+
+A prototype is **owed** when the prototype assessment in `context.md` says
+Recommended and `decisions.md` holds neither a record citing a `P-###` nor the
+user's skip. Run forge-prototype before forge-spec or forge-plan while one is
+owed. The user may skip it in their own words; forge-clarify records that.
+A `P-###` in `prototype-decisions.md` that no `decisions.md` record cites is an
+open human decision: settle it before forge-spec, forge-plan or forge-implement
+goes on.
 
 ## Approval
 
 The user's own words are approval. "Go", "implement the plan", "looks good",
 or similar means proceed. There are no hashes, approval records, or scripts
 that decide this.
+
+Exception: in a forge-prototype review round, a general "looks good" means
+continue the review; it approves that prototype artifact only, chooses no
+alternative, and records no decision.
 
 A backfilled artifact is shown once, with "review or go?", and the skill
 waits. Going ahead before that answer is a bug, not a shortcut.
@@ -33,6 +48,8 @@ waits. Going ahead before that answer is a bug, not a shortcut.
 Stop and wait for the user at:
 - the one combined backfill stop (see below),
 - before every commit,
+- before forge-prototype writes its first file (ledger or `prototype/`) while
+  the current branch is protected (see [Git rules](#git-rules)),
 - any blocker (see [Conflict rule](#conflict-rule) and CONTEXT.md's
   definition of blocker).
 
@@ -56,20 +73,35 @@ file that was wrong; do not guess or split the difference.
 
 An existing repo convention for where Forge artifacts live wins. Otherwise use
 `.forge/<work-item>/`, committed. `progress.md` is committed together with the
-phase it records.
+phase it records. Exception: the prototype ledger `prototype-decisions.md` and
+the `prototype/` folder are working artifacts that Forge never commits; the
+user may.
+
+| Artifact | Sole writer | Role |
+| --- | --- | --- |
+| `context.md` | forge-discover | Goal, evidence, open decisions, prototype assessment |
+| `decisions.md` | forge-clarify | The only binding decision record |
+| `prototype-decisions.md` | forge-prototype | Non-binding ledger of prototype observations |
+| `prototype/` | forge-prototype | One disposable runnable folder |
 
 ## Git rules
 
 - Commit to the current branch unless it is protected (the default branch,
-  `main`, `master`, `develop`, `release/*`, or host-protected). If protected,
-  create and switch to a suggested branch name, then verify the current
-  branch is actually the new one — a suggested name that is never created or
-  switched to is not protection, it is a label. Do this before any file is
-  touched, not only before the first commit. It happens automatically; it is
-  not one of the listed [Stops](#stops). On failure to create, switch to, or
-  verify the branch, stop and report the exact failure without touching any
-  file or committing. Follow the repo's existing branch-naming convention if
-  one exists.
+  `main`, `master`, `develop`, `release/*`, or host-protected). Never commit
+  to a protected branch.
+- Only forge-implement leaves a protected branch by itself: create and switch
+  to a suggested branch name, then verify the current branch is actually the
+  new one — a suggested name that is never created or switched to is not
+  protection, it is a label. Do this before any file is touched, not only
+  before the first commit. The switch is not one of the listed
+  [Stops](#stops). On failure to create, switch to, or verify the branch, stop
+  and report the exact failure without touching any file or committing. Follow
+  the repo's existing branch-naming convention if one exists.
+- Apart from forge-prototype (below), every other Forge skill writes its files
+  on the current branch and does not switch. If the user asks one of them to
+  commit while the branch is protected, create, switch, and verify as above
+  first.
+- forge-prototype asks before its first file on a protected branch (its step 2).
 - If the user gives a new naming convention, ask to save it (default:
   `docs/contributing/git.md`, with one pointer line in root `AGENTS.md` or
   `CLAUDE.md` if either exists) and say why: later agents and people use the

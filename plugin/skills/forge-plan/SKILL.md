@@ -18,6 +18,9 @@ it exists. If an input is missing, backfill it per the shared contract
 Match the request to an existing work item by its Goal. 0 or 2+ matches:
 ask which work item this is before continuing.
 
+Before planning, settle what the shared contract puts ahead of it: an owed
+prototype, or an uncited `P-###`.
+
 Done when: you know the Goal, settled decisions, and spec (if any), for
 exactly one work item.
 

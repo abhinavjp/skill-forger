@@ -1,5 +1,49 @@
 # Changelog
 
+## 3.3.0 — forge-prototype: click it before you specify it
+
+Adds a tenth Skill, `forge-prototype`, and bumps the plugin to 3.3.0.
+
+- **forge-prototype** is a Forge step that runs when Discovery's assessment
+  says Recommended, or on request; the user can skip it. For one work item it builds a
+  disposable, locally runnable UI in `prototype/`, logs observations in a
+  non-binding `prototype-decisions.md` ledger, and routes every choice through
+  forge-clarify into `decisions.md`. Forge never commits those two artifacts.
+- **One new stop.** On a protected branch it asks before writing its first file.
+- **Only forge-implement leaves a protected branch by itself.** Earlier Forge
+  steps write on the current branch, so forge-prototype's question is reached;
+  nothing is ever committed to a protected branch.
+- **Prototypes look like the product.** The contract asks for existing styles and
+  formats, phone-width and keyboard use, errors tied to fields, and a localhost
+  server when the browser cannot open the file.
+- **Fix:** forge-discover creates a new work item without asking when none
+  matches.
+- **"Looks good" in a prototype review** continues the review and records no
+  decision. Approval elsewhere is unchanged.
+- **Fix:** forge-implement's commit checkpoint includes the work item's
+  still-uncommitted Forge files, which the earlier wording left ambiguous. The
+  ledger and `prototype/` stay uncommitted.
+- **Edits to existing Skills.** forge-discover records a UI prototype
+  assessment and leaves a "prototype first" decision open while closing the
+  others; forge-clarify reads uncited ledger entries and records a chosen or
+  dropped question with a behaviour line and `Source: P-###`; forge-spec is
+  not ready while a ledger entry has no citing decision. The shared contract
+  counts such an entry as an open decision. forge-plan settles an owed prototype
+  or uncited entry before planning; forge-implement changes only in its commit
+  checkpoint.
+- **Checks run locally.** The GitHub Actions workflow is removed;
+  `packaging/run_local_checks.py` runs its checks and the Forge eval checks.
+- **Why its own Skill.** A forge-spec subsection would mix building with
+  specifying, and a generic prototype skill lives outside this repository, so
+  it cannot own `.forge` artifacts or the clarify handoff. The extra catalog
+  entry is justified only if routing trials come out clean; they are
+  `UNMEASURED` (no host-routing runner here). Revisit after they run.
+- **Catalog overlap** (lexical proxy, not routing): closest pairs are
+  forge-clarify 0.200, forge-plan 0.107, forge-spec 0.107, forge-implement
+  0.097.
+- **Known limit.** A requirement whose only proof is human observation ends
+  `UNMEASURED`, which blocks its task until the user decides.
+
 ## 3.2.0 — every skill is model-invocable
 
 Minor version: no new Skill and no change to what any Skill does. The five

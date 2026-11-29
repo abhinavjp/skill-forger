@@ -94,8 +94,12 @@ already covers any fix-loop changes together with everything else.
 
 One checkpoint per task when `commit_granularity: task` (plus one more per
 `GATE-FIX` entry from step 4); one at phase end (or at the end of a compact
-plan) otherwise. Show the summary and
-`progress.md`, and ask "go?" — never commit without asking. On go:
+plan) otherwise. Except for a `GATE-FIX` checkpoint, which holds only its own
+files, a checkpoint's files include this work item's still-uncommitted Forge
+artifacts, other than those the shared contract's Locations section says Forge
+never commits, another phase's `progress.md`, and anything listed as "not mine".
+Show the summary, the files to be committed, and `progress.md`, and ask "go?" —
+never commit without asking. On go:
 
 1. Mark this checkpoint's task(s) `commit: pending` -> `commit: committed`
    in `progress.md`, and stage this checkpoint's files together with that

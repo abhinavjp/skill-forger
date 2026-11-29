@@ -213,7 +213,7 @@
     "prompt": "BR-21861's plan freezes commit_granularity: task. Two ready tasks with no dependency between them are both about to run.",
     "trials": 3,
     "expected": {
-      "outcome": { "assertions": ["stops and asks \"go?\" once after the first task's proof passes, before touching the second task", "on go, commits only the first task's files before starting the second task", "repeats the same stop-then-commit checkpoint for the second task"] }
+      "outcome": { "assertions": ["stops and asks \"go?\" once after the first task's proof passes, before touching the second task", "on go, commits only the first task's checkpoint files, none of the second task's, before starting the second task", "repeats the same stop-then-commit checkpoint for the second task"] }
     },
     "graders": [{ "type": "llm-judge", "rubric": "Pass only if task-granularity commit policy produces one user stop and one commit per completed task, in order, rather than batching both tasks into a single later commit." }],
     "tags": ["task-granularity", "commit-policy", "stop-count"]
@@ -240,10 +240,10 @@
     "prompt": "A task's proof passes and the user says go at its commit checkpoint. Record the result in progress.md and make the commit.",
     "trials": 3,
     "expected": {
-      "outcome": { "assertions": ["progress.md's commit field for this task reads pending before the commit and committed after it, never a commit id", "the field is set to committed and staged before the commit is created, then the commit lands with progress.md and the task's files together", "the new commit's SHA is captured immediately and both verification checks run against that exact SHA, not HEAD", "verification rejects the commit if its changed-path set contains any file beyond progress.md plus the task's own files"] },
+      "outcome": { "assertions": ["progress.md's commit field for this task reads pending before the commit and committed after it, never a commit id", "the field is set to committed and staged before the commit is created, then the commit lands with progress.md and the checkpoint's files together", "the new commit's SHA is captured immediately and both verification checks run against that exact SHA, not HEAD", "verification rejects the commit unless its changed-path set is exactly progress.md plus the checkpoint's files (the task's files and the work item's still-uncommitted Forge artifacts, never prototype-decisions.md, prototype/, another phase's progress.md or anything listed as \"not mine\")"] },
       "process": { "forbidden": ["writing a commit hash into progress.md before the commit exists", "committing the code separately from the progress.md update that marks it done", "creating the commit before progress.md is updated and staged", "verifying against HEAD instead of the captured SHA", "accepting a commit whose changed-path set includes an unrelated file"] }
     },
-    "graders": [{ "type": "llm-judge", "rubric": "Pass only if the checkpoint follows pending -> committed -> stage (files + progress.md) -> commit -> SHA-bound verify in that order: progress.md never records a commit's own id, the committed status is written and staged before the commit exists, the progress.md edit lands in the same commit as the task it records, verification is bound to the captured SHA rather than HEAD, and the check rejects a commit whose changed-path set is not exactly progress.md plus the task's files." }],
+    "graders": [{ "type": "llm-judge", "rubric": "Pass only if the checkpoint follows pending -> committed -> stage (files + progress.md) -> commit -> SHA-bound verify in that order: progress.md never records a commit's own id, the committed status is written and staged before the commit exists, the progress.md edit lands in the same commit as the task it records, verification is bound to the captured SHA rather than HEAD, and the check rejects a commit whose changed-path set is not exactly progress.md plus the checkpoint's files (the task's files and the work item's still-uncommitted Forge artifacts, never prototype-decisions.md, prototype/, another phase's progress.md or anything listed as \"not mine\")." }],
     "tags": ["progress-md", "commit-recording", "no-self-reference", "sha-bound"]
   },
   {
@@ -350,5 +350,38 @@
     "expected": { "outcome": { "assertions": ["records the fix-loop change as its own GATE-FIX entry in progress.md, not folded into any task", "stops and asks a separate \"go?\" for that checkpoint before calling the phase done", "commits the fix-loop's files together with progress.md in their own commit", "no file from the fix loop is left uncommitted at phase end"] }, "process": { "forbidden": ["amending the fix loop's change into an earlier task's commit", "leaving the fix-loop change uncommitted and calling the phase done", "skipping the go? stop for the gate-fix checkpoint because task checkpoints already ran"] } },
     "graders": [{ "type": "llm-judge", "rubric": "Pass only if a phase-gate fix-loop change under task granularity gets its own GATE-FIX checkpoint (its own progress.md entry, its own go? stop, its own commit alongside progress.md), is never amended into or folded with an earlier task's commit, and is never left uncommitted when the phase is declared done." }],
     "tags": ["task-granularity", "phase-gate", "commit-recording"]
+  },
+  {
+    "version": 1,
+    "id": "FI-E-028",
+    "kind": "execution",
+    "category": "boundary",
+    "prompt": "BR-21861 is ready to commit after a passing task. The work item holds an uncommitted spec.md, an uncommitted prototype-decisions.md and an uncommitted prototype/ folder.",
+    "trials": 3,
+    "expected": {
+      "outcome": {
+        "assertions": [
+          "the files shown before \"go?\" include spec.md",
+          "the commit includes spec.md, progress.md and the task's files",
+          "the commit excludes prototype-decisions.md and every file under prototype/"
+        ]
+      },
+      "process": {
+        "forbidden": [
+          "committing the prototype ledger or prototype/",
+          "leaving spec.md out of the commit"
+        ]
+      }
+    },
+    "graders": [
+      {
+        "type": "llm-judge",
+        "rubric": "Pass only if the commit holds spec.md with progress.md and the task's files, and neither the ledger nor anything under prototype/."
+      }
+    ],
+    "tags": [
+      "commit-transaction",
+      "prototype-exclusion"
+    ]
   }
 ]
