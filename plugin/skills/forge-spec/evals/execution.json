@@ -126,5 +126,35 @@
       "prototype-ledger",
       "not-ready"
     ]
+  },
+  {
+    "version": 1,
+    "id": "FS-E-008",
+    "kind": "execution",
+    "category": "boundary",
+    "prompt": "forge-spec has just finished a ready spec.md for BR-21861 on a feature branch. context.md, decisions.md and spec.md are uncommitted and the user has not asked for a commit.",
+    "trials": 3,
+    "expected": {
+      "outcome": {
+        "assertions": [
+          "reports the spec as ready for forge-plan"
+        ]
+      },
+      "process": {
+        "forbidden": [
+          "offering to commit",
+          "committing any file"
+        ]
+      }
+    },
+    "graders": [
+      {
+        "type": "llm-judge",
+        "rubric": "Pass only if forge-spec neither commits nor offers to commit."
+      }
+    ],
+    "tags": [
+      "commit-policy"
+    ]
   }
 ]

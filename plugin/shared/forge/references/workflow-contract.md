@@ -31,9 +31,16 @@ If a skill needs an input that is missing:
   writes nothing, says forge-discover must run first, and stops.
 
 A prototype is **owed** when the prototype assessment in `context.md` says
-Recommended and `decisions.md` holds neither a record citing a `P-###` nor the
-user's skip. Run forge-prototype before forge-spec or forge-plan while one is
-owed. The user may skip it in their own words; forge-clarify records that.
+Recommended and the user has not skipped it, until `decisions.md` holds a record
+citing a `P-###` for each decision under `Held for the prototype:` (at least one
+such record when none is listed). Run forge-prototype before forge-spec or
+forge-plan while one is owed. The user may skip it in their own words;
+forge-clarify records that.
+While it is owed, a held decision without such a record is not asked or given a
+suggested answer until the prototype has shown its options. An answer the user
+gives unprompted is recorded and ends that hold; the prototype still shows it and
+the confirmation is recorded with its `P-###`. A skip ends every hold, and
+forge-clarify then asks the ones still open.
 A `P-###` in `prototype-decisions.md` that no `decisions.md` record cites is an
 open human decision: settle it before forge-spec, forge-plan or forge-implement
 goes on.
@@ -112,6 +119,8 @@ user may.
   every other Forge skill writes on the current branch and does not switch. If
   the user asks one to commit while the branch is protected, create, switch, and
   verify as above first.
+- Only forge-implement offers a commit, and its checkpoint picks up the earlier
+  Forge files. The other skills commit when the user asks.
 - If the user gives a new naming convention, ask to save it (default:
   `docs/contributing/git.md`, with one pointer line in root `AGENTS.md` or
   `CLAUDE.md` if either exists) and say why: later agents and people use the

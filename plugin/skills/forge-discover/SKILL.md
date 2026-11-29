@@ -68,16 +68,17 @@ read its `SKILL.md` and follow it. After each round it records answers in
 human decisions." Run it again while any decision remains open — including
 one a prior answer only just unblocked — until it reports none left.
 
-If the user says a decision needs a prototype first ("prototype first"), leave
-that decision listed open in `context.md`, do not ask it again, and keep closing
-the others; never choose this yourself.
+A decision waits for a prototype when the owed prototype holds it (shared
+contract), the user says "prototype first", or it depends on one that waits.
+Leave it listed open in `context.md`, do not ask it, and keep closing the
+others; defer nothing else for a prototype.
 
 If the Goal itself is materially unclear in a way no decision round can fix,
 say what is missing and stop instead of looping.
 
 Done when: forge-clarify reports no unresolved human decisions apart from any
-the user marked "prototype first", or you have stopped and said why you could
-not get there.
+waiting for a prototype, or you have stopped and said why you could not get
+there.
 
 ## 4. Hand off
 

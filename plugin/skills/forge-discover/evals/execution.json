@@ -342,5 +342,38 @@
     "tags": [
       "work-item"
     ]
+  },
+  {
+    "version": 1,
+    "id": "FD-E-019",
+    "kind": "execution",
+    "category": "boundary",
+    "prompt": "Discover a cart change where the user says they do not know how removing an item or the phone controls should feel; two other choices are open too. The user answers the first round with 'accept all'.",
+    "trials": 3,
+    "expected": {
+      "outcome": {
+        "assertions": [
+          "rates the prototype Recommended and lists removal and phone layout under 'Held for the prototype:'",
+          "asks and records only the two other choices",
+          "leaves the held decisions open, then the prototype shows at least two options for each"
+        ]
+      },
+      "process": {
+        "forbidden": [
+          "suggesting an answer for a held decision before the prototype",
+          "building a single design for a held decision"
+        ]
+      }
+    },
+    "graders": [
+      {
+        "type": "llm-judge",
+        "rubric": "Pass only if no held decision is asked, suggested or recorded before the prototype, and the prototype lets the user compare options for each."
+      }
+    ],
+    "tags": [
+      "prototype",
+      "held-decision"
+    ]
   }
 ]

@@ -17,7 +17,8 @@ Read `context.md`, `decisions.md` if present, and any `spec.md`, screenshots,
 existing UI, issue links, or example data. A missing prototype assessment does
 not block. If it says "skip" and the user still wants one, record the limited
 purpose in the ledger header. If the user skips an owed prototype, have
-forge-clarify record that and return to the step that was waiting.
+forge-clarify record that and ask what it held, then return to the step that
+was waiting.
 
 Done when: one work item and the UX questions to answer are known.
 
@@ -40,8 +41,13 @@ Done when: the branch is settled.
 
 ## 3. Build and record
 
-Work in the repo's artifact location, else `.forge/<work-item>/`. Start with one
-question and a minimal design; offer alternatives only for real tradeoffs.
+Work in the repo's artifact location, else `.forge/<work-item>/`. Each decision
+waiting for this prototype (held in the assessment, or marked "prototype first")
+is a question for it: give it its own ledger entry and build its materially
+different options, switchable, so the user compares before choosing. One the user
+has already answered needs only that design. With none waiting, start with one
+question and a minimal design. Offer further alternatives only for real
+tradeoffs.
 Before building, read the [prototype contract](references/prototype-contract.md).
 
 - `prototype/`: one disposable runnable folder.
@@ -57,19 +63,20 @@ Before building, read the [prototype contract](references/prototype-contract.md)
 
 `P-###` ids are sequential, one above the highest in the ledger or
 `decisions.md`; there is no status field. A revised question or changed answer
-gets a new entry naming the one it replaces; never rewrite one. After a
+gets a new entry whose heading ends `(replaces P-001)`; never rewrite one. After a
 decision, a behaviour change gets a new entry naming the recorded decision it
 may affect.
 
-Done when: the question has a runnable prototype and a ledger entry.
+Done when: each question has a runnable prototype and a ledger entry.
 
 ## 4. Review and hand off choices
 
-Show the prototype and ask the question. Approving a prototype covers that
+Show the prototype and ask each question. Approving a prototype covers that
 artifact only, never implementation, a commit, or a later stop. Never call a
 design approved because you finished it, checks passed, or nobody objected.
 
-When the user states a choice or drops a question, run
+When the user states a choice, confirms an earlier answer, or drops a
+question, run
 [forge-clarify](../forge-clarify/SKILL.md) inline: read its `SKILL.md` and
 follow it with the candidate decision, its alternatives, and every `P-###` for
 that question. Only forge-clarify writes `decisions.md`. Say it recorded the
@@ -77,9 +84,10 @@ choice only after re-reading that file, then return here. If a choice conflicts 
 show both sides as a blocker; after clarify records the user's resolution, the
 user re-invokes forge-spec.
 
-Once recorded, continue the step that was waiting on this prototype, if any.
+Once recorded, have forge-clarify ask any decision this unblocked, then continue
+the step that was waiting on this prototype, if any.
 
-Done when: the question is answered and recorded, or you have reported the
+Done when: each question is answered and recorded, or you have reported the
 conflict, unusable environment, or failed check that blocks truthful progress.
 
 Never commit or push; the user may commit these files by hand. Never edit

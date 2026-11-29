@@ -131,3 +131,18 @@ One fresh Sonnet agent per trial, throwaway repo, simulated user.
 The second trial exposed a false failure in `plan-compact` (a `## Outcome and
 source` heading was read as a packet), fixed. Not covered: forge-spec with an
 owed prototype; a detailed plan.
+
+## Held-decision loop, 2026-11-29
+
+Uncommitted draft on `claude/forge-prototype-questions`. Two review rounds (one
+fresh Sonnet reviewer) found 10, then 4 remaining; all fixed. Then two narrow
+trials, one fresh Sonnet agent each, simulated user.
+
+| Trial | Path | Result |
+| --- | --- | --- |
+| Held | discover, "accept all", prototype, one choice plus "make the plan", other choices, spec | PASS: 3 held decisions not asked or suggested before the prototype; one ledger entry each; no plan while two were open; spec written with no commit offer; 13/13 `check.py` |
+| Skip | discover with one answer volunteered, "skip the prototype" | PASS: volunteered answer recorded; skip recorded; held questions then asked; 6/6 `check.py` |
+
+Not covered: every held decision answered up front; forge-spec run while a
+prototype is owed; implement. The four fixes from the second review were checked
+by scripts and these trials, not reviewed again.

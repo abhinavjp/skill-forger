@@ -15,7 +15,13 @@ Research and reasoning: [docs/research/2026-11-28-forge-prompt-weight.md](docs/r
   suggests an answer for each, so one reply can accept them all, except a
   prototype choice or the skip of an owed prototype, which the user names. One
   paired trial per request showed about the same number of decisions asked.
+- **Behaviour change: the prototype gets to ask first.** A Recommended
+  assessment lists the decisions the prototype is there to answer. They are not
+  asked or suggested until it has shown their options, so "accept all" cannot
+  settle them beforehand.
 - `context.md`'s open list no longer conflicts with a later `decisions.md`.
+- Fix: only forge-implement offers a commit, and forge-spec leaves its open
+  questions to forge-clarify.
 - **Shorter text, same intent:** impact coverage, decision frontier, spec shape,
   failure recovery, and the commit checkpoint, which now has one owner
   (forge-implement). forge-prototype's branch question lives in its own Skill.

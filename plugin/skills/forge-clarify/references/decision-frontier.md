@@ -10,6 +10,9 @@ Sort every candidate:
 - **Answered or settled:** reuse and cite it. Reopen only for evidenced
   contradiction, staleness, or material scope change.
 - **Evidence can answer it:** retrieve and reconcile that evidence first.
+- **Waiting for a prototype:** held by an owed prototype (shared contract),
+  marked "prototype first", or dependent on one that is. Name it as waiting for
+  forge-prototype, without a suggested answer.
 - **Ready:** ask the accountable human.
 - **Dependent:** ask after its prerequisite is settled.
 

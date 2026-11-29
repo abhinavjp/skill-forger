@@ -42,8 +42,9 @@ Goal, a decision, or evidence.
 
 Not ready when a material decision is still open, a requirement cannot be
 tested, or the boundary between changed and unchanged behaviour is unclear.
-Say exactly what is missing and point to forge-clarify; do not guess the
-missing behaviour yourself.
+Say exactly what is missing, point to forge-clarify (forge-prototype for a
+decision waiting on it), and stop: questions are asked there, so do not ask
+them here or guess the missing behaviour.
 
 Done when: `spec.md` is ready for forge-plan, or you have named the gap and
 where to resolve it.
