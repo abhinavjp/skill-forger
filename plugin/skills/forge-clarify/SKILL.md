@@ -40,9 +40,7 @@ that evidence is. A user changing their own earlier answer is a new answer, not
 a reopen: append it and note the record it supersedes.
 
 For a prototype candidate (`P-###`), handed over by forge-prototype or found in
-step 1, record only when the user names the chosen option or drops the question
-in their own words ("looks good" does neither); otherwise ask as in step 2. Use
-the record form in
+step 1, follow "Prototype candidates" in
 [decision-frontier.md](references/decision-frontier.md). If forge-prototype
 handed it over, return to the prototype session.
 

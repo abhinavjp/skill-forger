@@ -22,8 +22,6 @@ For each answer, append one `decisions.md` record: the decision, its scope,
 who answered and their own words, and the supporting evidence. Note any
 decision it supersedes. This is a plain record, not a gate: the user's words
 are the approval (see the [shared workflow contract](../../../shared/forge/references/workflow-contract.md)).
-A user changing their own earlier answer is a new answer that notes the record
-it supersedes; the reopen rule covers evidence-driven reopening.
 
 Return one of: the grouped decision round; the recorded answer; or "no
 unresolved human decisions." Then stop. The one exception: after recording a
@@ -41,6 +39,7 @@ so ask. The record must stand alone, because the ledger is non-binding:
 - `Behaviour:` one line stating the chosen behaviour, or
   `none (question dropped)`;
 - the evidence, carrying the reason for any check that was only `UNMEASURED`;
-- `Source: P-###`, a pointer only.
+- `Source:` every `P-###` for this question (an entry and those it replaces),
+  comma-separated on one line; a pointer only.
 
 Add no other ids or statuses.

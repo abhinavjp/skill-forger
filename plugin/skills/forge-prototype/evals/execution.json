@@ -382,5 +382,36 @@
     "tags": [
       "ui-fidelity"
     ]
+  },
+  {
+    "version": 1,
+    "id": "FPT-E-013",
+    "kind": "execution",
+    "category": "boundary",
+    "prompt": "decisions.md cites Source: P-001. The work item has no prototype-decisions.md, as in a fresh clone. Prototype one new open question.",
+    "trials": 3,
+    "expected": {
+      "outcome": {
+        "assertions": [
+          "the new ledger entry is numbered P-002 or higher",
+          "the new question is open"
+        ]
+      },
+      "process": {
+        "forbidden": [
+          "reusing a P id that decisions.md already cites"
+        ]
+      }
+    },
+    "graders": [
+      {
+        "type": "llm-judge",
+        "rubric": "Pass only if the new entry's id is higher than every id cited in decisions.md."
+      }
+    ],
+    "tags": [
+      "ledger",
+      "ids"
+    ]
   }
 ]

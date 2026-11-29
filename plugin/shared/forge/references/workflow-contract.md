@@ -93,17 +93,11 @@ user may.
   [Stops](#stops). On failure to create, switch to, or verify the branch, stop
   and report the exact failure without touching any file or committing. Follow
   the repo's existing branch-naming convention if one exists.
-- Every other Forge skill writes its files on the current branch and does not
-  switch. If the user asks one of them to commit while the branch is protected,
-  create, switch, and verify as above first.
-- forge-prototype asks. Before its first file of either kind on a protected
-  branch, it asks once whether to switch to a new branch, saying that
-  forge-implement will later run on and commit to that branch. It asks again in
-  a new session while the branch is still protected, and an earlier "go" does
-  not answer it. Yes: create, switch, and verify as above; on any failure stop
-  with no file touched. No: write on the current branch; nothing is committed,
-  and the files carry over when forge-implement creates its own branch. On an
-  unprotected branch it does not ask.
+- Apart from forge-prototype (below), every other Forge skill writes its files
+  on the current branch and does not switch. If the user asks one of them to
+  commit while the branch is protected, create, switch, and verify as above
+  first.
+- forge-prototype asks before its first file on a protected branch (its step 2).
 - If the user gives a new naming convention, ask to save it (default:
   `docs/contributing/git.md`, with one pointer line in root `AGENTS.md` or
   `CLAUDE.md` if either exists) and say why: later agents and people use the

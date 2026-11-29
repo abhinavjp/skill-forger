@@ -51,12 +51,20 @@ def build(out):
     print(len(cases()), "messages")
 
 
+def agrees(skill, case, picked):
+    """The expected trigger holds and every host-routing grader is satisfied."""
+    if picked == "missing" or (picked == skill) != case["expected"]["trigger"]:
+        return False
+    checks = [g["check"] for g in case.get("graders", []) if g.get("type") == "host-routing"]
+    return all((picked == c["selected_skill"]) == c["selected"] for c in checks)
+
+
 def grade(answers_path):
     answers = json.loads(Path(answers_path).read_text(encoding="utf-8"))
     failed = []
     for number, (skill, case) in enumerate(cases(), 1):
         picked = answers.get(str(number), "missing")
-        if (picked == skill) != case["expected"]["trigger"]:
+        if not agrees(skill, case, picked):
             failed.append("{} expected {}={} picked {}: {}".format(
                 case["id"], skill, case["expected"]["trigger"], picked, case["prompt"][:110]))
     print("{}/{} agree".format(len(cases()) - len(failed), len(cases())))

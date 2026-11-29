@@ -17,9 +17,9 @@ what "done" looks like, and what is out of scope. Do not interview the user
 beyond this — send any other open human decision to
 [forge-clarify](../forge-clarify/SKILL.md) instead of asking it here.
 
-Name the work item slug from the request. Match it against any existing
-`.forge/<slug>/`: with none, create it; with 2+ matches, ask which work item
-this is.
+Name the work item slug from the request. Match the request's Goal against each
+existing `.forge/*/`: with no match, create `.forge/<slug>/`; with 2+ matches,
+ask which work item this is.
 
 Done when: you can write the Goal in the user's own words.
 

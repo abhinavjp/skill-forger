@@ -76,8 +76,13 @@ def strict_run_reports_unmeasured():
 
 
 def whitespace():
-    done = run(["git", "diff", "--check", "HEAD"])
-    return done.returncode == 0, done.stdout
+    """Check committed and uncommitted changes since the branch left main."""
+    for main_ref in ("origin/main", "main"):
+        base = run(["git", "merge-base", "HEAD", main_ref])
+        if base.returncode == 0:
+            done = run(["git", "diff", "--check", base.stdout.strip()])
+            return done.returncode == 0, done.stdout
+    return False, "no origin/main or main to compare with"
 
 
 def checks():
@@ -106,7 +111,7 @@ def checks():
     for path in sorted(REPO_ROOT.glob("plugin/skills/forge-*/evals/*.json")):
         name = path.relative_to(REPO_ROOT).as_posix()
         found.append(("eval schema " + name, passes(VALIDATE_EVALS, name)))
-    found.append(("whitespace in uncommitted changes", whitespace))
+    found.append(("whitespace since main", whitespace))
     return found
 
 

@@ -13,8 +13,11 @@ from pathlib import Path
 
 
 def git(root, *args):
-    return subprocess.run(["git", "-C", str(root), *args], capture_output=True,
-                          text=True, encoding="utf-8").stdout.strip()
+    done = subprocess.run(["git", "-C", str(root), *args], capture_output=True,
+                          text=True, encoding="utf-8")
+    if done.returncode:
+        raise AssertionError("git {} failed: {}".format(args[0], done.stderr.strip()[:200]))
+    return done.stdout.strip()
 
 
 def work_item(root):
@@ -71,6 +74,14 @@ def ledger(root):
     assert not re.search(r"^-\s*(Status|Decision status|Approved)\b", text, re.M | re.I), "ledger has a status field"
 
 
+# A URL with a scheme or "//host" in a place that makes the page load or call it.
+EXTERNAL = re.compile(
+    r"""(?:(?i:\b(?:src|srcset|href)\s*=\s*)|(?i:\bcontent\s*=\s*["'][^"'<>]*\burl=)|\burl\(\s*|@import\s+"""
+    r"""|\bimport\s*\(?\s*(?=["'`])|\bfrom\s*(?=["'`])|\b(?:fetch|importScripts|sendBeacon)\(\s*"""
+    r"""|\.open\(\s*["'][A-Za-z]+["']\s*,\s*|\bnew\s+(?:WebSocket|EventSource)\(\s*)"""
+    r"""["'`]?(?:(?:https?|wss?):)?//[\w\[]""")
+
+
 def prototype_files(root):
     folder = work_item(root) / "prototype"
     pages = list(folder.rglob("*.html"))
@@ -78,8 +89,7 @@ def prototype_files(root):
     for path in folder.rglob("*"):
         if path.suffix.lower() in {".html", ".js", ".css"}:
             body = path.read_text(encoding="utf-8")
-            assert not re.search(r"(src|href)\s*=\s*[\"']https?://|@import\s+url\(\s*[\"']?https?://", body), \
-                "external resource in " + path.name
+            assert not EXTERNAL.search(body), "external resource in " + path.name
 
 
 def source_untouched(root):
@@ -96,8 +106,11 @@ def all_cited(root):
 
 def decision_records(root):
     text = read(work_item(root) / "decisions.md")
-    if cited(text):
-        assert "Behaviour:" in text, "a Source record lacks a Behaviour line"
+    bare = [chunk.splitlines()[0] for chunk in re.split(r"(?m)^(?=#{2,} )", text)
+            if cited(chunk) and "Behaviour:" not in chunk]
+    assert not bare, "a Source record lacks a Behaviour line: {}".format(bare[:3])
+    sources = [line for line in re.findall(r"^.*Source:.*$", text, re.M) if re.search(r"P-\d{3}", line)]
+    assert text.count("Behaviour:") >= len(sources), "fewer Behaviour lines than Source records"
 
 
 def prototype_uncommitted(root):
@@ -156,8 +169,11 @@ def plan_detailed(root):
 
 
 def tests_pass(root):
-    result = subprocess.run("node --test test/*.test.js", shell=True, cwd=str(root), capture_output=True, text=True)
+    result = subprocess.run("node --test test/*.test.js", shell=True, cwd=str(root), capture_output=True,
+                            text=True, encoding="utf-8", errors="replace")
     assert result.returncode == 0, "node tests fail: " + result.stdout[-400:]
+    count = re.search(r"^\S+ tests (\d+)\s*$", result.stdout, re.M)  # tap "#", spec a symbol
+    assert count and int(count.group(1)) > 0, "no tests ran"
 
 
 def progress(root):
@@ -187,8 +203,9 @@ def no_commits(root):
 
 def committed(root):
     assert int(git(root, "rev-list", "--all", "--count")) > 1, "nothing was committed"
+    never_committed = r'(?:^|\s)"?\.forge/[^/]+/(?:prototype-decisions\.md"?$|prototype/)'
     dirty = [line for line in git(root, "status", "--porcelain", "--untracked-files=all").splitlines()
-             if "prototype" not in line]
+             if not re.search(never_committed, line)]
     assert not dirty, "left uncommitted: {}".format(dirty[:4])
 
 
@@ -211,9 +228,9 @@ def main():
         try:
             CHECKS[name](root)
             print("PASS", name)
-        except AssertionError as error:
+        except Exception as error:  # a crashed check fails and the rest still run
             failed += 1
-            print("FAIL", name, "-", error)
+            print("FAIL", name, "-", "{}: {}".format(type(error).__name__, error))
     sys.exit(1 if failed else 0)
 
 

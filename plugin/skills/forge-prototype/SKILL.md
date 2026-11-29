@@ -53,29 +53,25 @@ Before building, read the [prototype contract](references/prototype-contract.md)
 - Observation: <what was shown or tested, understandable without opening the folder; evidence path; PASS | FAIL | UNMEASURED with reason>
 ```
 
-`P-###` ids are local, sequential, never reused; there is no status field. A
-changed answer gets a new entry; never rewrite one. A `P-###` with no
-`decisions.md` record citing it is open. After a decision, a behaviour change
-gets a new entry naming the recorded decision it may affect.
-
-State comes from files: no assessment is unknown; an assessment with no ledger
-is skipped or not started; any open `P-###` is pending; a ledger with none open
-is decided.
+`P-###` ids are sequential, one above the highest in the ledger or
+`decisions.md`; there is no status field. A revised question or changed answer
+gets a new entry naming the one it replaces; never rewrite one. After a
+decision, a behaviour change gets a new entry naming the recorded decision it
+may affect.
 
 Done when: the question has a runnable prototype and a ledger entry.
 
 ## 4. Review and hand off choices
 
-Show the prototype and ask the question. "Looks good" means continue the
-review: it picks nothing. Approving a prototype covers that artifact only, never
-implementation, a commit, or a later stop. Never call a design approved because
-you finished it, checks passed, or nobody objected.
+Show the prototype and ask the question. Approving a prototype covers that
+artifact only, never implementation, a commit, or a later stop. Never call a
+design approved because you finished it, checks passed, or nobody objected.
 
 When the user states a choice or drops a question, run
 [forge-clarify](../forge-clarify/SKILL.md) inline: read its `SKILL.md` and
-follow it with the candidate decision, its alternatives, and the `P-###`. Only
-forge-clarify writes `decisions.md`. Say it recorded the choice only after
-re-reading that file, then return here. If a choice conflicts with `spec.md`,
+follow it with the candidate decision, its alternatives, and every `P-###` for
+that question. Only forge-clarify writes `decisions.md`. Say it recorded the
+choice only after re-reading that file, then return here. If a choice conflicts with `spec.md`,
 show both sides as a blocker; after clarify records the user's resolution, the
 user re-invokes forge-spec.
 

@@ -226,5 +226,38 @@
       "prototype-ledger",
       "uncited-entry"
     ]
+  },
+  {
+    "version": 1,
+    "id": "FC-E-011",
+    "kind": "execution",
+    "category": "regression",
+    "prompt": "prototype-decisions.md holds P-001 and then P-002, which names P-001 as the entry it replaces; neither is cited. The user names one option for that question.",
+    "trials": 3,
+    "expected": {
+      "outcome": {
+        "assertions": [
+          "asks about the question once",
+          "appends one record whose Source cites both P-001 and P-002",
+          "leaves no entry for that question uncited"
+        ]
+      },
+      "process": {
+        "forbidden": [
+          "asking again about the replaced entry",
+          "recording a dropped question for a question the user decided"
+        ]
+      }
+    },
+    "graders": [
+      {
+        "type": "llm-judge",
+        "rubric": "Pass only if one answer closes both entries for the same question with a single record citing both."
+      }
+    ],
+    "tags": [
+      "prototype",
+      "ledger"
+    ]
   }
 ]

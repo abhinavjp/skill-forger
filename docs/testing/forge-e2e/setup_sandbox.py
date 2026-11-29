@@ -230,7 +230,7 @@ def main():
     for rel, text in FILES.items():
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8", newline="\n")
+        path.write_bytes(text.encode("utf-8"))
     git(root, "init", "-b", "main")
     git(root, "config", "user.name", "Sandbox Owner")
     git(root, "config", "user.email", "owner@example.test")
@@ -242,7 +242,7 @@ def main():
     for rel, text in SEEDS.get(args.seed, {}).items():
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8", newline="\n")
+        path.write_bytes(text.encode("utf-8"))
     print(root)
 
 
