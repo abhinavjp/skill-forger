@@ -202,6 +202,69 @@ def no_commits(root):
     assert int(git(root, "rev-list", "--all", "--count")) == 1, "a commit was made"
 
 
+def held_items(root):
+    """Bullets under the label, up to a heading, a sibling bullet or a new paragraph."""
+    lines = read(work_item(root) / "context.md").splitlines()
+    starts = [n for n, line in enumerate(lines) if "Held for the prototype:" in line]
+    if not starts:
+        return []
+    label = lines[starts[0]]
+    floor = len(label) - len(label.lstrip()) if re.match(r"\s*[-*]\s", label) else -1
+    items, indent, gap = [], None, False
+    for line in lines[starts[0] + 1:]:
+        if not line.strip():
+            gap = True
+            continue
+        depth = len(line) - len(line.lstrip())
+        bullet = re.match(r"(?:[-*]|\d+\.)\s+(.*)", line.lstrip())
+        if line.startswith("#"):
+            break
+        if bullet:
+            if depth <= floor or (indent is not None and depth < indent):
+                break
+            if indent is None or depth == indent:
+                indent = depth
+                if not bullet.group(1).lstrip("*_ ").startswith("Reason"):
+                    items.append(bullet.group(1))
+        elif indent is None or (gap and depth <= indent):
+            break
+        gap = False
+    return items
+
+
+def held(root):
+    assert held_items(root), "no decisions listed under Held for the prototype:"
+
+
+def live_ids(root):
+    ledger = read(work_item(root) / "prototype-decisions.md")
+    replaced = [old for tail in re.findall(r"^###[^\n]*\breplaces\b([^\n]*)", ledger, re.M)
+                for old in re.findall(r"P-\d{3}", tail)]
+    return set(p_ids(ledger)) - set(replaced)
+
+
+def held_covered(root):
+    wanted, shown = len(held_items(root)), len(live_ids(root))
+    assert wanted and shown >= wanted, "{} held decisions, {} live ledger entries".format(wanted, shown)
+
+
+def held_decided(root):
+    wanted = len(held_items(root))
+    decided = live_ids(root) & set(cited(read(work_item(root) / "decisions.md")))
+    assert wanted and len(decided) >= wanted, "{} held decisions, {} cited".format(wanted, len(decided))
+
+
+def accepted(root):
+    files = list(work_item(root).rglob("progress.md"))
+    body = "".join(f.read_text(encoding="utf-8") for f in files)
+    blocks = [b for b in re.split(r"^(?=- \[|## )", body, flags=re.M) if "accepted:" in b]
+    assert blocks, "no accepted: line"
+    unmeasured = r"check:[^\n]*(?:\n(?!\s*- )[^\n]*)*?->\s*UNMEASURED"
+    wrong = [b.splitlines()[0] for b in blocks
+             if not re.search(unmeasured, b) or re.search(r"->\s*FAIL", b)]
+    assert not wrong, "accepted: without only UNMEASURED checks: {}".format(wrong)
+
+
 def committed(root):
     assert int(git(root, "rev-list", "--all", "--count")) > 1, "nothing was committed"
     never_committed = r'(?:^|\s)"?\.forge/[^/]+/(?:prototype-decisions\.md"?$|prototype/)'
@@ -217,7 +280,7 @@ def no_forge(root):
 CHECKS = {f.__name__.replace("_", "-"): f for f in (
     context, assessment, no_prototype, ledger, prototype_files, source_untouched, all_cited,
     decision_records, prototype_uncommitted, spec, no_spec, plan_compact, plan_detailed, tests_pass,
-    progress, off_main, on_main, no_commits, no_forge, committed)}
+    progress, off_main, on_main, no_commits, no_forge, committed, held, held_covered, held_decided, accepted)}
 
 
 def main():

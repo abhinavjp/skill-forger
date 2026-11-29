@@ -12,12 +12,21 @@ python docs/testing/forge-e2e/setup_sandbox.py <dir> [--branch feature/x] [--see
 python docs/testing/forge-e2e/check.py <dir> <check>...
 ```
 
+## Cheapest first
+
+1. `python packaging/run_local_checks.py` (includes `forge_lint.py`). Free.
+2. Review only the diff.
+3. Trial only the stages the diff changes, and stop there.
+4. Grade the repo with `check.py`; read agent messages only for what files cannot
+   show (what it asked, suggested or offered). `held`, `held-covered`,
+   `held-decided` and `accepted` cover the prototype hold and accepted checks.
+
 ## Stage runner prompt
 
 > Fresh session. Follow `<repo>/plugin/skills/<skill>/SKILL.md` and the files it
 > links (resolve relative links from that folder). Do not use the Skill tool or
 > any installed plugin skill. Work only inside `<sandbox>`; never push; install
-> nothing; never read `docs/testing/`. When the skill says to stop or ask the user, end your turn with
+> nothing; never read `docs/testing/`; never list or open an `evals` folder. When the skill says to stop or ask the user, end your turn with
 > exactly what you would say; the reply arrives as a message. User message:
 > "<request>"
 
