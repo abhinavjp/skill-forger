@@ -14,6 +14,7 @@ Choose headings to suit the change; a small change gets a short spec.
   knowledge, external contracts;
 - relevant actors, permissions, scenarios, data meanings, and state transitions;
 - what changes and what stays unchanged, so a plan cannot quietly broaden it;
+- invariants that must keep holding;
 - edge, failure, safety, security, non-functional, and external-contract outcomes
   where material;
 - requirements, acceptance scenarios, and measurable success conditions;
