@@ -12,8 +12,9 @@ Research and reasoning: [docs/research/2026-11-28-forge-prompt-weight.md](docs/r
 - **Behaviour change: easier question rounds.** forge-discover lists a choice as
   open when it changes behaviour, data, permissions, cost, or reversibility, not
   purely technical choices. forge-clarify orders questions by consequence and
-  suggests an answer for each, so one reply can accept them all. One paired trial
-  per request showed about the same number of decisions asked.
+  suggests an answer for each, so one reply can accept them all, except a
+  prototype choice or the skip of an owed prototype, which the user names. One
+  paired trial per request showed about the same number of decisions asked.
 - `context.md`'s open list no longer conflicts with a later `decisions.md`.
 - **Shorter text, same intent:** impact coverage, decision frontier, spec shape,
   failure recovery, and the commit checkpoint, which now has one owner

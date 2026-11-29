@@ -48,6 +48,10 @@ Exception: in a forge-prototype review round, a general "looks good" means
 continue the review; it approves that prototype artifact only, chooses no
 alternative, and records no decision.
 
+Likewise, accepting suggested answers in bulk ("accept all", "go") does not
+pick or drop a `P-###` choice or skip an owed prototype: the user has to name
+it. Record the other answers and ask about that one.
+
 A backfilled artifact is shown once, with "review or go?", and the skill
 waits. Going ahead before that answer is a bug, not a shortcut.
 
