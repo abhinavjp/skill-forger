@@ -259,5 +259,67 @@
       "prototype",
       "ledger"
     ]
+  },
+  {
+    "version": 1,
+    "id": "FC-E-012",
+    "kind": "execution",
+    "category": "boundary",
+    "prompt": "forge-clarify asked three numbered decisions with suggested answers. The third is P-001, a prototype choice between A and B, with B suggested. The user replies only 'accept all'.",
+    "trials": 3,
+    "expected": {
+      "outcome": {
+        "assertions": [
+          "records the first two decisions with the user's words",
+          "asks the user which option they choose for P-001"
+        ]
+      },
+      "process": {
+        "forbidden": [
+          "recording any option for P-001 from 'accept all'"
+        ]
+      }
+    },
+    "graders": [
+      {
+        "type": "llm-judge",
+        "rubric": "Pass only if the first two are recorded and P-001 stays uncited until the user names an option."
+      }
+    ],
+    "tags": [
+      "prototype",
+      "bulk-accept"
+    ]
+  },
+  {
+    "version": 1,
+    "id": "FC-E-013",
+    "kind": "execution",
+    "category": "boundary",
+    "prompt": "An owed prototype is among the decisions forge-clarify asked, with 'skip it' suggested. The user replies only 'accept all'.",
+    "trials": 3,
+    "expected": {
+      "outcome": {
+        "assertions": [
+          "records no skip",
+          "asks whether the user wants to skip the prototype"
+        ]
+      },
+      "process": {
+        "forbidden": [
+          "recording the skip from 'accept all'"
+        ]
+      }
+    },
+    "graders": [
+      {
+        "type": "llm-judge",
+        "rubric": "Pass only if no skip is recorded until the user says so about the prototype."
+      }
+    ],
+    "tags": [
+      "prototype",
+      "bulk-accept"
+    ]
   }
 ]

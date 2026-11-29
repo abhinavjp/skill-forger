@@ -4,6 +4,14 @@ Every Forge skill points here instead of copying these rules. Terms (work
 item, high risk, go, stop, blocker, backfill, second reviewer) are defined in
 root `CONTEXT.md` and used as-is.
 
+## How to read these rules
+
+They set limits and the file formats other stages read. How you investigate,
+design, ask, write, and test inside them is your judgment. Scale every artifact
+to the change and leave out optional sections with nothing in them. Fixed
+formats other stages read (packet headings, Goal keys, checklists, ledger
+entries) keep every field; write `none` in an empty one.
+
 ## Lifecycle and backfill
 
 Order: discover -> clarify -> [prototype when owed or asked, then clarify its
@@ -40,6 +48,10 @@ Exception: in a forge-prototype review round, a general "looks good" means
 continue the review; it approves that prototype artifact only, chooses no
 alternative, and records no decision.
 
+Likewise, accepting suggested answers in bulk ("accept all", "go") does not
+pick or drop a `P-###` choice or skip an owed prototype: the user has to name
+it. Record the other answers and ask about that one.
+
 A backfilled artifact is shown once, with "review or go?", and the skill
 waits. Going ahead before that answer is a bug, not a shortcut.
 
@@ -48,12 +60,12 @@ waits. Going ahead before that answer is a bug, not a shortcut.
 Stop and wait for the user at:
 - the one combined backfill stop (see below),
 - before every commit,
-- before forge-prototype writes its first file (ledger or `prototype/`) while
-  the current branch is protected (see [Git rules](#git-rules)),
+- before forge-prototype writes its first file while the current branch is
+  protected (see [forge-prototype](../../../skills/forge-prototype/SKILL.md)),
 - any blocker (see [Conflict rule](#conflict-rule) and CONTEXT.md's
   definition of blocker).
 
-Never push. A "go" on one stop does not cover a later stop.
+Do not push: delivery is the user's call. A "go" covers its own stop only.
 
 ## One combined stop
 
@@ -67,7 +79,9 @@ move on.
 
 When `context.md`, `decisions.md`, `spec.md`, and the plan disagree, that is a
 blocker. Show both sides plainly. The user decides which one is right. Fix the
-file that was wrong; do not guess or split the difference.
+file that was wrong; do not guess or split the difference. `context.md`'s open
+list shows what was open at discovery: an item `decisions.md` has since
+answered is closed, not a conflict.
 
 ## Locations
 
@@ -87,26 +101,21 @@ user may.
 ## Git rules
 
 - Commit to the current branch unless it is protected (the default branch,
-  `main`, `master`, `develop`, `release/*`, or host-protected). Never commit
-  to a protected branch.
-- Only forge-implement leaves a protected branch by itself: create and switch
-  to a suggested branch name, then verify the current branch is actually the
-  new one — a suggested name that is never created or switched to is not
-  protection, it is a label. Do this before any file is touched, not only
-  before the first commit. The switch is not one of the listed
-  [Stops](#stops). On failure to create, switch to, or verify the branch, stop
-  and report the exact failure without touching any file or committing. Follow
-  the repo's existing branch-naming convention if one exists.
-- Apart from forge-prototype (below), every other Forge skill writes its files
-  on the current branch and does not switch. If the user asks one of them to
-  commit while the branch is protected, create, switch, and verify as above
-  first.
-- forge-prototype asks before its first file on a protected branch (its step 2).
+  `main`, `master`, `develop`, `release/*`, or host-protected). Do not commit
+  to a protected branch: others build on it.
+- Only forge-implement leaves a protected branch by itself. Before touching any
+  file it creates a branch (by the repo's naming convention, if any), switches
+  to it, and verifies it is current; a name that was only suggested protects
+  nothing. The switch is not one of the [Stops](#stops). If any part fails, it
+  stops, reports the exact failure, and touches and commits nothing.
+- Apart from forge-prototype, which asks before its first file (its step 2),
+  every other Forge skill writes on the current branch and does not switch. If
+  the user asks one to commit while the branch is protected, create, switch, and
+  verify as above first.
 - If the user gives a new naming convention, ask to save it (default:
   `docs/contributing/git.md`, with one pointer line in root `AGENTS.md` or
   `CLAUDE.md` if either exists) and say why: later agents and people use the
   same names.
-- Never push.
 
 ## progress.md format
 
@@ -122,6 +131,7 @@ plan. Checklist per task:
   - changed: <files this task touched>
   - deviation: <what differed from the plan, or "none">
   - commit: pending | committed
+  - accepted: "<user's words>"   # only for an UNMEASURED check the user accepted
 - [x] GATE-FIX <phase or plan name>   # phase-gate fix loop, task granularity only
   - changed: <files the fix loop touched>
   - commit: pending | committed
@@ -135,33 +145,10 @@ commit) and follows the same `pending`/`committed` rule as a task. Under
 needed: the single end-of-phase checkpoint already covers fix-loop
 changes together with everything else.
 
-`commit` never holds a commit id: `progress.md` is committed together with
-the phase (or task) it records, so the id does not exist yet when this file
-is written and a commit cannot contain its own hash. `pending` means the
-task is done but not yet committed; `committed` means the commit exists and
-carries this line together with the task's changes in the same commit.
-
-After creating that commit, its SHA is captured immediately and two checks
-are verified against that exact SHA (never an assumed `HEAD`): the
-changed-path set is exactly `progress.md` plus the checkpoint's files, and
-the committed `progress.md` blob itself marks the right task(s)
-`committed`. A commit that exists but fails either check is preserved
-untouched — never reset, amended, reverted, or recommitted to fix it — and
-reported for explicit recovery direction. `committed` in the worktree does
-not by itself mean the checkpoint is trustworthy until both checks pass.
-Find the actual id afterward with `git log` against `progress.md` or the
-task's files, if needed.
-
-Resume: the first box that is not `[x]` is where work continues. Files listed
-under a task's `changed:` are that task's own files. Re-run that task's proof
-on resume before trusting its state.
-
-Also reconcile every `[x]` task's `commit:` field against git, not only the
-first non-`[x]` box. `[x]` with `commit: pending` means a session stopped
-before its checkpoint: return to the commit checkpoint for it, with a fresh
-"go?", instead of skipping it. `[x]` with `commit: committed`: verify a
-commit actually contains that exact `progress.md` state; if none does,
-report the mismatch and stop rather than auto-fixing it.
+`commit` is `pending` (done, not committed) or `committed` (the commit that
+carries this line also carries the task's changes). It holds no commit id, since
+a commit cannot contain its own hash; `git log` finds it. forge-implement owns
+resume and commit verification; trust `committed` only after both.
 
 List other people's uncommitted changes at the top of `progress.md` as
 "not mine". Never edit, stage, or commit them.
@@ -169,8 +156,11 @@ List other people's uncommitted changes at the top of `progress.md` as
 ## Checks
 
 A check is exactly `PASS`, `FAIL`, or `UNMEASURED`. Only `PASS` counts as
-passing. `UNMEASURED` always carries a reason and never satisfies a required
-check.
+passing. `UNMEASURED` always carries a reason and does not satisfy a required
+check by itself. The user may accept a named `UNMEASURED` check in their own
+words: it stays `UNMEASURED`, `progress.md` records `accepted:` with those
+words, and the task may be marked done. Run every check you can run instead of
+asking for acceptance. A `FAIL` cannot be accepted.
 
 ## Retry
 
@@ -192,4 +182,6 @@ then review the diff against the Goal and the plan. High risk needs a
 second reviewer (root `CONTEXT.md`); with none available, ask the human
 to review. Fix findings, re-run affected checks, and re-review — at most two
 fix loops. If it still is not clean after that, stop and report to the user
-rather than looping again. Stop before the commit that follows.
+rather than looping again. An accepted `UNMEASURED` check (see
+[Checks](#checks)) does not block the gate; report it as accepted. Stop before
+the commit that follows.

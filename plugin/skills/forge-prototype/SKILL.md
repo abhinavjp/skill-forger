@@ -24,14 +24,15 @@ Done when: one work item and the UX questions to answer are known.
 ## 2. Ask before the first file on a protected branch
 
 Before the first file of either kind (ledger or `prototype/`), if the current
-branch is protected, ask once whether to switch to a new branch. Say that
-forge-implement will later run on and commit to that branch. Ask again in a new
-session while the branch is still protected. Only the user's reply to this
-question answers it.
+branch is protected (the shared contract's git rules), ask once whether to switch
+to a new branch, saying that forge-implement will later run on and commit to that
+branch. Ask again in a new session while the branch is still protected. Only the
+user's reply to this question answers it; an earlier "go" does not.
 
 - Yes: create and switch to a branch named by the repo's convention and verify
   it is current. On any failure, stop, report it, and touch no file.
-- No: write on the current branch.
+- No: write on the current branch. The files stay uncommitted and carry over when
+  forge-implement creates its own branch.
 
 Unprotected branch: no question.
 

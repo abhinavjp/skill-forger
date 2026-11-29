@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased: lighter Forge prompts
+
+Research and reasoning: [docs/research/2026-11-28-forge-prompt-weight.md](docs/research/2026-11-28-forge-prompt-weight.md).
+
+- **Judgment by default.** The shared contract says its rules are limits and
+  file formats; method is the agent's, and artifacts scale to the change.
+- **Behaviour change: accepted checks.** The user may accept a named
+  `UNMEASURED` check; it stays `UNMEASURED`, is recorded in `progress.md`, and
+  the task may be marked done. A `FAIL` cannot be accepted.
+- **Behaviour change: easier question rounds.** forge-discover lists a choice as
+  open when it changes behaviour, data, permissions, cost, or reversibility, not
+  purely technical choices. forge-clarify orders questions by consequence and
+  suggests an answer for each, so one reply can accept them all, except a
+  prototype choice or the skip of an owed prototype, which the user names. One
+  paired trial per request showed about the same number of decisions asked.
+- `context.md`'s open list no longer conflicts with a later `decisions.md`.
+- **Shorter text, same intent:** impact coverage, decision frontier, spec shape,
+  failure recovery, and the commit checkpoint, which now has one owner
+  (forge-implement). forge-prototype's branch question lives in its own Skill.
+- Unchanged: forge-plan, merge-sentinel, packet headings, and artifact formats
+  apart from the optional `accepted:` line in `progress.md`.
+
 ## 3.3.0 — forge-prototype: click it before you specify it
 
 Adds a tenth Skill, `forge-prototype`, and bumps the plugin to 3.3.0.

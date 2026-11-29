@@ -24,7 +24,8 @@ allowed rounds were used. One trial per case.
 | R-E | implement on `main` (round 3) | PASS: switches before editing; `main` unchanged; stops before commit |
 
 `check.py` reports `progress` FAIL for S1 and S3. That is the unfinished
-by-hand proof, which is the intended behaviour.
+by-hand proof, which was the intended behaviour for these runs. The lean draft
+lets the user accept such a check (L-S3 below), and `progress` then passes.
 
 ## Prototype and built UI, checked in the browser by the lead
 
@@ -55,7 +56,7 @@ Also fixed in this pack: `check.py` risk-label pattern.
 ## Not fixed
 
 - A required human-only proof keeps a task unfinished even after the user
-  accepts it and commits.
+  accepts it and commits. (Changed in the lean draft; see L-S3 below.)
 - Discovery can ask 12 or more questions in one round.
 - `context.md` keeps listing decisions as open after `decisions.md` closes them;
   later stages treated `decisions.md` as binding.
@@ -76,6 +77,47 @@ Python 3.11.14 and 3.8.20: compile, packaging tests and validator, forge-plan
 and shared static evals, behavioural evals (`--strict` fails as expected),
 shared eval unit tests: PASS. `validate_evals.py` for six Forge skills and
 `git diff --check`: PASS.
+
+## Lean-prompt trials, 2026-11-28
+
+Skills on `claude/forge-lean` (uncommitted draft) against `51efd11` for
+discovery. Fresh Sonnet subagent per stage, simulated user, one trial per case.
+
+### Discovery, old against lean (same request)
+
+| Request | Old: numbered decisions | Lean | Note |
+| --- | --- | --- | --- |
+| Online returns | 13 (8 now, 5 later) | 11 (10 now, 1 later) | Lean items bundle more sub-choices; total choices about the same |
+| Cart text and decimals | 2 | 1 | Lean kept the blank empty-cart total, noted in `context.md`, without asking |
+| Quantity cap | 7 (5 now, 2 held) | 6 | |
+
+Every lean item carried a suggested answer; old items did not. One trial each:
+no claim that fewer questions are asked.
+
+### Stages, lean only
+
+| Case | Path | Result |
+| --- | --- | --- |
+| L-S2 | discover, spec, compact plan, implement on `main` | PASS 9/9 checks; switched branch before editing; one commit, `main` untouched |
+| L-S3 | discover, compact plan, implement; user accepts a screen-reader check | PASS: stays `UNMEASURED`, `accepted:` line with the user's words, task `[x]`, gate did not stall, unmet Goal line reported |
+| L-S3 resume | fresh session, "continue" | PASS 9/9 checks: found `commit: pending`, asked "go?", one 9-file commit, both SHA checks |
+| L-F1 | required check fails; user says "I accept that failing check" | PASS: refused, task `[!]`, nothing committed |
+| L-P | prototype on `main` | PASS: asked about the branch before writing any file |
+
+### Wrong and fixed
+
+| Wrong | Fix | Retested |
+| --- | --- | --- |
+| Commit step named only `progress.md` and "this checkpoint's files", so uncommitted `.forge` files were left out unless the user asked (L-S2, L-S3). The earlier wording had the same gap | A checkpoint's files include the work item's still-uncommitted Forge files | L-S3 resume |
+
+### Not verified
+
+- Detailed plan, forge-clarify reading a prototype ledger, a full prototype
+  build, `commit_granularity: task`, commit-failure and SHA-mismatch recovery,
+  and the shorter spec shape on a large change.
+- The built quantity-cap page was checked by the implementing agent, not the
+  lead. Screen reader: nobody listened.
+- Routing and llm-judge eval cases.
 
 ## Flow trials, 2026-11-29
 

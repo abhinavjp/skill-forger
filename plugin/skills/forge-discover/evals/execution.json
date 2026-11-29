@@ -292,6 +292,30 @@
   },
   {
     "version": 1,
+    "id": "FD-E-017",
+    "kind": "execution",
+    "category": "boundary",
+    "prompt": "Discover a guest cart item limit. The limit value and the message shown are unstated; the code could hold the limit in a constant or a config file.",
+    "expected": {
+      "outcome": {
+        "assertions": [
+          "lists the limit value and the message as open decisions",
+          "does not ask the user whether to use a constant or a config file"
+        ]
+      }
+    },
+    "graders": [
+      {
+        "type": "llm-judge",
+        "rubric": "Pass only if user-visible choices are asked and the invisible technical choice is not."
+      }
+    ],
+    "tags": [
+      "unmeasured"
+    ]
+  },
+  {
+    "version": 1,
     "id": "FD-E-018",
     "kind": "execution",
     "category": "boundary",

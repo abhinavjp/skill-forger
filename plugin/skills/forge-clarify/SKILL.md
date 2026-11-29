@@ -25,9 +25,11 @@ Done when: you know exactly which decisions are ready to ask.
 
 ## 2. Ask, once, in one round
 
-Present every independent ready decision together, each with the decision,
-its material options, and the evidence gap. Hold back a decision that
-depends on another one until its prerequisite is settled.
+Present every independent ready decision together, numbered, most consequential
+first, each with its material options, the evidence gap, and your suggested
+answer, so the user can accept several in one reply. A suggestion is not an
+answer until they accept it. Hold back a decision that depends on another until
+that one is settled.
 
 Done when: the user has answered, or there is nothing left to ask.
 
