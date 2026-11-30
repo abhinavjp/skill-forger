@@ -31,4 +31,7 @@ test?
   changes, anything a smaller experiment resolves.
 - Cannot determine: say what is missing.
 
+For Recommended, add a `Held for the prototype:` line under the label, then one
+`- ` bullet per open decision the prototype is there to answer.
+
 The user may still request a prototype after "skip". No scoring thresholds.

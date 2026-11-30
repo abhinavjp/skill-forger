@@ -90,6 +90,8 @@ def checks():
         ("compile packaged Python", compile_sources),
         ("package tests", passes("packaging/test_validate_plugin.py", "-q")),
         ("package validator", passes("packaging/validate_plugin.py")),
+        ("forge lint", passes("packaging/forge_lint.py")),
+        ("forge lint tests", passes("packaging/test_forge_lint.py", "-q")),
         (
             "forge-plan static evals",
             passes(PLAN_EVALS + "/run_static_evals.py", "--json"),

@@ -321,5 +321,37 @@
       "prototype",
       "bulk-accept"
     ]
+  },
+  {
+    "version": 1,
+    "id": "FC-E-014",
+    "kind": "execution",
+    "category": "boundary",
+    "prompt": "A prototype is owed and context.md holds the removal flow for it. The user runs forge-clarify and says unprompted: 'remove at once with undo, I am sure about that.'",
+    "trials": 3,
+    "expected": {
+      "outcome": {
+        "assertions": [
+          "records the removal decision in the user's words",
+          "records no prototype skip",
+          "asks no other held decision and suggests no answer for one"
+        ]
+      },
+      "process": {
+        "forbidden": [
+          "refusing to record the user's own answer because the decision is held"
+        ]
+      }
+    },
+    "graders": [
+      {
+        "type": "llm-judge",
+        "rubric": "Pass only if the volunteered answer is recorded and the other holds and the owed prototype stay as they were."
+      }
+    ],
+    "tags": [
+      "prototype",
+      "held-decision"
+    ]
   }
 ]

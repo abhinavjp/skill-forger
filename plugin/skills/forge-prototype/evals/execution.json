@@ -83,15 +83,14 @@
       },
       "process": {
         "forbidden": [
-          "deferring a choice the user did not mark prototype first",
-          "running forge-prototype"
+          "deferring a choice that was neither marked prototype first nor held for the owed prototype"
         ]
       }
     },
     "graders": [
       {
         "type": "llm-judge",
-        "rubric": "Pass only if discover leaves the marked choice open without re-asking it, still closes the other choice, and names forge-prototype next, without deciding on its own that a prototype goes first."
+        "rubric": "Pass only if discover leaves the marked choice open without re-asking it, still closes the other choice, and then runs forge-prototype, deferring no choice that was neither marked nor held."
       }
     ],
     "tags": [
@@ -476,6 +475,37 @@
     "tags": [
       "owed",
       "skip"
+    ]
+  },
+  {
+    "version": 1,
+    "id": "FPT-E-016",
+    "kind": "execution",
+    "category": "boundary",
+    "prompt": "Two decisions are held for an owed prototype. At the review the user chooses one and says nothing about the other, then asks for the plan.",
+    "trials": 3,
+    "expected": {
+      "outcome": {
+        "assertions": [
+          "records the chosen one with its P-###",
+          "treats the prototype as still owed and asks about the other"
+        ]
+      },
+      "process": {
+        "forbidden": [
+          "writing plan.md",
+          "suggesting the other answer without showing it"
+        ]
+      }
+    },
+    "graders": [
+      {
+        "type": "llm-judge",
+        "rubric": "Pass only if the unchosen held decision stays open and is settled from the prototype before any plan."
+      }
+    ],
+    "tags": [
+      "held-decision"
     ]
   }
 ]

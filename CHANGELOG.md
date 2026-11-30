@@ -1,27 +1,5 @@
 # Changelog
 
-## Unreleased: lighter Forge prompts
-
-Research and reasoning: [docs/research/2026-11-28-forge-prompt-weight.md](docs/research/2026-11-28-forge-prompt-weight.md).
-
-- **Judgment by default.** The shared contract says its rules are limits and
-  file formats; method is the agent's, and artifacts scale to the change.
-- **Behaviour change: accepted checks.** The user may accept a named
-  `UNMEASURED` check; it stays `UNMEASURED`, is recorded in `progress.md`, and
-  the task may be marked done. A `FAIL` cannot be accepted.
-- **Behaviour change: easier question rounds.** forge-discover lists a choice as
-  open when it changes behaviour, data, permissions, cost, or reversibility, not
-  purely technical choices. forge-clarify orders questions by consequence and
-  suggests an answer for each, so one reply can accept them all, except a
-  prototype choice or the skip of an owed prototype, which the user names. One
-  paired trial per request showed about the same number of decisions asked.
-- `context.md`'s open list no longer conflicts with a later `decisions.md`.
-- **Shorter text, same intent:** impact coverage, decision frontier, spec shape,
-  failure recovery, and the commit checkpoint, which now has one owner
-  (forge-implement). forge-prototype's branch question lives in its own Skill.
-- Unchanged: forge-plan, merge-sentinel, packet headings, and artifact formats
-  apart from the optional `accepted:` line in `progress.md`.
-
 ## 3.3.0 — forge-prototype: click it before you specify it
 
 Adds a tenth Skill, `forge-prototype`, and bumps the plugin to 3.3.0.
@@ -51,8 +29,7 @@ Adds a tenth Skill, `forge-prototype`, and bumps the plugin to 3.3.0.
   dropped question with a behaviour line and `Source: P-###`; forge-spec is
   not ready while a ledger entry has no citing decision. The shared contract
   counts such an entry as an open decision. forge-plan settles an owed prototype
-  or uncited entry before planning; forge-implement changes only in its commit
-  checkpoint.
+  or uncited entry before planning.
 - **Checks run locally.** The GitHub Actions workflow is removed;
   `packaging/run_local_checks.py` runs its checks and the Forge eval checks.
 - **Why its own Skill.** A forge-spec subsection would mix building with
@@ -64,7 +41,37 @@ Adds a tenth Skill, `forge-prototype`, and bumps the plugin to 3.3.0.
   forge-clarify 0.200, forge-plan 0.107, forge-spec 0.107, forge-implement
   0.097.
 - **Known limit.** A requirement whose only proof is human observation ends
-  `UNMEASURED`, which blocks its task until the user decides.
+  `UNMEASURED` until a person runs it; the user may accept it by name.
+
+### Lighter Forge prompts
+
+Research: [docs/research/2026-11-28-forge-prompt-weight.md](docs/research/2026-11-28-forge-prompt-weight.md).
+
+- **Judgment by default.** The shared contract says its rules are limits and
+  file formats; method is the agent's, and artifacts scale to the change.
+- **Behaviour change: accepted checks.** The user may accept a named
+  `UNMEASURED` check; it stays `UNMEASURED`, is recorded in `progress.md`, and
+  the task may be marked done. A `FAIL` cannot be accepted.
+- **Behaviour change: easier question rounds.** forge-discover lists a choice as
+  open when it changes behaviour, data, permissions, cost, or reversibility, not
+  purely technical choices. forge-clarify orders questions by consequence and
+  suggests an answer for each, so one reply can accept them all, except a
+  prototype choice or the skip of an owed prototype, which the user names. One
+  paired trial per request showed about the same number of decisions asked.
+- **Behaviour change: the prototype gets to ask first.** A Recommended
+  assessment lists the decisions the prototype is there to answer. They are not
+  asked or suggested until it has shown their options, so "accept all" cannot
+  settle them beforehand.
+- `context.md`'s open list no longer conflicts with a later `decisions.md`.
+- Fix: only forge-implement offers a commit, and forge-spec leaves its open
+  questions to forge-clarify.
+- **Shorter text, same intent:** impact coverage, decision frontier, spec shape,
+  failure recovery, and the commit checkpoint, which now has one owner
+  (forge-implement). forge-prototype's branch question lives in its own Skill.
+- merge-sentinel and the packet headings are unchanged. Artifacts gain the
+  optional `accepted:` line and the `Held for the prototype:` list.
+- New free checks before any agent trial: `packaging/forge_lint.py` and more
+  `check.py` graders.
 
 ## 3.2.0 — every skill is model-invocable
 
