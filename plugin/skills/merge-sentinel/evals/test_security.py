@@ -41,7 +41,7 @@ def imported_modules(path: Path) -> set[str]:
 class SecurityTests(unittest.TestCase):
     def test_only_stdlib_imports(self) -> None:
         stdlib = getattr(__import__("sys"), "stdlib_module_names")
-        allowed_local = {"reviewlib"}
+        allowed_local = {"reviewlib", "validate_publication"}
         for path in SCRIPTS_DIR.rglob("*.py"):
             for module in imported_modules(path):
                 root = module.split(".", 1)[0]
@@ -50,23 +50,34 @@ class SecurityTests(unittest.TestCase):
                     f"non-stdlib import {module!r} in {path.relative_to(SKILL_ROOT)}",
                 )
 
-    def test_no_network_imports_in_scripts(self) -> None:
+    def test_network_access_is_confined_to_the_gitlab_transport(self) -> None:
+        transport = SCRIPTS_DIR / "reviewlib" / "gitlab.py"
         for path in SCRIPTS_DIR.rglob("*.py"):
-            modules = imported_modules(path)
-            self.assertFalse(
-                modules & FORBIDDEN_IMPORTS,
-                f"network import in {path.relative_to(SKILL_ROOT)}: {modules & FORBIDDEN_IMPORTS}",
-            )
+            found = imported_modules(path) & FORBIDDEN_IMPORTS
+            if path == transport:
+                self.assertEqual(found, {"urllib.request"})
+            else:
+                self.assertFalse(found, f"network import in {path.relative_to(SKILL_ROOT)}: {found}")
+        source = transport.read_text(encoding="utf-8")
+        self.assertIn("build_opener(_NoRedirect)", source)
+        self.assertNotIn("urlopen", source)
 
-    def test_subprocess_only_used_for_fixed_git_command(self) -> None:
+    def test_subprocesses_run_only_git_and_glab_without_a_shell(self) -> None:
+        allowed = {"anchors.py", "gitlab.py", "snapshot.py"}
         for path in SCRIPTS_DIR.rglob("*.py"):
             source = path.read_text(encoding="utf-8")
             self.assertNotIn("shell=True", source)
+            self.assertNotIn("os.system", source)
             if "subprocess" not in imported_modules(path):
                 continue
-            self.assertEqual(path, SCRIPTS_DIR / "reviewlib" / "anchors.py")
-            self.assertIn("subprocess.run(", source)
-            self.assertIn('"git", "-C", repo, "diff", "--find-renames=50%", "--name-status", "-z", base_sha, head_sha', source)
+            self.assertIn(path.name, allowed)
+            for node in ast.walk(ast.parse(source)):
+                if isinstance(node, ast.Call) and ast.unparse(node.func) == "subprocess.run":
+                    command = node.args[0]
+                    if isinstance(command, ast.List):
+                        self.assertIn(command.elts[0].value, ("git", "glab"))
+                    else:
+                        self.assertIn('command = ["glab", "api"', source)
 
     def test_no_absolute_personal_paths_in_runtime_content(self) -> None:
         for path in runtime_files():

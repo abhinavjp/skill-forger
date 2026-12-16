@@ -1,0 +1,227 @@
+"""Snapshot and publisher behaviour against an in-memory GitLab."""
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+import urllib.parse
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+
+import publish  # noqa: E402
+import validate_publication as guard  # noqa: E402
+from reviewlib import gitlab, snapshot  # noqa: E402
+from reviewlib.models import ValidationError  # noqa: E402
+
+HEAD, BASE = "h" * 40, "b" * 40
+DIFF = "@@ -1,3 +1,4 @@\n keep\n-old\n+new\n+added\n tail\n"
+
+
+class Fake(gitlab.Transport):
+    host = "gitlab.test"
+
+    def __init__(self, files=1, notes=()):
+        self.head, self.writes, self.fail = HEAD, [], None
+        self.diffs = [{"old_path": f"src/f{n}.py", "new_path": f"src/f{n}.py", "diff": DIFF} for n in range(files)]
+        self.discussions = list(notes)
+        self.raw = {}
+        self.count = str(files)
+
+    def request(self, method, path, params=None, body=None):
+        if method != "GET":
+            if self.fail:
+                error, self.fail = self.fail, None
+                if error.sent:
+                    self._apply(path, body)
+                raise error
+            return json.dumps(self._apply(path, body)).encode()
+        page = int((params or {}).get("page", 1))
+        if path.endswith("/raw"):
+            name = urllib.parse.unquote(path.split("/files/")[1][:-4])
+            key = (name, params["ref"])
+            if key not in self.raw:
+                raise gitlab.TransportError("missing", 404)
+            return self.raw[key]
+        for suffix, items in (("/diffs", self.diffs), ("/discussions", self.discussions), ("/commits", [])):
+            if path.endswith(suffix):
+                return json.dumps(items[(page - 1) * 100:page * 100]).encode()
+        if path.endswith("/approvals"):
+            return b'{"approvals_left": 1}'
+        return json.dumps({
+            "diff_refs": {"base_sha": BASE, "start_sha": BASE, "head_sha": self.head},
+            "changes_count": self.count, "title": "T ABC-12", "description": "see group/lib!7",
+            "target_branch": "main", "detailed_merge_status": "mergeable"}).encode()
+
+    def _apply(self, path, body):
+        self.writes.append((path, body))
+        number = len(self.writes)
+        note = {"id": 900 + number, "body": (body or {}).get("body", ""), "position": (body or {}).get("position")}
+        self.discussions.append({"id": f"d{number}", "notes": [note]})
+        return {"id": f"d{number}" if path.endswith("/discussions") else note["id"]}
+
+
+def note(ident, body, resolved=True, path="src/f0.py"):
+    return {"id": ident, "notes": [{"id": 1, "body": body, "author": {"username": "dev"}, "resolvable": True,
+                                    "resolved": resolved, "position": {"new_path": path, "new_line": 2}}]}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.out, self.ledger = self.root / "snap", self.root / "ledger.json"
+
+    def take(self, fake):
+        snapshot.fetch(fake, "group/app!5", self.out)
+        return snapshot.load(self.out)
+
+    def grant(self, *operations, **extra):
+        ledger = guard._load_ledger(self.ledger)
+        guard.add_grant(dict({"schema_version": 1, "grant_id": "g", "repository": "group/app",
+                              "merge_requests": ["5"], "operations": list(operations), "source": "user"}, **extra),
+                        ledger)
+        self.ledger.write_text(json.dumps(ledger), encoding="utf-8")
+
+    def send(self, fake, *operations, **extra):
+        return publish.publish(fake, self.out, self.ledger, dict({"operations": list(operations)}, **extra))
+
+
+class Snapshot(Base):
+    def test_every_page_of_a_large_change_is_fetched(self):
+        state = self.take(Fake(files=230))
+        self.assertEqual((len(state["files"]), state["complete"]), (230, True))
+
+    def test_count_mismatch_is_incomplete(self):
+        fake = Fake(files=2)
+        fake.count = "3"
+        state = self.take(fake)
+        self.assertFalse(state["complete"])
+        self.assertIn("INCOMPLETE", "\n".join(snapshot.index(self.out)))
+
+    def test_collapsed_diff_is_computed_from_both_revisions(self):
+        fake = Fake()
+        fake.diffs[0].update(diff="", collapsed=True)
+        fake.raw = {("src/f0.py", BASE): b"a\nb\n", ("src/f0.py", HEAD): b"a\nc\n"}
+        state = self.take(fake)
+        self.assertEqual(state["files"][0]["source"], "computed")
+        self.assertIn("+c", snapshot.diff_text(self.out, state["files"][0]))
+
+    def test_unreadable_diff_is_reported(self):
+        fake = Fake()
+        fake.diffs[0].update(diff="", too_large=True)
+        fake.raw = {("src/f0.py", BASE): b"\0", ("src/f0.py", HEAD): b"\0"}
+        self.assertFalse(self.take(fake)["complete"])
+
+    def test_paging_loses_nothing(self):
+        items = ["x" * 50, "y\n" * 400, "z" * 2500, "tail"]
+        pages = snapshot.paginate(items, 1000)
+        self.assertTrue(all(len(p) <= 1200 for p in pages))
+        joined = "".join(pages).replace("\n", "")
+        self.assertEqual((joined.count("z"), joined.count("y") >= 400), (2500, True))
+
+    def test_index_points_at_long_threads_and_grep_reaches_them(self):
+        deep = "x\n" * 9000 + "the retry limit must stay at 3"
+        self.take(Fake(notes=[note("abc", deep)]))
+        text = "\n".join(snapshot.index(self.out))
+        self.assertIn("preview", text)
+        self.assertIn("show --threads", text.replace("read all human threads with: ", ""))
+        self.assertIn("retry limit", "\n".join(snapshot.grep(self.out, "retry limit")))
+        self.assertIn("retry limit", "\n".join(snapshot.thread_items(self.out, ["T1"])))
+
+    def test_names_from_the_change_are_not_used_as_paths(self):
+        fake = Fake(notes=[note("../../escape", "hi")])
+        fake.diffs[0]["new_path"] = "../../outside.py"
+        self.take(fake)
+        self.assertFalse((self.root / "outside.py").exists())
+        self.assertFalse(any(p.name == "escape" for p in self.root.rglob("*")))
+
+    def test_second_take_reports_what_moved(self):
+        fake = Fake(files=2)
+        self.take(fake)
+        fake.diffs[1]["diff"] = DIFF.replace("+added", "+other")
+        previous = snapshot.fetch(fake, "group/app!5", self.out)
+        text = "\n".join(snapshot.delta(previous, snapshot.load(self.out)))
+        self.assertIn("changed diff: src/f1.py", text)
+        self.assertIn("diffs unchanged: 1", text)
+
+
+class Host(unittest.TestCase):
+    ENV = {"MERGE_SENTINEL_GITLAB_HOST": "https://gitlab.example.com", "GITLAB_TOKEN": "t"}
+
+    def test_only_a_configured_host_gets_the_token(self):
+        self.assertEqual(gitlab.resolve_host(None, self.ENV, cwd="/nonexistent"), "gitlab.example.com")
+        with self.assertRaises(gitlab.TransportError):
+            gitlab.resolve_host("evil.example.net", self.ENV, cwd="/nonexistent")
+
+    def test_only_gitlab_token_variables_and_no_redirects(self):
+        with self.assertRaises(gitlab.TransportError):
+            gitlab.connect(None, "OTHER_SECRET", env=dict(self.ENV, OTHER_SECRET="s"))
+        self.assertIsNone(gitlab._NoRedirect().redirect_request(None, None, 302, "", {}, "https://x"))
+        self.assertTrue(gitlab.connect(None, None, env=self.ENV).base.startswith("https://"))
+
+
+class Publish(Base):
+    INLINE = {"kind": "inline-discussion", "path": "src/f0.py", "line": 3, "body": "broken"}
+
+    def setUp(self):
+        super().setUp()
+        self.fake = Fake()
+        self.take(self.fake)
+
+    def test_needs_a_grant(self):
+        with self.assertRaises(ValidationError):
+            self.send(self.fake, self.INLINE)
+        self.assertEqual(self.fake.writes, [])
+
+    def test_batch_posts_with_computed_positions_and_is_not_repeated(self):
+        self.grant("inline-discussion", "top-level-note")
+        lines, status = self.send(self.fake, self.INLINE, {"kind": "top-level-note", "body": "summary"})
+        self.assertEqual((status, len(self.fake.writes)), (0, 2))
+        position = self.fake.writes[0][1]["position"]
+        self.assertEqual((position["new_line"], position.get("old_line")), (3, None))
+        lines, _ = self.send(self.fake, self.INLINE)
+        self.assertEqual(len(self.fake.writes), 2)
+        self.assertIn("skipped", lines[0])
+
+    def test_line_outside_the_diff_stops_the_whole_batch(self):
+        self.grant("inline-discussion", "top-level-note")
+        with self.assertRaisesRegex(ValidationError, "new lines: 1-4"):
+            self.send(self.fake, {"kind": "top-level-note", "body": "s"}, dict(self.INLINE, line=40))
+        self.assertEqual(self.fake.writes, [])
+
+    def test_moved_head_stops_every_write(self):
+        self.grant("top-level-note")
+        self.fake.head = "n" * 40
+        with self.assertRaisesRegex(ValidationError, "stale head"):
+            self.send(self.fake, {"kind": "top-level-note", "body": "s"})
+        self.assertEqual(self.fake.writes, [])
+
+    def test_lost_response_is_settled_from_the_remote_not_resent(self):
+        self.grant("top-level-note", "inline-discussion")
+        self.fake.fail = gitlab.TransportError("timeout", 0, sent=True)
+        lines, status = self.send(self.fake, self.INLINE, {"kind": "top-level-note", "body": "s"})
+        self.assertEqual(status, 5)
+        self.assertIn("NOT SENT", "\n".join(lines))
+        lines, status = self.send(self.fake, self.INLINE, {"kind": "top-level-note", "body": "s"})
+        self.assertEqual((status, len(self.fake.writes)), (0, 2))
+
+    def test_rejected_write_does_not_stop_the_others(self):
+        self.grant("top-level-note", "inline-discussion")
+        self.fake.fail = gitlab.TransportError("bad position", 400)
+        lines, status = self.send(self.fake, self.INLINE, {"kind": "top-level-note", "body": "s"})
+        self.assertEqual((status, len(self.fake.writes)), (5, 1))
+
+    def test_approve_needs_a_clean_verdict(self):
+        self.grant("approve")
+        with self.assertRaises(ValidationError):
+            self.send(self.fake, {"kind": "approve"})
+        lines, status = self.send(self.fake, {"kind": "approve"}, code_verdict="approve")
+        self.assertEqual(self.fake.writes[0][1], {"sha": HEAD})
+
+
+if __name__ == "__main__":
+    unittest.main()

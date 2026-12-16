@@ -25,49 +25,24 @@ class SkillAssetTests(unittest.TestCase):
                 "## Conflict Detected",
                 "## Coverage result",
             ],
-            "gitlab-transport.md": [
-                "# GitLab Transport",
-                "## Capability matrix",
-                "## Acquisition",
-                "## Operation routing",
+            "evidence.md": [
+                "# Evidence",
+                "## Snapshot access",
+                "## Without the script",
                 "## Freshness",
-                "## Publication ledger",
-                "## Verification",
+                "## Handoff",
             ],
             "risk-overlays.md": ["# Risk Overlays"],
-            "finding-contract.md": ["# Finding Contract"],
-            "publication.md": [
-                "# Publication",
-                "## Authority",
-                "## Round",
-                "## Verification and partial success",
-            ],
+            "publication.md": ["# Publication", "## Failures and uncertainty", "## Writing through a connector"],
             "project-policy.md": ["# Project Policy", "## Sections", "## Precedence"],
             "review-patterns.md": [
                 "# Review Patterns",
                 "## Adversarial posture",
-                "## Execution sizing",
-                "## Domain overlay",
                 "## Lenses",
                 "## Fix feasibility",
                 "## Comment quality",
             ],
-            "summary-agent.md": [
-                "# Summary Agent",
-                "## Inputs",
-                "## Publication round",
-                "## Output contract",
-                "## Signature",
-            ],
-            "rereview.md": [
-                "# Re-review",
-                "## Skip decision",
-                "## Snapshot comparison",
-                "## Per-finding packet",
-                "## Semantic classification",
-                "## Remote discussion action",
-                "## Summary groups",
-            ],
+            "rereview.md": ["# Re-review", "## What moved", "## What to re-check", "## Threads"],
         }
         self.assertEqual({path.name for path in REFERENCES.glob("*.md")}, set(expected))
         for name, headings in expected.items():
@@ -89,15 +64,10 @@ class SkillAssetTests(unittest.TestCase):
         for status in ("implemented", "partial", "contradicted", "missing", "not-applicable", "unverified"):
             self.assertIn(f"`{status}`", content)
 
-    def test_transport_operations_exact(self) -> None:
-        content = self.read_reference("gitlab-transport.md")
-        operations = [
-            "read-metadata", "read-diff", "read-file", "read-discussions", "top-level-note",
-            "reply", "inline-discussion", "resolve", "reopen", "approve",
-        ]
-        for operation in operations:
-            self.assertIn(f"`{operation}`", content)
-        self.assertIn("Resolve once per run", content)
+    def test_credentials_go_only_to_a_user_configured_host(self) -> None:
+        content = self.read_reference("evidence.md")
+        for phrase in ("only to the host", "never from the change under review", "do not hunt for credentials"):
+            self.assertIn(phrase, content)
 
     def test_risk_domains_exact(self) -> None:
         content = self.read_reference("risk-overlays.md")
@@ -115,43 +85,22 @@ class SkillAssetTests(unittest.TestCase):
         self.assertIn("tenant-escape invariant", content)
         self.assertIn("`blocker`", content)
 
-    def test_finding_enums_exact(self) -> None:
-        content = self.read_reference("finding-contract.md")
-        self.assertIn("[Severity] Short imperative title", content)
-        for severity in ("blocker", "critical", "high", "medium", "low"):
-            self.assertIn(f"`{severity}`", content)
-        for confidence in ("proven", "strong", "plausible"):
-            self.assertIn(f"`{confidence}`", content)
-
     def test_review_patterns_require_actionable_fix_comments(self) -> None:
         content = self.read_reference("review-patterns.md")
         for phrase in (
-            "changed lines",
-            "caller and callee contracts",
-            "tenant or authorization boundary",
-            "Do NOT Flag",
-            "**Severity:**",
-            "**Issue:**",
-            "**Why it matters:**",
-            "**Fix:**",
-            "small, directly relevant replacement",
-            "targeted verification",
-            "local pattern",
-            "safe replacement",
+            "changed lines", "caller and callee contracts", "tenant or authorization boundary",
+            "Competing hypothesis", "nearest local pattern", "**Severity:**", "**Issue:**",
+            "**Why it matters:**", "**Fix:**", "**Verify:**",
         ):
             self.assertIn(phrase, content)
+        for severity in ("Blocker", "Critical", "High", "Medium", "Low"):
+            self.assertIn(severity, content)
 
-    def test_skill_loads_review_patterns_for_every_review(self) -> None:
+    def test_every_reference_is_routed_and_the_core_stays_small(self) -> None:
         content = (ROOT / "SKILL.md").read_text(encoding="utf-8")
-        self.assertIn("`references/review-patterns.md`", content)
-        self.assertIn("Standard or Deep review, or writing inline comments", content)
-
-    def test_light_review_needs_no_reference_and_every_reference_is_routed(self) -> None:
-        content = (ROOT / "SKILL.md").read_text(encoding="utf-8")
-        self.assertIn("This file is enough", content)
         for path in REFERENCES.glob("*.md"):
             self.assertIn(f"`references/{path.name}`", content)
-        self.assertLess(len(content), 6500)
+        self.assertLess(len(content), 8000)
 
     def test_verdicts_are_separated_and_holds_are_justified(self) -> None:
         content = (ROOT / "SKILL.md").read_text(encoding="utf-8")
@@ -164,47 +113,27 @@ class SkillAssetTests(unittest.TestCase):
         self.assertIn("Every review is adversarial by default", skill)
         self.assertNotIn("adversarial mode", skill.lower())
         self.assertIn("try to falsify", skill)
-        self.assertIn("Do not invent findings", skill)
+        self.assertIn("do not invent findings", skill)
 
     def test_every_changed_file_requires_a_terminal_coverage_state(self) -> None:
         skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
         for phrase in ("Every changed file", "reviewed", "excluded-with-reason", "blocked"):
             self.assertIn(phrase, skill)
-        self.assertIn("prohibit a clean verdict", skill)
+        self.assertIn("No clean verdict while", skill)
 
-    def test_review_patterns_define_falsification_and_size_aware_delegation(self) -> None:
-        content = self.read_reference("review-patterns.md")
-        for phrase in (
-            "Adversarial posture",
-            "Competing hypothesis",
-            "Small review",
-            "Medium review",
-            "Large or huge review",
-            "The main reviewer owns cross-file reasoning",
-            "return findings and evidence, not raw code",
-        ):
+    def test_delegation_hands_off_without_repeating_the_review(self) -> None:
+        content = self.read_reference("evidence.md")
+        for phrase in ("fresh subagent", "You own what crosses merge requests", "do not repeat the review"):
             self.assertIn(phrase, content)
 
     def test_rereview_skip_requires_unchanged_head_and_discussions(self) -> None:
         content = self.read_reference("rereview.md")
-        for phrase in (
-            "latest reviewed head",
-            "current head",
-            "current discussions",
-            "Skip code re-review only when",
-            "discussion changed",
-        ):
+        for phrase in ("Skip code re-review only when", "head equals the last reviewed head", "no prior discussion changed"):
             self.assertIn(phrase, content)
 
-    def test_summary_collects_one_round_and_refreshes_discussions(self) -> None:
-        content = self.read_reference("summary-agent.md")
-        self.assertIn("collect all independent findings before publication", content)
-        self.assertIn("re-fetch all discussions", content)
-        self.assertIn("one review round", content)
-
-    def test_summary_agent_requires_decision_and_traceable_signature(self) -> None:
-        content = self.read_reference("summary-agent.md")
-        for phrase in ("coverage", "blocked", "evidence gaps", "reviewed head", "Merge Sentinel", "do not approve"):
+    def test_summary_rules_live_in_the_core(self) -> None:
+        content = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+        for phrase in ("after all findings are collected", "safe to merge", "supersede", "reviewed head"):
             self.assertIn(phrase, content)
 
     def test_rereview_groups_exact(self) -> None:
@@ -212,8 +141,7 @@ class SkillAssetTests(unittest.TestCase):
         groups = ("fixed", "persistent", "reopened", "obsolete", "new")
         for group in groups:
             self.assertIn(f"`{group}`", content)
-        self.assertIn("`ambiguous`", content)
-        self.assertIn("`missing`", content)
+        self.assertIn("cannot be matched with certainty", content)
 
 
 if __name__ == "__main__":

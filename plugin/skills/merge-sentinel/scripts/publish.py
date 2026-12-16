@@ -1,0 +1,281 @@
+"""Publish every authorized write for one merge request in a single command.
+
+    publish.py --snapshot DIR --ledger FILE --input BATCH [--token-env NAME | --glab] [--dry-run]
+
+BATCH:
+    {"code_verdict": "...", "conditions_met": [...], "operations": [
+       {"kind": "inline-discussion", "path": "a/b.py", "line": 12, "body": "..."},
+       {"kind": "top-level-note", "body": "..."},
+       {"kind": "reply", "thread": "T3", "body": "..."},
+       {"kind": "resolve", "thread": "T3"},
+       {"kind": "approve"}]}
+
+"line" is the new-side line; use "old_line" for a removed line. Authority comes
+only from grants already in the ledger (validate_publication.py grant). The
+script reads the live head, mergeability and existing comments itself, computes
+diff positions, skips what is already there, and records every outcome.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import sys
+import urllib.parse
+from pathlib import Path
+
+import validate_publication as guard
+from reviewlib import snapshot
+from reviewlib.gitlab import TransportError, connect
+from reviewlib.models import (LockedError, ValidationError, atomic_write_json, file_lock, load_json)
+
+MARKER = re.compile(r"<!-- merge-sentinel:fp=([0-9a-f]{8,64}) -->")
+HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+
+def _digest(*parts: object) -> str:
+    return hashlib.sha256("\0".join(str(p) for p in parts).encode("utf-8")).hexdigest()[:24]
+
+
+def positions(diff: str) -> tuple[dict[int, int | None], dict[int, int | None]]:
+    """Commentable lines: new line -> old line (None if added), and the reverse for removals."""
+    new_lines: dict[int, int | None] = {}
+    old_lines: dict[int, int | None] = {}
+    old = new = 0
+    for line in diff.split("\n"):
+        found = HUNK.match(line)
+        if found:
+            old, new = int(found.group(1)), int(found.group(2))
+        elif not old and not new:
+            continue
+        elif line.startswith("+"):
+            new_lines[new] = None
+            new += 1
+        elif line.startswith("-"):
+            old_lines[old] = None
+            old += 1
+        elif line.startswith(" "):
+            new_lines[new], old_lines[old] = old, new
+            old, new = old + 1, new + 1
+    return new_lines, old_lines
+
+
+def _ranges(lines) -> str:
+    out: list[list[int]] = []
+    for n in sorted(lines):
+        if out and n == out[-1][1] + 1:
+            out[-1][1] = n
+        else:
+            out.append([n, n])
+    return ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in out) or "none"
+
+
+def _position(out: Path, state: dict, item: dict) -> dict:
+    wanted = item.get("path")
+    entry = next((f for f in state["files"] if wanted in (f["path"], f["old_path"])), None)
+    if entry is None:
+        raise ValidationError(f"{wanted} is not a changed file")
+    new_lines, old_lines = positions(snapshot.diff_text(out, entry))
+    position = {"position_type": "text", "old_path": entry["old_path"], "new_path": entry["path"]}
+    position.update({k: state["refs"][k] for k in ("base_sha", "start_sha", "head_sha")})
+    if "old_line" in item:
+        line = item["old_line"]
+        if line not in old_lines:
+            raise ValidationError(f"{wanted}: old line {line} is not in the diff; old lines: {_ranges(old_lines)}")
+        position["old_line"] = line
+        if old_lines[line] is not None:
+            position["new_line"] = old_lines[line]
+    else:
+        line = item.get("line")
+        if line not in new_lines:
+            raise ValidationError(f"{wanted}: line {line} is not in the diff; new lines: {_ranges(new_lines)}")
+        position["new_line"] = line
+        if new_lines[line] is not None:
+            position["old_line"] = new_lines[line]
+    return position
+
+
+def _mergeability(info: dict) -> str:
+    status = info.get("detailed_merge_status")
+    if info.get("has_conflicts"):
+        return "blocked"
+    if status in ("mergeable", "not_approved", "can_be_merged"):
+        return "mergeable"
+    return "indeterminate" if status in (None, "checking", "unchecked", "preparing") else "blocked"
+
+
+def plan(out: Path, state: dict, batch: dict) -> list[dict]:
+    """Turn the batch into requests with keys, fingerprints and positions."""
+    items = batch.get("operations")
+    if not isinstance(items, list) or not items:
+        raise ValidationError("operations must be a non-empty list")
+    threads = {f"T{t['number']}": t["id"] for t in state["threads"]}
+    threads.update({t["id"]: t["id"] for t in state["threads"]})
+    planned = []
+    for item in items:
+        kind = item.get("kind")
+        if kind not in guard.OPERATIONS:
+            raise ValidationError(f"unsupported kind: {kind}")
+        request = {"kind": kind, "body": item.get("body", ""), "thread": "", "position": None}
+        if kind in ("reply", "resolve", "reopen"):
+            request["thread"] = threads.get(str(item.get("thread")))
+            if not request["thread"]:
+                raise ValidationError(f"unknown thread: {item.get('thread')}")
+        if kind in ("top-level-note", "reply", "inline-discussion") and not request["body"].strip():
+            raise ValidationError(f"{kind} needs a body")
+        if kind == "inline-discussion":
+            request["position"] = _position(out, state, item)
+        anchor = request["thread"] or item.get("path", "")
+        words = " ".join(request["body"].split()).lower()
+        request["fingerprint"] = item.get("finding_fingerprint") or (
+            _digest(anchor, words) if request["body"] else "")
+        request["key"] = _digest(state["project"], state["iid"], state["refs"]["head_sha"], kind, anchor,
+                                 request["fingerprint"])
+        request["label"] = kind + (f" {item.get('path')}:{item.get('line', item.get('old_line'))}"
+                                   if kind == "inline-discussion" else f" {item.get('thread', '')}".rstrip())
+        planned.append(request)
+    return planned
+
+
+def _write(transport, base: str, request: dict, head: str) -> str:
+    kind, body = request["kind"], request["body"]
+    if body:
+        if "Merge Sentinel ·" not in body:
+            body += f"\n\n— Merge Sentinel · evidence-led review · head {head[:8]}"
+        body += f"\n<!-- merge-sentinel:fp={request['fingerprint']} -->"
+    thread = urllib.parse.quote(request["thread"], safe="")
+    if kind == "top-level-note":
+        return str(transport.send("POST", base + "/notes", {"body": body})["id"])
+    if kind == "inline-discussion":
+        made = transport.send("POST", base + "/discussions", {"body": body, "position": request["position"]})
+        return str(made["id"])
+    if kind == "reply":
+        return str(transport.send("POST", f"{base}/discussions/{thread}/notes", {"body": body})["id"])
+    if kind in ("resolve", "reopen"):
+        flag = "true" if kind == "resolve" else "false"
+        transport.send("PUT", f"{base}/discussions/{thread}?resolved={flag}")
+        return request["thread"]
+    transport.send("POST", base + "/approve", {"sha": head})
+    return "approval"
+
+
+def _record(ledger_path: Path, key: str, state: str, remote_id: str = "", error: str = "") -> None:
+    result = {"idempotency_key": key, "state": state, "last_error": error}
+    if remote_id:
+        result["remote_object_id"] = remote_id
+    with file_lock(ledger_path):
+        ledger = guard._load_ledger(ledger_path)
+        guard.record({"schema_version": 1, "results": [result]}, ledger)
+        atomic_write_json(ledger_path, ledger)
+
+
+def publish(transport, out: Path, ledger_path: Path, batch: dict, dry_run: bool = False) -> tuple[list[str], int]:
+    state = snapshot.load(out)
+    if state["mode"] != "gitlab":
+        raise ValidationError("publishing needs a merge request snapshot")
+    base = f"projects/{urllib.parse.quote(state['project'], safe='')}/merge_requests/{state['iid']}"
+    planned = plan(out, state, batch)
+    info = transport.get_json(base)
+    refs = info.get("diff_refs") or {}
+    head = state["refs"]["head_sha"]
+    if refs.get("head_sha") != head:
+        raise ValidationError(f"stale head: reviewed {head[:12]}, live {str(refs.get('head_sha'))[:12]}; "
+                              "take the snapshot again and review what changed")
+    found: dict[str, str] = {}
+    for discussion in transport.pages(base + "/discussions"):
+        for note in discussion.get("notes") or []:
+            for mark in MARKER.findall(note.get("body", "")):
+                found[mark] = str(discussion.get("id") if note.get("position") else note.get("id"))
+
+    lines, pending = [], []
+    with file_lock(ledger_path):
+        ledger = guard._load_ledger(ledger_path)
+        for request in planned:  # settle earlier uncertain attempts from what the remote shows
+            entry = ledger["operations"].get(request["key"])
+            if entry and entry["state"] in ("intended", "attempted", "uncertain") and request["fingerprint"]:
+                seen = found.get(request["fingerprint"])
+                result = {"idempotency_key": request["key"], "state": "confirmed" if seen else "failed",
+                          "remote_object_id": seen or ""}
+                guard.record({"schema_version": 1, "results": [result]}, ledger)
+        document = {
+            "schema_version": 1,
+            "target": {"repository": state["project"], "merge_request": state["iid"]},
+            "snapshot": {"head_sha": head, "diff_version": state["refs"]["start_sha"]},
+            "remote": {"head_sha": refs["head_sha"], "diff_version": refs.get("start_sha"),
+                       "mergeability": _mergeability(info), "existing_fingerprints": sorted(found)},
+            "operations": [],
+        }
+        for name in ("code_verdict", "conditions_met"):
+            if name in batch:
+                document[name] = batch[name]
+        for request in planned:
+            item = {"operation_id": request["key"], "idempotency_key": request["key"], "operation": request["kind"]}
+            if request["fingerprint"]:
+                item["finding_fingerprint"] = request["fingerprint"]
+            if request["position"]:
+                position = request["position"]
+                item["position"] = dict(position, path=position["new_path"], commentable=True,
+                                        new_line=position.get("new_line") or position.get("old_line"))
+            document["operations"].append(item)
+        result, _ = guard.validate_document(document, ledger)
+        for request, answer in zip(planned, result["results"]):
+            if answer["next_action"] == "attempt":
+                pending.append(request)
+            else:
+                lines.append(f"skipped {request['label']}: {', '.join(answer['reasons'])}")
+        if not dry_run:
+            atomic_write_json(ledger_path, ledger)
+    if dry_run:
+        return lines + [f"would send {r['label']}" for r in pending], 0
+
+    status = 0
+    for number, request in enumerate(pending):
+        try:
+            remote_id = _write(transport, base, request, head)
+        except TransportError as error:
+            outcome = "uncertain" if error.sent else "failed"
+            _record(ledger_path, request["key"], outcome, error=str(error))
+            lines.append(f"{outcome.upper()} {request['label']}: {error}")
+            status = 5
+            if error.sent or not error.status:
+                for rest in pending[number + 1:]:
+                    _record(ledger_path, rest["key"], "failed", error="not sent")
+                    lines.append(f"NOT SENT {rest['label']}")
+                lines.append("Run the same command again: it reads the remote before retrying anything.")
+                break
+            continue
+        _record(ledger_path, request["key"], "confirmed", remote_id)
+        lines.append(f"confirmed {request['label']} -> {remote_id}")
+    return lines, status
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--snapshot", type=Path, required=True)
+    parser.add_argument("--ledger", type=Path, required=True)
+    parser.add_argument("--input", type=Path, required=True)
+    parser.add_argument("--host")
+    parser.add_argument("--token-env")
+    parser.add_argument("--glab", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        state = snapshot.load(args.snapshot)
+        transport = connect(args.host or state["host"], args.token_env, args.glab)
+        lines, status = publish(transport, args.snapshot, args.ledger, load_json(args.input), args.dry_run)
+        sys.stdout.buffer.write("\n".join(lines).encode("utf-8") + b"\n")
+        return status
+    except LockedError:
+        sys.stderr.write("ledger is locked\n")
+        return 4
+    except (ValidationError, snapshot.SnapshotError, TransportError) as error:
+        sys.stderr.write(f"{error}\n")
+        return 2
+    except Exception as error:
+        sys.stderr.write(f"{type(error).__name__}: {error}\n")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
