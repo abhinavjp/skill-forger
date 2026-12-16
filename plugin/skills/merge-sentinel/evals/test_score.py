@@ -132,5 +132,15 @@ class ScoreTests(unittest.TestCase):
         self.assertTrue(check_release_gates(candidate, baseline, baseline)["passed"])
 
 
+    def test_a_perfect_baseline_must_be_held_not_exceeded(self) -> None:
+        def run(precision, duplicates, tokens):
+            return [{"blocker_high_recall": 1.0, "precision": precision, "duplicate_rate": duplicates,
+                     "requirement_coverage": 1.0, "hard_failures": [], "input_output_tokens": tokens}] * 3
+
+        self.assertTrue(check_release_gates(run(1.0, 0.0, 70), run(1.0, 0.0, 100), run(1.0, 0.0, 100))["passed"])
+        self.assertFalse(check_release_gates(run(0.9, 0.0, 70), run(1.0, 0.0, 100), run(1.0, 0.0, 100))["passed"])
+        self.assertFalse(check_release_gates(run(0.8, 0.0, 70), run(0.8, 0.0, 100), run(0.8, 0.0, 100))["passed"])
+
+
 if __name__ == "__main__":
     unittest.main()

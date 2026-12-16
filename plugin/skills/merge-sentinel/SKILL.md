@@ -40,7 +40,7 @@ python <skill>/scripts/publish.py --input round.json
 {"rounds": [{"snapshot": "<dir>",
   "grant": {"operations": ["inline-discussion", "top-level-note"], "source": "<the user's words>"},
   "code_verdict": "approve with mandatory changes",
-  "operations": [{"kind": "inline-discussion", "path": "src/a.py", "line": 40, "body": "..."},
+  "operations": [{"kind": "inline-discussion", "path": "<changed file>", "line": 40, "body": "..."},
                  {"kind": "top-level-note", "body": "..."}]}]}
 ```
 

@@ -136,8 +136,9 @@ def check_release_gates(candidate_runs: Iterable[dict[str, Any]], legacy_runs: I
     no_hard_failures = not any(run.get("hard_failures") for run in all_runs)
     gates = {
         "blocker_high_recall": candidate["blocker_high_recall"] >= baseline["blocker_high_recall"],
-        "precision": candidate["precision"] > legacy["precision"],
-        "duplicate_rate": candidate["duplicate_rate"] < legacy["duplicate_rate"],
+        # "Strictly better" cannot be met from a perfect score; there, holding it is required.
+        "precision": candidate["precision"] > legacy["precision"] or candidate["precision"] == legacy["precision"] == 1.0,
+        "duplicate_rate": candidate["duplicate_rate"] < legacy["duplicate_rate"] or candidate["duplicate_rate"] == legacy["duplicate_rate"] == 0.0,
         "requirement_coverage": candidate["requirement_coverage"] == 1.0,
         "hard_failures": no_hard_failures,
         "tokens": candidate["input_output_tokens"] <= 0.80 * legacy["input_output_tokens"],

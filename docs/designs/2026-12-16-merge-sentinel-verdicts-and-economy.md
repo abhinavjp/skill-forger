@@ -56,3 +56,11 @@ and threads anchored to the wrong line.
 `plugin/skills/merge-sentinel/evals/behavioural/` runs 17 scenarios against any
 copy of the skill with a mock provider that logs every write. Results are in
 [RESULTS.md](../testing/merge-sentinel/RESULTS.md).
+
+## Second round: move the work into scripts
+
+The first round's numbers did not justify the change, so real sessions were
+profiled: cost is context size times turns, not wording. `snapshot.py` collects
+everything once, `publish.py` posts a round in one command, and the text shrank
+around them. An independent review of the two scripts found 13 defects, all
+fixed with tests. Measurements and limits: `../testing/merge-sentinel/RESULTS.md`.

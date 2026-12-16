@@ -30,6 +30,13 @@
   is refused.
 - `normalize-finding` now requires `path` and `invariant`, and returns a
   `fingerprint`.
+- New `scripts/snapshot.py` and `scripts/publish.py` fetch a merge request's
+  evidence in one call and publish an authorized round in one command. They need
+  a GitLab token or `glab`; the token goes only to the host you configured.
+- References `gitlab-transport.md`, `finding-contract.md` and `summary-agent.md`
+  are replaced by `evidence.md` and a shorter `SKILL.md`.
+- Release gate: precision and duplicate rate must be held, not exceeded, when
+  the previous version is already perfect.
 
 ## 3.3.0 — forge-prototype: click it before you specify it
 
