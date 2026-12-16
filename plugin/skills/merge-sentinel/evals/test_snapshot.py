@@ -145,6 +145,9 @@ class Snapshot(Base):
         joined = "".join(pages).replace("\n", "")
         self.assertEqual((joined.count("z"), joined.count("y") >= 400), (2500, True))
 
+    def test_long_output_warns_against_cutting_it(self):
+        self.assertIn("do not cut", snapshot.page(["line\n" * 100], 1, 28000, "x").split("\n")[0])
+
     def test_index_points_at_long_threads_and_grep_reaches_them(self):
         deep = "x\n" * 9000 + "the retry limit must stay at 3"
         self.take(Fake(notes=[note("abc", deep)]))

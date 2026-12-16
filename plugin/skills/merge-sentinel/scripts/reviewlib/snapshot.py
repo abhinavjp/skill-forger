@@ -457,6 +457,8 @@ def page(items: list[str], number: int, budget: int, command: str) -> str:
     if not 1 <= number <= len(pages):
         raise SnapshotError(f"page {number} of {len(pages)} does not exist")
     text = pages[number - 1]
+    if text.count("\n") > 40:  # agents cut long output by habit
+        text = f"[{text.count(chr(10)) + 1} lines, all evidence: do not cut with head or tail]\n" + text
     if len(pages) > 1:
         rest = ", ".join(str(n) for n in range(number + 1, len(pages) + 1))
         text += f"\n=== page {number} of {len(pages)} of `{command}`"
@@ -554,6 +556,13 @@ def search(out: Path, pattern: str, ref: str, transport: Transport | None, proje
                                 {"scope": "blobs", "search": pattern, "ref": sha})
         hits = [f"{h.get('path')}:{h.get('startline')}: {str(h.get('data', '')).rstrip()}" for h in found]
     return hits or [f"no match for {pattern!r} at {ref}"]
+
+
+def find_projects(out: Path, name: str, transport: Transport) -> list[str]:
+    """Projects matching a name, such as the repository a dependency comes from."""
+    found = transport.get_json("projects", {"search": name, "per_page": 20})
+    lines = [f"{p.get('path_with_namespace')} (default branch {p.get('default_branch')})" for p in found]
+    return lines or [f"no project matches {name!r}"]
 
 
 def grep(out: Path, pattern: str) -> list[str]:

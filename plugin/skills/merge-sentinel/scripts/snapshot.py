@@ -4,6 +4,7 @@
     take    --local --base REF [--head REF] [--repo PATH] --out DIR
     index   DIR... [--full]          reprint what take printed
     log     DIR JOB_ID               full log of a failed job
+    find    DIR NAME                 projects, e.g. where a dependency lives
     diff    DIR [PATH|F# ...]        no names: every reviewable diff
     threads DIR [T# ...]             no names: every human discussion
     file    DIR PATH [--ref head|base|TAG] [--project OTHER]
@@ -35,7 +36,7 @@ def _connection(args, state=None):
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("take", "index", "diff", "threads", "file", "search", "grep", "show", "log"):
+    for name in ("take", "index", "diff", "threads", "file", "search", "grep", "show", "log", "find"):
         command = commands.add_parser(name)
         command.add_argument("--page", type=int, default=1)
         command.add_argument("--budget", type=int, default=snapshot.BUDGET,
@@ -61,7 +62,7 @@ def main(argv: list[str] | None = None) -> int:
             command.add_argument("job")
         if name in ("diff", "threads"):
             command.add_argument("names", nargs="*")
-        if name in ("file", "search", "grep"):
+        if name in ("file", "search", "grep", "find"):
             command.add_argument("term")
         if name in ("file", "search"):
             command.add_argument("--ref", default="head")
@@ -105,6 +106,8 @@ def main(argv: list[str] | None = None) -> int:
             command = f"snapshot.py {args.command} {out} " + " ".join(getattr(args, "names", []))
             if args.command == "log":
                 items = [snapshot.log_text(out, args.job)]
+            elif args.command == "find":
+                items = snapshot.find_projects(out, args.term, _connection(args, state))
             elif args.command == "diff":
                 items = snapshot.diff_items(out, args.names)
             elif args.command == "threads":

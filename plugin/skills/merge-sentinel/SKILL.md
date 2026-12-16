@@ -16,7 +16,7 @@ python <skill>/scripts/snapshot.py take --mr group/app!12 --mr group/lib!7 --out
 python <skill>/scripts/snapshot.py take --local --base main --out <dir>
 ```
 
-It prints state, files, every discussion, every reviewable diff and failed job logs, so do not fetch these again. Output is paged: never pipe it through `head`; request all unread pages together. After reading it, ask only what is still open: `file <dir> <path> [--ref base|TAG] [--project other/repo]`, `search <dir> <text>` (same options; code at that revision), `grep <dir> <text>`. No script, or not GitLab: `references/evidence.md`.
+It prints state, files, every discussion, every reviewable diff and failed job logs, so do not fetch these again. Output is paged: never pipe it through `head`; request all unread pages together. After reading it, ask only what is still open: `file <dir> <path> [--ref base|TAG] [--project other/repo]`, `search <dir> <text>` (same options; code at that revision), `grep <dir> <text>`, `find <dir> <name>` (another project, such as a dependency's repository). No script, or not GitLab: `references/evidence.md`.
 
 ## Judge
 
@@ -44,7 +44,7 @@ python <skill>/scripts/publish.py --input round.json
                  {"kind": "top-level-note", "body": "..."}]}]}
 ```
 
-Also `reply` and `resolve` (`"thread": "T3"`) and `approve` (only if the user named approval). Threads are for defects and holds, with the failure, fix and how to verify; everything else goes in the note. It checks the live head, places lines, skips what is already raised and reports each outcome.
+Also `reply` and `resolve` (`"thread": "T3"`) and `approve` (only if the user named approval). A thread blocks merging: open one only for a defect in that merge request, or a decision or check that must hold it, with the failure, fix and how to verify. Pipeline, approval, publish and merge-order holds go in the note. It checks the live head, places lines, skips what is already raised and reports each outcome.
 
 ## Only when needed
 
