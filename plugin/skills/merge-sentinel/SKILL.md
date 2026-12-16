@@ -5,68 +5,63 @@ description: Review merge requests and local diffs for code defects, regressions
 
 # Merge Sentinel
 
+Deliver the fastest review you can defend: a principal engineer's judgment, every hold justified, no effort that cannot change the answer.
+
 ## Default posture
 
-Every review is adversarial by default. Treat the change as an unproven claim; try to falsify
-its correctness, safety, completeness, and compatibility with concrete counterexamples and
-counterevidence. Do not invent findings: retain only issues supported by changed-line causality
-and the finding contract.
+Every review is adversarial by default. Treat the change as an unproven claim; try to falsify its correctness, safety, completeness, and compatibility. Do not invent findings: keep only what has changed-line causality and survives counterevidence. To claim that something is missing, search the code that would contain it; a description or design note is not evidence.
 
-## 1. Establish authority and mode
+## 1. Settle scope and authority
 
-Record source, target/base/head, initial/re-review mode, requirement source, exact mutation authority, and optional local overlay.
+Identify the source, target/base/head, initial or re-review, and requirement sources. Apply the project's review policy when the user names one or the repository has a `.merge-sentinel` folder on the target branch.
 
-## 2. Acquire a complete snapshot
+Reviews are read-only unless the user grants writes. A grant covers the repository, merge requests, operations and conditions the user named. It stays in force on follow-ups until revoked or its condition ends, so act on it without asking again. It does not extend to another merge request, repository or operation: finish everything else, then ask once for only the missing part.
 
-Inventory every changed file, including deleted, generated, migration, configuration, lock,
-test, and rename-only files. Every changed file reaches one terminal state: `reviewed`,
-`excluded-with-reason`, or `blocked`. Record pagination and truncation flags; use repository
-fallback for incomplete provider diffs. Mark only affected coverage axes partial. A file-count
-mismatch or non-terminal file must prohibit a clean verdict.
+## 2. Take one snapshot
 
-## 3. Load conditional policy
+Find out once what this host and connector can do (reads, writes, scripts, delegation) and reuse the answer. Fetch metadata, diff and discussions together, and batch other independent reads. Fetch each thing once per revision, and only what a question needs.
 
-Load a reference only when its trigger fires:
+Every changed file, including deleted, generated, migration, configuration, lock, test and rename-only files, ends `reviewed`, `excluded-with-reason`, or `blocked`. Complete pagination; read the repository where the provider's diff is incomplete, and mark truncated or unobtainable evidence partial.
 
-| Reference | Load only when |
+## 3. Match depth to risk
+
+- **Light**: small, self-contained, no risk domain. Read the diff and what it directly depends on. This file is enough.
+- **Standard**: behaviour or contract changes. Add `references/review-patterns.md`.
+- **Deep**: auth, tenancy, money, data loss, migration, concurrency, public contracts, or doubt that Standard cannot close. Add `references/risk-overlays.md` and follow paths as far as the evidence needs.
+
+Raise the depth when the evidence calls for it. Depth changes effort, never the evidence standard or the gates.
+
+## 4. Investigate, then stop
+
+Read beyond a hunk to answer a question you can state (who calls this, what guards it, what test covers it). Stop when every changed file is terminal, every hypothesis is proven, disproven or blocked, and every required check has a result or is listed as missing. Then finish; do not keep searching or re-verify what already holds.
+
+Load only what triggers:
+
+| Reference | Load when |
 |---|---|
-| `references/implementation-compliance.md` | An issue, specification, acceptance criterion, requirement document, or completeness request is in scope |
-| `references/gitlab-transport.md` | Source is GitLab or any GitLab read/write operation is required |
-| `references/risk-overlays.md` | Changed paths or code touch one of its named risk domains |
-| `references/review-patterns.md` | Always; use a supplied or discovered local review policy before judging findings |
-| `references/finding-contract.md` | A hypothesis is being retained, reported, or published |
-| `references/summary-agent.md` | A final review summary or any publication is required |
-| `references/rereview.md` | Prior findings/discussions exist or the user requests re-review |
+| `references/review-patterns.md` | Standard or Deep review, or writing inline comments |
+| `references/risk-overlays.md` | Changed code touches a risk domain |
+| `references/implementation-compliance.md` | An issue, specification or completeness request is in scope |
+| `references/project-policy.md` | A project policy applies, or the user wants one |
+| `references/rereview.md` | Prior findings or discussions exist, or a re-review is asked |
+| `references/gitlab-transport.md` | The source is GitLab |
+| `references/publication.md` | Anything will be written outside this session |
+| `references/finding-contract.md` | A finding will be published |
+| `references/summary-agent.md` | A summary will be published, or several merge requests or holds need reporting |
 
-## 4. Review through the evidence queue
+## 5. Judge: keep four results apart
 
-Build a compact internal plan from the changed-file inventory, activated risk overlays, and
-cross-file dependency paths. Do not publish the plan unless the user asks or a blocker needs
-explanation.
+- **Code verdict**, about the changed code only: `approve`, `approve with mandatory changes`, or `do not approve`. Name any axis that is `partial` or `unverified` (code quality, security, implementation compliance, evidence coverage), and prohibit a clean verdict when a changed file is missing or non-terminal, the file count differs from the provider's, or a needed axis is incomplete.
+- **Merge eligibility**: `eligible`, `held`, or `unknown`. Conflicts, approvals, pipeline, draft, unresolved threads, merge order.
+- **Delivery eligibility**: `eligible`, `held`, or `not assessed`. Deploy order, configuration, flags, data migration, release rules; assess when the policy, request or evidence raises it.
+- **Advisory**: suggestions. They never hold anything.
 
-Create an impact queue. Start from each hunk. Expand to enclosing symbols, callers, callees,
-persistence, API contracts, tests, configuration, or history only when needed to prove or
-disprove behavior, security, performance, requirements, or unwanted impact. Request such
-evidence only through controller leases. Stop when proven, disproven, excluded, blocked, or
-twice unresolved. Apply the required passes in `references/review-patterns.md`. Use
-`review_state.py new-queue`, `request-lease`, and `complete-lease`.
+Classify each item as a **defect** (changed lines cause a concrete failure), **required verification** (a named authority demands a check that has no result), **open decision** (a named person must choose), or **advisory**. Every hold states its basis (cited), its scope (which result, which merge request), and what clears it and who does that. Without a basis beyond preference, it is advisory. A running pipeline, a missing approval or a merge-order dependency is not a code defect.
 
-## 5. Adjudicate and deduplicate findings
+Keep one item per root cause. Before prescribing a fix, check what else it reaches: other callers and consumers, shared code, deploy order, stored data, local conventions. If you have not checked, give the direction and say what is unverified.
 
-For each retained candidate, require invariant, concrete failure scenario, changed-line causality, counterevidence checked, confidence, severity, minimum fix, and verification. Format comments according to `references/review-patterns.md`; a concrete fix and targeted verification are mandatory. Pass the raw candidate to `review_state.py normalize-finding`; never write a fingerprint.
+Report the results, holds, findings with `path:line`, file coverage, and the reviewed head, at a length the change deserves.
 
-## 6. Re-review prior findings
+## 6. Act
 
-For re-review, run `review_state.py resolve-anchor` and `build-rereview-packet` per prior finding. Act automatically only when the packet says `automatic_actions_allowed=true`.
-
-## 7. Report coverage and verdict
-
-Run the Summary Agent contract in `references/summary-agent.md`. Report separate code-quality, security, implementation-compliance, and evidence-coverage statuses. Use `complete`, `partial`, or `unverified`. Never collapse missing issue-tracker evidence into code-review failure.
-
-Reconcile the changed-file ledger against the provider inventory. Prohibit a clean verdict when
-any changed file is missing or non-terminal, any required pass is blocked, or any coverage axis
-needed for the verdict is partial or unverified.
-
-## 8. Publish only when authorized
-
-Re-fetch head and diff version, run `validate_publication.py validate --input FILE --ledger FILE` for every intended operation, perform one write at a time, verify it remotely, and update the ledger. Stop on failed or uncertain writes.
+Carry out every authorized action without asking again, then stop. Load `references/publication.md` before the first write.

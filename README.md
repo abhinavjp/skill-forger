@@ -42,7 +42,7 @@ The plugin includes:
 All ten skills are model-invocable: the host may select any of them from its
 description, and you can still call one by name. See [CHANGELOG.md](CHANGELOG.md)
 for the 3.0.0 rework, the 3.1.0 convo-retro addition, the 3.2.0 invocation
-change and the 3.3.0 forge-prototype addition.
+change, the 3.3.0 forge-prototype addition and the 3.4.0 Merge Sentinel update.
 
 `plugin/shared/forge/` is the portable shared core for the Forge stages: it
 holds their workflow contracts, deterministic utilities, and cross-stage evals.

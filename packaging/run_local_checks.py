@@ -18,6 +18,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PLAN_EVALS = "plugin/skills/forge-plan/evals"
+MERGE_EVALS = "plugin/skills/merge-sentinel/evals"
 VALIDATE_EVALS = "plugin/skills/skill-engineer/scripts/validate_evals.py"
 
 
@@ -40,6 +41,8 @@ def compile_sources():
     errors = []
     paths = sorted(REPO_ROOT.glob("packaging/*.py"))
     paths += sorted(REPO_ROOT.glob(PLAN_EVALS + "/*.py"))
+    paths += sorted(REPO_ROOT.glob(MERGE_EVALS + "/**/*.py"))
+    paths += sorted(REPO_ROOT.glob("plugin/skills/merge-sentinel/scripts/**/*.py"))
     for path in paths:
         try:
             compile(path.read_bytes(), str(path), "exec")
@@ -108,6 +111,14 @@ def checks():
         (
             "shared eval unit tests",
             passes("-m", "unittest", "plugin.shared.forge.tests.test_run_static_evals"),
+        ),
+        (
+            "merge-sentinel tests",
+            passes("-m", "unittest", "discover", "-s", MERGE_EVALS),
+        ),
+        (
+            "merge-sentinel corpus",
+            passes(MERGE_EVALS + "/validate_corpus.py", MERGE_EVALS, "--json"),
         ),
     ]
     for path in sorted(REPO_ROOT.glob("plugin/skills/forge-*/evals/*.json")):

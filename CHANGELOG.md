@@ -1,5 +1,31 @@
 # Changelog
 
+## 3.4.0 — Merge Sentinel 0.2.0: fewer false holds, scoped authority, less work
+
+- **Four results instead of one verdict**: code verdict, merge eligibility,
+  delivery eligibility and advisory. Every hold names its basis, its scope and
+  what clears it. Advisory items never become resolvable threads.
+- **Authority carries over, narrowly.** A grant records repository, merge
+  requests, operations and an optional revision, and holds for follow-ups.
+- **Depth follows risk.** A small, low-risk review loads `SKILL.md` only. The
+  expansion-lease queue is no longer required.
+- **Fixes are checked before they are proposed** against other callers,
+  consumers and local conventions.
+- **Project policy contract** (`references/project-policy.md`), read from the
+  target branch. A policy can add gates, never grant writes.
+- **Validators**: `grant`, `revoke`, batch `validate`, `record`, `status`;
+  already-raised findings are skipped; abandoned locks expire; fingerprints are
+  now actually issued; `reconcile` keeps conclusions until a dependency changes.
+- **Behavioural evals** with a mock provider, under
+  `plugin/skills/merge-sentinel/evals/behavioural/`. They cost model usage and
+  are run by hand; `run_local_checks.py` now runs the free Merge Sentinel tests.
+
+### Compatibility
+
+The `authority == operation` form of `validate_publication.py` still works while
+a ledger holds no grants. `normalize-finding` now requires `path` and
+`invariant`, and returns a `fingerprint`.
+
 ## 3.3.0 — forge-prototype: click it before you specify it
 
 Adds a tenth Skill, `forge-prototype`, and bumps the plugin to 3.3.0.

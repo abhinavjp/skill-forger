@@ -85,8 +85,8 @@ class SecurityTests(unittest.TestCase):
     def test_runtime_files_match_release_manifest(self) -> None:
         manifest_path = SKILL_ROOT / "release-manifest.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        self.assertEqual(manifest["skill_version"], "0.1.0")
-        self.assertEqual(manifest["controller_version"], "0.1.0")
+        self.assertEqual(manifest["skill_version"], "0.2.0")
+        self.assertEqual(manifest["controller_version"], "0.2.0")
         self.assertEqual(manifest["schema_versions"], [1])
         expected = {
             path.relative_to(SKILL_ROOT).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()

@@ -2,49 +2,26 @@
 
 ## Capability matrix
 
-Build the capability matrix once.
-
-| Operation | MCP | API | browser |
-|---|---|---|---|
-| `read-metadata` | available | available | available |
-| `read-diff` | available | available | available |
-| `read-file` | available | available | available |
-| `read-discussions` | available | available | available |
-| `top-level-note` | available | available | available |
-| `reply` | available | available | available |
-| `inline-discussion` | available | available | available |
-| `resolve` | available | available | available |
-| `reopen` | available | available | available |
-| `approve` | available | available | available |
+Resolve once per run, from the tools that actually exist, and reuse it: which layer (MCP, API, browser, or a project CLI) serves each of `read-metadata`, `read-diff`, `read-file`, `read-discussions`, `top-level-note`, `reply`, `inline-discussion`, `resolve`, `reopen`, `approve`. Do not assume a layer offers an operation. Probe again only after an authentication, permission or transport failure.
 
 ## Acquisition
 
-Acquire evidence through the matrix before review.
+Before code review, read MR metadata and description, all notes and all discussion pages, with developer replies and resolved and updated state. This one snapshot serves deduplication, re-review and thread gating. If pagination or permissions prevent completeness, mark discussion coverage partial and do not claim all threads are clear.
 
-Before code review, read MR metadata and description, all notes, and all discussion pages.
-Capture developer replies plus resolved/unresolved and last-updated state. Use this snapshot for
-deduplication, re-review decisions, and unresolved-thread gating. If pagination or permissions
-prevent complete discussion acquisition, mark discussion coverage partial and do not claim all
-threads are clear.
-
-If Jira/spec context was supplied or discoverable within authorized tools, load it before code
-through the existing implementation-compliance reference. Do not add Jira mutation operations.
+Load supplied or discoverable issue and specification context before code, through the implementation-compliance reference. This Skill adds no issue-tracker writes.
 
 ## Operation routing
 
-Route each operation left-to-right, trying each available layer once. An MCP inline draft is not a published discussion and is unsupported for inline-discussion unless a publish operation also exists. Never silently downgrade a published-discussion request into a draft.
+Use the first layer that offers the operation, then the next on failure. An MCP inline draft is not a published discussion; never silently downgrade a published-discussion request into a draft.
 
 ## Freshness
 
-Revalidate remote state and MR head immediately before a final verdict or write.
-
-Immediately before the final verdict or summary, re-fetch all discussions and unresolved state
-as well as remote head and diff version.
+Re-fetch head, diff version and discussions once, immediately before the first write, or before the final verdict when nothing is written and time has passed or the user says something changed. A head-checked write that the provider rejects as stale restarts from the delta.
 
 ## Publication ledger
 
-Record every publication attempt and its verification state in the ledger.
+Record every publication attempt and its verification state in the ledger (`publication.md`).
 
 ## Verification
 
-Read back published remote objects and verify the requested operation completed.
+A response returning the created object verifies it; confirm the round with one discussions read. An errored write is uncertain until read back.

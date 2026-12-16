@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "skill-engineer",
-  "version": "3.3.0",
+  "version": "3.4.0",
   "description": "Ten portable Agent Skills for engineering and reviewing Skills, auditing project guidance, reviewing merge requests, running Forge's SDLC workflow of five stages plus an optional prototype step, and reviewing past agent sessions to fix the environment.",
   "author": {
     "name": "Abhinav Pisharody",

@@ -2,29 +2,21 @@
 
 ## Skip decision
 
-Always read current discussions before deciding to skip. Compare the latest reviewed head with
-the current head, then compare prior discussion resolution and update state with the state seen
-at that review.
+Always read current discussions before deciding to skip. Skip code re-review only when the latest reviewed head equals the current head and no prior discussion changed in a way that needs verification (resolved, reopened, or replied to). Then report the standing result from the earlier review and stop: no new pass, no repeat posting. A skip applies only to code analysis; discussion and gate checks still run.
 
-Skip code re-review only when the latest reviewed head equals the current head and no prior
-discussion changed in a way that needs verification. Re-review when the head changed, or when a
-discussion changed, was resolved, was reopened, or received a developer reply that requires
-verification. A skip applies only to code analysis; discussion and gate checks still run.
-
-If the latest reviewed head or prior discussion snapshot is unavailable, do not infer equality.
-Mark the comparison unverified and perform the review needed to support the requested verdict.
+If the reviewed head or prior discussion snapshot is unavailable, do not infer equality: mark the comparison unverified and do the review the verdict needs.
 
 ## Snapshot comparison
 
-Compare the current snapshot with the reviewed snapshot before classifying prior findings.
+Review the delta: new commits, changed threads, and whatever earlier conclusions depended on. Keep earlier conclusions until something they depend on changes. A conclusion about callers or about something being absent depends on `head`, not only on the files you happened to read. `review_state.py reconcile --state evidence.json --input deps.json` does this from identifiers (blob SHAs, head, thread update times, policy): `{"schema_version": 1, "current": {…}, "record": [{"key": "…", "conclusion": "…", "depends": ["…"]}]}`.
 
 ## Per-finding packet
 
-Validate fixes against current raw packet context.
+Validate each fix against current code, not the reply or the resolved flag. `resolve-anchor` and `build-rereview-packet` locate moved code; take automatic thread actions only when the packet says `automatic_actions_allowed=true`.
 
 ## Semantic classification
 
-Allowed semantic groups are `fixed`, `persistent`, `reopened`, `obsolete`, and `new`.
+Allowed semantic groups are `fixed`, `persistent`, `reopened`, `obsolete`, and `new`. A defect in code that did not change since the last round is reported and labelled as missed earlier; it meets the same bar, and if low it is advisory.
 
 ## Remote discussion action
 

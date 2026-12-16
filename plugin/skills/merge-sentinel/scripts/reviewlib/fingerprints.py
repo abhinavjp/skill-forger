@@ -7,4 +7,6 @@ def normalize_invariant(value):
 def finding_fingerprint(path,invariant,anchor_identity): return hashlib.sha256("\0".join(["v1",normalize_repo_path(path).casefold(),normalize_invariant(invariant),anchor_identity]).encode()).hexdigest()[:FINGERPRINT_HEX_CHARS]
 def normalize_finding(candidate):
  if "fingerprint" in candidate: raise ValidationError("caller fingerprint forbidden")
- return candidate
+ path,invariant=candidate.get("path"),candidate.get("invariant")
+ if not isinstance(path,str) or not isinstance(invariant,str): raise ValidationError("finding requires path and invariant")
+ return dict(candidate,fingerprint=finding_fingerprint(path,invariant,str(candidate.get("anchor_identity",""))))

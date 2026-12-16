@@ -36,12 +36,20 @@ class SkillAssetTests(unittest.TestCase):
             ],
             "risk-overlays.md": ["# Risk Overlays"],
             "finding-contract.md": ["# Finding Contract"],
+            "publication.md": [
+                "# Publication",
+                "## Authority",
+                "## Round",
+                "## Verification and partial success",
+            ],
+            "project-policy.md": ["# Project Policy", "## Sections", "## Precedence"],
             "review-patterns.md": [
                 "# Review Patterns",
                 "## Adversarial posture",
                 "## Execution sizing",
                 "## Domain overlay",
-                "## Required passes",
+                "## Lenses",
+                "## Fix feasibility",
                 "## Comment quality",
             ],
             "summary-agent.md": [
@@ -89,8 +97,7 @@ class SkillAssetTests(unittest.TestCase):
         ]
         for operation in operations:
             self.assertIn(f"`{operation}`", content)
-        self.assertEqual(content.count("`"), len(operations) * 2)
-        self.assertIn("| Operation | MCP | API | browser |", content)
+        self.assertIn("Resolve once per run", content)
 
     def test_risk_domains_exact(self) -> None:
         content = self.read_reference("risk-overlays.md")
@@ -137,7 +144,20 @@ class SkillAssetTests(unittest.TestCase):
     def test_skill_loads_review_patterns_for_every_review(self) -> None:
         content = (ROOT / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("`references/review-patterns.md`", content)
-        self.assertIn("Always; use a supplied or discovered local review policy", content)
+        self.assertIn("Standard or Deep review, or writing inline comments", content)
+
+    def test_light_review_needs_no_reference_and_every_reference_is_routed(self) -> None:
+        content = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("This file is enough", content)
+        for path in REFERENCES.glob("*.md"):
+            self.assertIn(f"`references/{path.name}`", content)
+        self.assertLess(len(content), 6500)
+
+    def test_verdicts_are_separated_and_holds_are_justified(self) -> None:
+        content = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+        for phrase in ("Code verdict", "Merge eligibility", "Delivery eligibility", "Advisory",
+                       "its basis", "its scope", "what clears it"):
+            self.assertIn(phrase, content)
 
     def test_every_review_is_adversarial_by_default(self) -> None:
         skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")

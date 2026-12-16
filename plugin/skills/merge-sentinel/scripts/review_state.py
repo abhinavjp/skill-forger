@@ -8,12 +8,15 @@ import traceback
 from pathlib import Path
 
 from reviewlib.anchors import resolve_anchor
+from reviewlib.evidence import reconcile
 from reviewlib.fingerprints import normalize_finding
 from reviewlib.models import (
     IncompatibleSchemaError,
+    LockedError,
     ValidationError,
     atomic_write_json,
     canonical_json_bytes,
+    file_lock,
     load_json,
     require_schema,
 )
@@ -28,39 +31,28 @@ def _emit(value: object) -> None:
     sys.stdout.buffer.write(canonical_json_bytes(value) + b"\n")
 
 
-def _lock_path(state_path: Path) -> Path:
-    return state_path.with_name(state_path.name + ".lock")
-
-
 def _mutate(state_path: Path, operation) -> object:
-    lock_path = _lock_path(state_path)
-    descriptor = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    os.close(descriptor)
-    try:
-        state = load_json(state_path)
-        updated = operation(state)
+    with file_lock(state_path):
+        updated = operation(load_json(state_path))
         atomic_write_json(state_path, updated)
         return updated
-    finally:
-        try:
-            lock_path.unlink()
-        except FileNotFoundError:
-            pass
 
 
 def _create_queue(output_path: Path, snapshot_id: str) -> object:
-    lock_path = _lock_path(output_path)
-    descriptor = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    os.close(descriptor)
-    try:
+    with file_lock(output_path):
         state = new_queue(snapshot_id)
         atomic_write_json(output_path, state)
         return state
-    finally:
-        try:
-            lock_path.unlink()
-        except FileNotFoundError:
-            pass
+
+
+def _reconcile(state_path: Path, input_path: Path) -> object:
+    document = load_json(input_path)
+    require_schema(document)
+    with file_lock(state_path):
+        state = load_json(state_path) if state_path.exists() else {"schema_version": 1}
+        result = reconcile(state, document)
+        atomic_write_json(state_path, state)
+        return result
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -81,6 +73,9 @@ def _parser() -> argparse.ArgumentParser:
     complete.add_argument("--lease-id", required=True)
     complete.add_argument("--outcome", choices=OUTCOMES, required=True)
     complete.add_argument("--evidence-hash")
+    reuse = commands.add_parser("reconcile")
+    reuse.add_argument("--state", type=Path, required=True)
+    reuse.add_argument("--input", type=Path, required=True)
     packet = commands.add_parser("build-rereview-packet")
     packet.add_argument("--prior", type=Path, required=True)
     packet.add_argument("--anchor", type=Path, required=True)
@@ -101,6 +96,8 @@ def _dispatch(args: argparse.Namespace) -> object:
         return _mutate(args.state, lambda state: request_lease(state, args.invariant_id, args.evidence_key))
     if args.command == "complete-lease":
         return _mutate(args.state, lambda state: complete_lease(state, args.lease_id, args.outcome, args.evidence_hash))
+    if args.command == "reconcile":
+        return _reconcile(args.state, args.input)
     if args.command == "normalize-finding":
         return normalize_finding(load_json(args.input))
     if args.command == "build-rereview-packet":
@@ -113,7 +110,7 @@ def main(argv: list[str] | None = None) -> int:
         result = _dispatch(_parser().parse_args(argv))
         _emit(result)
         return 0
-    except FileExistsError:
+    except LockedError:
         print("state is locked", file=sys.stderr)
         return 4
     except IncompatibleSchemaError as error:
