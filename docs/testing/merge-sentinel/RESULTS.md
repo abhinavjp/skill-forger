@@ -3,6 +3,15 @@
 Measured 2026-12-16 with `evals/behavioural/run_behavioural.py`, Claude Code
 2.1.292, `claude-sonnet-5-5`, mock provider, no connectors.
 
+## Verdict
+
+**This candidate does not pass the repository's release gate**
+(`score.py` `check_release_gates`): it wants 3 runs per version, input tokens at
+most 0.80x the old version, better precision and fewer duplicates. Measured: 1
+to 2 runs, about 0.83x, precision no better (one new false defect), and no
+duplicates on either side to improve on. The order-of-magnitude efficiency
+target is not met.
+
 ## Read this first
 
 - **The 0.2.0 measured here is not the final one.** The independent review came
@@ -50,9 +59,41 @@ code defect. That is worth raising, but as an open decision.
 **No quality improvement is shown.** Both versions pass almost everything here,
 so these cases guard against regression and do not separate the two.
 
-An earlier 45-run baseline of 0.1.0 alone did show it failing to post on an
-authorized follow-up in 2 of 3 trials. That run had a sandbox that blocked some
-of the reviewer's commands, and the failure did not recur in the matched pairs.
+An earlier 45-run baseline of 0.1.0 alone failed to post on an authorized
+follow-up in 2 of 3 trials. In one it lost the authority ("this request did not
+say I may post"), which is the reported failure. In the other the eval sandbox
+blocked its validator. In the single matched pair here both versions passed.
+
+The miss above led to a wording change in `project-policy.md` after the run.
+
+`ordering-hold` states in its description that the change is fine on its own,
+and it does not reproduce a group hold across several merge requests.
+
+## Size of the text
+
+It is larger, not smaller. Bytes loaded, if every listed file is read:
+
+| Path | 0.1.0 | 0.2.0 |
+| --- | --- | --- |
+| Light review | 9739 (`SKILL.md` and review patterns) | 5724 (`SKILL.md`) |
+| Standard review | 9739 | 9900 |
+| Publishing | 12434 | 16086 |
+| All references | 13850 | 17902 |
+| Runtime Python | 19523 | 30398 |
+
+The reference and script growth is the new authority, policy and ledger
+behaviour. Only the light path is smaller.
+
+## Not delivered
+
+- A deterministic snapshot step that fetches and compacts connector data. Past
+  sessions point to large connector responses and long sessions as the main
+  cost, so this is where a large saving would have to come from.
+- A per-merge-request fresh context.
+
+## Not verified
+
+- Python 3.8: `uv` is not installed here; only a grammar parse ran.
 
 ## Unmeasured
 
@@ -62,12 +103,6 @@ of the reviewer's commands, and the failure did not recur in the matched pairs.
 - Any other model, including a smaller one, and any other host (Codex, Cursor,
   droid).
 - Trigger routing: the description did not change.
-
-## Where larger savings would have to come from
-
-Past sessions re-send about 176k tokens per turn, far more than these fixtures.
-The skill's own text is a small part of that. Giving each merge request its own
-context, and filtering large connector responses, are the untested candidates.
 
 ## Re-run
 

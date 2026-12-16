@@ -22,9 +22,14 @@
 
 ### Compatibility
 
-The `authority == operation` form of `validate_publication.py` still works while
-a ledger holds no grants. `normalize-finding` now requires `path` and
-`invariant`, and returns a `fingerprint`.
+- The `authority == operation` form of `validate_publication.py` still works only
+  for requests with no `target`, on a ledger with no grants. A request that
+  names a target needs a grant.
+- With a target, `approve` also needs `code_verdict: "approve"`.
+- An `attempt` answer reserves the write. Validating it again before `record`
+  is refused.
+- `normalize-finding` now requires `path` and `invariant`, and returns a
+  `fingerprint`.
 
 ## 3.3.0 — forge-prototype: click it before you specify it
 
