@@ -1,9 +1,10 @@
 """Publish every authorized write for one merge request in a single command.
 
-    publish.py --snapshot DIR --ledger FILE --input BATCH [--token-env NAME | --glab] [--dry-run]
+    publish.py --input ROUND [--token-env NAME | --glab] [--dry-run]
 
-BATCH:
-    {"code_verdict": "...", "conditions_met": [...], "operations": [
+ROUND (several merge requests go in "rounds": [ROUND, ...]):
+    {"snapshot": "DIR", "grant": {"operations": [...], "source": "<the user's words>"},
+     "code_verdict": "...", "conditions_met": [...], "operations": [
        {"kind": "inline-discussion", "path": "a/b.py", "line": 12, "body": "..."},
        {"kind": "top-level-note", "body": "..."},
        {"kind": "reply", "thread": "T3", "body": "..."},
@@ -11,7 +12,7 @@ BATCH:
        {"kind": "approve"}]}
 
 "line" is the new-side line; use "old_line" for a removed line. Authority comes
-only from grants already in the ledger (validate_publication.py grant). The
+only from the user, recorded as a grant here or already in the ledger. The
 script reads the live head, mergeability and existing comments itself, computes
 diff positions, skips what is already there, and records every outcome.
 """
@@ -209,6 +210,17 @@ def _settle(transport, base: str, ledger: dict, planned: list, found: dict) -> N
             guard.record({"schema_version": 1, "results": [result]}, ledger)
 
 
+def _grant(state: dict, given: dict, ledger: dict) -> None:
+    """Record the authority the user gave for this merge request. A revoked grant stays revoked."""
+    if not isinstance(given, dict):
+        raise ValidationError("grant must be an object with operations and source")
+    scope = {k: given[k] for k in ("operations", "source", "conditions", "head_sha") if k in given}
+    grant_id = "g" + _digest(state["project"], state["iid"], json.dumps(scope, sort_keys=True))
+    if not ledger.get("grants", {}).get(grant_id, {}).get("revoked"):
+        guard.add_grant(dict(scope, schema_version=1, grant_id=grant_id, repository=state["project"],
+                             merge_requests=[state["iid"]]), ledger)
+
+
 def publish(transport, out: Path, ledger_path: Path, batch: dict, dry_run: bool = False) -> tuple[list[str], int]:
     """One publisher at a time: a second run would take live reservations for abandoned ones."""
     running = ledger_path.with_name(ledger_path.name + ".publish")
@@ -240,6 +252,8 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock) -> tuple[lis
     lines, pending = [], []
     with file_lock(ledger_path):
         ledger = guard._load_ledger(ledger_path)
+        if "grant" in batch:
+            _grant(state, batch["grant"], ledger)
         _settle(transport, base, ledger, planned, found)
         document = {
             "schema_version": 1,
@@ -304,24 +318,36 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock) -> tuple[lis
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--snapshot", type=Path, required=True)
-    parser.add_argument("--ledger", type=Path, required=True)
     parser.add_argument("--input", type=Path, required=True)
+    parser.add_argument("--snapshot", type=Path, help="when the input does not name it")
+    parser.add_argument("--ledger", type=Path, help="default: ledger.json in the snapshot")
     parser.add_argument("--host")
     parser.add_argument("--token-env")
     parser.add_argument("--glab", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     try:
-        state = snapshot.load(args.snapshot)
-        transport = connect(args.host or state["host"], args.token_env, args.glab)
-        lines, status = publish(transport, args.snapshot, args.ledger, load_json(args.input), args.dry_run)
-        sys.stdout.buffer.write("\n".join(lines).encode("utf-8") + b"\n")
+        document = load_json(args.input)
+        rounds = document.get("rounds") or [document]
+        if not isinstance(rounds, list):
+            raise ValidationError("rounds must be a list")
+        status = 0
+        for batch in rounds:
+            out = args.snapshot or (Path(batch["snapshot"]) if batch.get("snapshot") else None)
+            if out is None:
+                raise ValidationError("name the snapshot directory")
+            try:
+                state = snapshot.load(out)
+                transport = connect(args.host or state["host"], args.token_env, args.glab)
+                lines, code = publish(transport, out, args.ledger or out / "ledger.json", batch, args.dry_run)
+                status = status or code
+            except LockedError:
+                lines, status = ["ledger is locked: another run is publishing"], 4
+            except (ValidationError, snapshot.SnapshotError, TransportError) as error:
+                lines, status = [f"nothing sent: {error}"], 2
+            sys.stdout.buffer.write("\n".join([f"== {out}"] + lines).encode("utf-8") + b"\n")
         return status
-    except LockedError:
-        sys.stderr.write("ledger is locked\n")
-        return 4
-    except (ValidationError, snapshot.SnapshotError, TransportError) as error:
+    except (ValidationError, snapshot.SnapshotError) as error:
         sys.stderr.write(f"{error}\n")
         return 2
     except Exception as error:

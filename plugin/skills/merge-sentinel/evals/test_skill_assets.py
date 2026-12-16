@@ -104,9 +104,9 @@ class SkillAssetTests(unittest.TestCase):
 
     def test_verdicts_are_separated_and_holds_are_justified(self) -> None:
         content = (ROOT / "SKILL.md").read_text(encoding="utf-8")
-        for phrase in ("Code verdict", "Merge eligibility", "Delivery eligibility", "Advisory",
+        for phrase in ("code verdict", "merge eligibility", "delivery eligibility", "advisory",
                        "its basis", "its scope", "what clears it"):
-            self.assertIn(phrase, content)
+            self.assertIn(phrase, content.lower())
 
     def test_every_review_is_adversarial_by_default(self) -> None:
         skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
@@ -133,7 +133,7 @@ class SkillAssetTests(unittest.TestCase):
 
     def test_summary_rules_live_in_the_core(self) -> None:
         content = (ROOT / "SKILL.md").read_text(encoding="utf-8")
-        for phrase in ("after all findings are collected", "safe to merge", "supersede", "reviewed head"):
+        for phrase in ("after all findings are collected", "safe to merge", "supersedes", "reviewed head"):
             self.assertIn(phrase, content)
 
     def test_rereview_groups_exact(self) -> None:

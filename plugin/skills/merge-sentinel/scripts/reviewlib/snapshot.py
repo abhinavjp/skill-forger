@@ -178,6 +178,7 @@ def fetch(transport: Transport, mr: str, out: Path) -> dict:
     if expected != str(len(files)):
         problems.append(f"provider reports {expected or 'no'} changed files, fetched {len(files)}")
 
+    jobs, traces = _jobs(transport, project, (info.get("head_pipeline") or {}).get("id"))
     target = info.get("target_branch", "")
     policy = _raw_file(transport, project, ".merge-sentinel/policy.md", target) if target else ""
     if policy is None:
@@ -196,14 +197,57 @@ def fetch(transport: Transport, mr: str, out: Path) -> dict:
         "approvals": {"left": approvals.get("approvals_left"), "required": approvals.get("approvals_required"),
                       "by": [(a.get("user") or {}).get("username") for a in approvals.get("approved_by") or []]},
         "commits": [f"{str(c.get('id'))[:8]} {c.get('title', '')}" for c in commits],
-        "files": files,
+        "files": files, "jobs": jobs,
         "threads": [dict({k: v for k, v in t.items() if k != "text"}, bytes=len(t["text"]),
                          hash=_hash(t["text"] + str(t["resolved"]))) for t in threads],
         "complete": not problems, "problems": problems, "policy": bool(policy),
     }
     _store(out, state, diffs, {t["id"]: t["text"] for t in threads}, policy or "",
            {"mr": info, "diffs": items, "discussions": discussions, "commits": commits, "approvals": approvals})
+    for job_id, trace in traces.items():
+        _write(out / "jobs" / f"{job_id}.log", trace)
     return previous
+
+
+def _jobs(transport: Transport, project: str, pipeline_id) -> tuple[list[dict], dict[int, str]]:
+    """Jobs of the head pipeline, with the log of each failed one."""
+    if not pipeline_id:
+        return [], {}
+    jobs, traces = [], {}
+    try:
+        for job in transport.pages(f"projects/{_project(project)}/pipelines/{int(pipeline_id)}/jobs"):
+            jobs.append({"id": int(job["id"]), "name": job.get("name"), "status": job.get("status")})
+            if job.get("status") == "failed":
+                data = transport.get_bytes(f"projects/{_project(project)}/jobs/{int(job['id'])}/trace")
+                traces[int(job["id"])] = data.decode("utf-8", "replace")
+    except (TransportError, ValueError, KeyError):
+        jobs.append({"id": 0, "name": "job list or log unavailable", "status": "unknown"})
+    return jobs, traces
+
+
+def log_text(out: Path, job: str) -> str:
+    path = Path(out) / "jobs" / f"{int(job)}.log"
+    if not path.exists():
+        raise SnapshotError("no stored log for that job; only failed jobs are fetched")
+    return _read(path)
+
+
+LOG_TAIL = 30
+
+
+def _job_items(out: Path, state: dict) -> list[str]:
+    jobs = state.get("jobs") or []
+    if not jobs:
+        return []
+    items = ["Jobs: " + ", ".join(f"{j['name']} {j['status']}" for j in jobs)]
+    for job in jobs:
+        if job["status"] == "failed" and (Path(out) / "jobs" / f"{job['id']}.log").exists():
+            lines = lines_of(log_text(out, job["id"]))
+            head = f"--- log of failed job {job['name']}"
+            if len(lines) > LOG_TAIL:
+                head += f" (last {LOG_TAIL} of {len(lines)} lines; all: log <dir> {job['id']})"
+            items.append(head + "\n" + "\n".join(lines[-LOG_TAIL:]))
+    return items
 
 
 def _store(out: Path, state: dict, diffs: list, threads: dict, policy: str, raw: dict) -> None:
@@ -322,8 +366,8 @@ def _file_line(entry: dict) -> str:
             f"{entry['bytes']}c {entry['path']}{note}")
 
 
-def index(out: Path) -> list[str]:
-    """The compact map of a snapshot, as whole items."""
+def index(out: Path, full: bool = False) -> list[str]:
+    """The map of a snapshot as whole items; full adds every discussion and reviewable diff."""
     state = load(out)
     refs, items = state["refs"], []
     head = refs["head_sha"][:12]
@@ -357,17 +401,21 @@ def index(out: Path) -> list[str]:
     open_ = [t for t in human if t["resolvable"] and not t["resolved"]]
     items.append(f"Discussions: {len(human)} human ({len(open_)} unresolved), "
                  f"{len(state['threads']) - len(human)} system")
-    inline = sum(t["bytes"] for t in human) <= INLINE_DISCUSSION
+    inline = full or sum(t["bytes"] for t in human) <= INLINE_DISCUSSION
     for thread in human:
         text = thread_text(out, thread)
-        if inline or (thread in open_ and len(text) <= INLINE_DISCUSSION):
+        if inline or (thread in open_ and len(text) <= INLINE_DISCUSSION):  # whole, or a labelled pointer
             items.append(f"--- {_label(thread)}\n{text}")
         else:
             opening = text.split("\n", 1)[1].split("\n", 1)[0] if "\n" in text else ""
             items.append(f"--- {_label(thread)} | {thread['notes']} notes, {thread['bytes']}c | "
                          f"preview: {opening[:100]}")
     if not inline:
-        items.append("Previews are not the content. Read all human threads with: show --threads")
+        items.append("Previews are not the content. Read all human threads with: threads <dir>")
+    items.extend(_job_items(out, state))
+    if full and state["files"]:
+        items.append("Diffs:")
+        items.extend(diff_items(out, []))
     return items
 
 
@@ -455,14 +503,18 @@ def _revision(state: dict, ref: str) -> str:
     """base, head or a full commit id; anything else could be read as a git option."""
     if ref in ("base", "head"):
         return state["refs"][ref + "_sha"]
+    if state["mode"] == "gitlab" and ref and not ref.startswith("-"):
+        return ref  # sent as a query value, so a tag or branch name is safe
     if not re.fullmatch(r"[0-9a-f]{40}([0-9a-f]{24})?", ref):
         raise SnapshotError("--ref is base, head or a full commit id")
     return ref
 
 
-def file_text(out: Path, path: str, ref: str, transport: Transport | None) -> str:
+def file_text(out: Path, path: str, ref: str, transport: Transport | None, project: str | None = None) -> str:
     """A whole file at base or head. Committed revisions are cached in the snapshot."""
     state = load(out)
+    if project and ref in ("base", "head"):
+        raise SnapshotError("another project needs its own --ref: a tag, branch or commit id")
     sha = _revision(state, ref)
     if state["mode"] == "local" and ref == "head" and state["worktree"]:
         root = Path(state["repo"]).resolve()
@@ -470,22 +522,24 @@ def file_text(out: Path, path: str, ref: str, transport: Transport | None) -> st
         if root not in target.parents or not target.is_file():
             raise SnapshotError(f"not a file in the repository: {path}")
         return target.read_bytes().decode("utf-8", "replace")
-    cache = Path(out) / "files" / (_hash(sha + "\0" + path) + ".txt")
+    cache = Path(out) / "files" / (_hash((project or "") + "\0" + sha + "\0" + path) + ".txt")
     if cache.exists():
         return _read(cache).split("\n", 1)[1]
     if state["mode"] == "local":
         text = _git(state["repo"], "show", f"{sha}:{path}")
     else:
-        text = _raw_file(transport, state["project"], path, sha)
+        text = _raw_file(transport, project or state["project"], path, sha)
         if not text:
             raise SnapshotError(f"{path} is absent, binary or unreadable at {ref}")
     _write(cache, f"{ref} {path}\n{text}")
     return text
 
 
-def search(out: Path, pattern: str, ref: str, transport: Transport | None) -> list[str]:
+def search(out: Path, pattern: str, ref: str, transport: Transport | None, project: str | None = None) -> list[str]:
     """Code search at a revision: callers, guards, tests outside the diff."""
     state = load(out)
+    if project and ref == "head":
+        ref = "HEAD"
     sha = _revision(state, ref)
     if state["mode"] == "local":
         target = ["--untracked"] if ref == "head" and state["worktree"] else [sha]
@@ -496,7 +550,7 @@ def search(out: Path, pattern: str, ref: str, transport: Transport | None) -> li
             raise SnapshotError("git grep failed")
         hits = done.stdout.decode("utf-8", "replace").splitlines()
     else:
-        found = transport.pages(f"projects/{_project(state['project'])}/search",
+        found = transport.pages(f"projects/{_project(project or state['project'])}/search",
                                 {"scope": "blobs", "search": pattern, "ref": sha})
         hits = [f"{h.get('path')}:{h.get('startline')}: {str(h.get('data', '')).rstrip()}" for h in found]
     return hits or [f"no match for {pattern!r} at {ref}"]

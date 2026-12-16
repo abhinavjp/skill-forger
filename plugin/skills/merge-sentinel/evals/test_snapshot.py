@@ -150,7 +150,8 @@ class Snapshot(Base):
         self.take(Fake(notes=[note("abc", deep)]))
         text = "\n".join(snapshot.index(self.out))
         self.assertIn("preview", text)
-        self.assertIn("show --threads", text.replace("read all human threads with: ", ""))
+        self.assertIn("threads <dir>", text)
+        self.assertIn("retry limit", "\n".join(snapshot.index(self.out, full=True)))
         self.assertIn("retry limit", "\n".join(snapshot.grep(self.out, "retry limit")))
         self.assertIn("retry limit", "\n".join(snapshot.thread_items(self.out, ["T1"])))
 
@@ -249,6 +250,19 @@ class Publish(Base):
         self.fake.discussions[-1]["notes"][0]["resolved"] = True
         lines, _ = self.send(self.fake, self.INLINE)
         self.assertIn("reopen it and reply", lines[0])
+
+    def test_grant_given_with_the_round_is_recorded_and_stays_revoked(self):
+        item = {"kind": "top-level-note", "body": "s"}
+        grant = {"operations": ["top-level-note"], "source": "user said post"}
+        self.send(self.fake, item, grant=grant)
+        self.assertEqual(len(self.fake.writes), 1)
+        ledger = json.loads(self.ledger.read_text(encoding="utf-8"))
+        for record in ledger["grants"].values():
+            record["revoked"] = True
+        self.ledger.write_text(json.dumps(ledger), encoding="utf-8")
+        with self.assertRaises(ValidationError):
+            self.send(self.fake, {"kind": "top-level-note", "body": "other"}, grant=grant)
+        self.assertEqual(len(self.fake.writes), 1)
 
     def test_approve_needs_a_clean_verdict(self):
         self.grant("approve")

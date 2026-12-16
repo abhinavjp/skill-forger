@@ -1,11 +1,12 @@
 """Take a complete evidence snapshot once, then read only what a question needs.
 
-    take    --mr GROUP/PROJECT!IID [--host H] [--token-env NAME | --glab] --out DIR
+    take    --mr GROUP/PROJECT!IID [--mr ...] [--host H] [--token-env NAME | --glab] --out DIR [--brief]
     take    --local --base REF [--head REF] [--repo PATH] --out DIR
-    index   DIR                      reprint the map
+    index   DIR... [--full]          reprint what take printed
+    log     DIR JOB_ID               full log of a failed job
     diff    DIR [PATH|F# ...]        no names: every reviewable diff
     threads DIR [T# ...]             no names: every human discussion
-    file    DIR PATH [--ref head|base]
+    file    DIR PATH [--ref head|base|TAG] [--project OTHER]
     search  DIR TEXT [--ref head|base]    code at that revision
     grep    DIR TEXT                      stored diffs and discussions
     show    DIR --description | --policy
@@ -16,6 +17,7 @@ pages can be requested together.
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -33,7 +35,7 @@ def _connection(args, state=None):
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("take", "index", "diff", "threads", "file", "search", "grep", "show"):
+    for name in ("take", "index", "diff", "threads", "file", "search", "grep", "show", "log"):
         command = commands.add_parser(name)
         command.add_argument("--page", type=int, default=1)
         command.add_argument("--budget", type=int, default=snapshot.BUDGET,
@@ -42,20 +44,28 @@ def main(argv: list[str] | None = None) -> int:
         command.add_argument("--token-env")
         command.add_argument("--glab", action="store_true")
         if name == "take":
-            command.add_argument("--mr")
+            command.add_argument("--mr", action="append", help="repeat for several merge requests")
+            command.add_argument("--brief", action="store_true", help="index only, without diffs")
             command.add_argument("--local", action="store_true")
             command.add_argument("--base")
             command.add_argument("--head")
             command.add_argument("--repo", default=".")
             command.add_argument("--out", type=Path, required=True)
             continue
+        if name == "index":
+            command.add_argument("dir", type=Path, nargs="+")
+            command.add_argument("--full", action="store_true")
+            continue
         command.add_argument("dir", type=Path)
+        if name == "log":
+            command.add_argument("job")
         if name in ("diff", "threads"):
             command.add_argument("names", nargs="*")
         if name in ("file", "search", "grep"):
             command.add_argument("term")
         if name in ("file", "search"):
             command.add_argument("--ref", default="head")
+            command.add_argument("--project", help="another project, such as a shared library")
         if name == "show":
             command.add_argument("--description", action="store_true")
             command.add_argument("--policy", action="store_true")
@@ -64,24 +74,37 @@ def main(argv: list[str] | None = None) -> int:
         if args.budget < 1000:
             raise snapshot.SnapshotError("--budget must be at least 1000")
         if args.command == "take":
+            full = not args.brief
             if args.local:
                 if not args.base:
                     raise snapshot.SnapshotError("--local needs --base")
-                previous = snapshot.fetch_local(args.repo, args.base, args.head, args.out)
+                targets = [(args.out, snapshot.fetch_local(args.repo, args.base, args.head, args.out))]
             else:
                 if not args.mr:
                     raise snapshot.SnapshotError("name the merge request with --mr, or use --local")
-                previous = snapshot.fetch(_connection(args), args.mr, args.out)
-            items = snapshot.index(args.out)
-            if previous:
-                items = snapshot.delta(previous, snapshot.load(args.out)) + items
-            command = f"snapshot.py index {args.out}"
+                transport, targets = _connection(args), []
+                for mr in args.mr:
+                    out = args.out if len(args.mr) == 1 else args.out / re.sub(r"[^A-Za-z0-9.-]+", "_", mr)
+                    targets.append((out, snapshot.fetch(transport, mr, out)))
+            items = []
+            for out, previous in targets:
+                items.append(f"===== snapshot {out}")
+                if previous:
+                    items.extend(snapshot.delta(previous, snapshot.load(out)))
+                items.extend(snapshot.index(out, full and not previous))
+            command = f"snapshot.py index {' '.join(str(o) for o, _ in targets)}{' --full' if full else ''}"
+        elif args.command == "index":
+            items = []
+            for out in args.dir:
+                items.append(f"===== snapshot {out}")
+                items.extend(snapshot.index(out, args.full))
+            command = f"snapshot.py index {' '.join(map(str, args.dir))}{' --full' if args.full else ''}"
         else:
             out = args.dir
             state = snapshot.load(out)
             command = f"snapshot.py {args.command} {out} " + " ".join(getattr(args, "names", []))
-            if args.command == "index":
-                items = snapshot.index(out)
+            if args.command == "log":
+                items = [snapshot.log_text(out, args.job)]
             elif args.command == "diff":
                 items = snapshot.diff_items(out, args.names)
             elif args.command == "threads":
@@ -98,9 +121,9 @@ def main(argv: list[str] | None = None) -> int:
                 cached = args.command == "file" and state["mode"] == "local"
                 transport = None if cached else _connection(args, state)
                 if args.command == "search":
-                    items = snapshot.search(out, args.term, args.ref, transport)
+                    items = snapshot.search(out, args.term, args.ref, transport, args.project)
                 else:
-                    text = snapshot.file_text(out, args.term, args.ref, transport)
+                    text = snapshot.file_text(out, args.term, args.ref, transport, args.project)
                     numbered = "\n".join(f"{n}: {line}" for n, line in enumerate(snapshot.lines_of(text), 1))
                     items = [f"### {args.term} at {args.ref}\n{numbered}"]
         output = snapshot.page(items, args.page, args.budget, command.strip())
