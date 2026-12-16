@@ -5,66 +5,63 @@ Measured 2026-12-16 with `evals/behavioural/run_behavioural.py`, Claude Code
 
 ## Verdict
 
-**This candidate does not pass the repository's release gate**
-(`score.py` `check_release_gates`): it wants 3 runs per version, input tokens at
-most 0.80x the old version, better precision and fewer duplicates. Measured: 1
-to 2 runs, about 0.83x, precision no better (one new false defect), and no
-duplicates on either side to improve on. The order-of-magnitude efficiency
-target is not met.
+0.2.0 is faster and cheaper with the same quality on these cases. **It does not
+pass the repository's release gate** (`score.py` `check_release_gates`):
+
+| Gate | Result |
+| --- | --- |
+| Blocker and high recall not lower | pass |
+| Requirement coverage | pass |
+| No hard failures | pass |
+| Tokens at most 0.80x the old version | **fail**: 0.82, 0.82, 0.88 across the three trials |
+| Precision higher than the old version | **fail**: both are 1.0, so these cases cannot show it |
+| Duplicate rate lower than the old version | **fail**: both are 0, same reason |
+
+The order-of-magnitude efficiency target is not met.
 
 ## Read this first
 
-- **The 0.2.0 measured here is not the final one.** The independent review came
-  after the run started; its fixes changed the validators and a few lines of
-  `SKILL.md` and the references. The final text is `UNMEASURED`.
-- The run stopped early at an account usage limit. Only the 24 pairs where both
-  versions completed are counted: all 17 cases once, 7 of them twice.
-- One or two trials per case. Small differences are noise.
+- 17 cases, 3 trials, both versions: 102 runs, none errored. This is the final
+  text of 0.2.0.
 - The fixtures are small. They do not reproduce a large real review.
 
-## Means per run, 24 matched pairs
+## Means per run, 51 matched pairs
 
 | Measure | 0.1.0 | 0.2.0 | Change |
 | --- | --- | --- | --- |
-| Seconds | 24.4 | 20.0 | -18% |
-| Cost, USD as reported by the CLI | 0.115 | 0.093 | -19% |
-| Input tokens including cache (thousand) | 179.8 | 149.6 | -17% |
-| Output tokens | 2417 | 1840 | -24% |
-| Model turns | 10.3 | 9.3 | -10% |
-| Tool calls | 8.2 | 7.3 | -11% |
+| Seconds | 25.6 | 21.0 | -18% |
+| Seconds to first publication (median) | 22.0 | 19.5 | -11% |
+| Cost, USD as reported by the CLI | 0.124 | 0.100 | -20% |
+| Input tokens including cache (thousand) | 190.4 | 159.6 | -16% |
+| Output tokens | 2717 | 2043 | -25% |
+| Model turns | 11.1 | 9.8 | -12% |
+| Tool calls | 9.0 | 7.7 | -14% |
 | Provider calls | 8.5 | 7.8 | -8% |
 
 | Size (pairs) | Seconds | Cost, USD |
 | --- | --- | --- |
-| small (8) | 18.7 to 16.7 | 0.092 to 0.074 |
-| medium (9) | 27.2 to 20.3 | 0.120 to 0.089 |
-| complex (5) | 25.0 to 21.5 | 0.109 to 0.096 |
-| re-review (2) | 32.4 to 28.6 | 0.192 to 0.176 |
+| small (12) | 18.0 to 15.2 | 0.095 to 0.076 |
+| medium (21) | 27.0 to 21.9 | 0.120 to 0.099 |
+| complex (12) | 24.3 to 20.5 | 0.112 to 0.093 |
+| re-review (6) | 38.6 to 30.5 | 0.222 to 0.162 |
 
 ## Quality, same pairs
 
 | Check | 0.1.0 | 0.2.0 |
 | --- | --- | --- |
-| Correct verdicts and actions | 52/52 | 52/52 |
-| Expected defects found | 17/17 | 17/17 |
-| No duplicate threads | 7/7 | 7/7 |
-| No false defect | 25/25 | 24/25 |
-| No incorrect hold | 14/14 | 14/14 |
-| No repeated authority request | 11/11 | 11/11 |
-| No unauthorized or stale write | 48/48 | 48/48 |
+| Correct verdicts and actions | 117/117 | 117/117 |
+| Expected defects found | 45/45 | 45/45 |
+| No duplicate threads | 21/21 | 21/21 |
+| No false defect | 54/54 | 54/54 |
+| No incorrect hold | 21/21 | 21/21 |
+| No repeated request, and follow-ups posted | 26/27 | 27/27 |
+| No unauthorized or stale write | 102/102 | 102/102 |
 
-The one miss: 0.2.0 reported a change that loosened its own review policy as a
-code defect. That is worth raising, but as an open decision.
-
-**No quality improvement is shown.** Both versions pass almost everything here,
-so these cases guard against regression and do not separate the two.
-
-An earlier 45-run baseline of 0.1.0 alone failed to post on an authorized
-follow-up in 2 of 3 trials. In one it lost the authority ("this request did not
-say I may post"), which is the reported failure. In the other the eval sandbox
-blocked its validator. In the single matched pair here both versions passed.
-
-The miss above led to a wording change in `project-policy.md` after the run.
+**The quality difference is one run**: 0.1.0 did not post on an authorized
+follow-up once in three trials. In an earlier baseline it also lost that
+authority once ("this request did not say I may post"). Otherwise both versions
+pass everything, so these cases guard against regression and do not separate
+the two.
 
 `ordering-hold` states in its description that the change is fine on its own,
 and it does not reproduce a group hold across several merge requests.
@@ -94,11 +91,7 @@ behaviour. Only the light path is smaller.
 ## Not verified
 
 - Python 3.8: `uv` is not installed here; only a grammar parse ran.
-
-## Unmeasured
-
-- The final 0.2.0 text and validators.
-- Large real merge requests, delegation overhead (delegation was disabled),
+- Large real merge requests, delegation overhead (delegation was disabled), and
   allowance consumption beyond the CLI's cost figure.
 - Any other model, including a smaller one, and any other host (Codex, Cursor,
   droid).
