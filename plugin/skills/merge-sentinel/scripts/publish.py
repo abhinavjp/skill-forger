@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 import urllib.parse
@@ -128,8 +129,10 @@ def plan(out: Path, state: dict, batch: dict) -> list[dict]:
             request["position"] = _position(out, state, item)
         anchor = request["thread"] or item.get("path", "")
         words = " ".join(request["body"].split()).lower()
-        request["fingerprint"] = item.get("finding_fingerprint") or (
-            _digest(anchor, words) if request["body"] else "")
+        given = str(item.get("finding_fingerprint") or "")
+        if given and not re.fullmatch(r"[0-9a-f]{8,64}", given):
+            given = _digest(given)  # the marker read back from the remote is hex
+        request["fingerprint"] = given or (_digest(anchor, words) if request["body"] else "")
         request["key"] = _digest(state["project"], state["iid"], state["refs"]["head_sha"], kind, anchor,
                                  request["fingerprint"])
         request["label"] = kind + (f" {item.get('path')}:{item.get('line', item.get('old_line'))}"
@@ -170,7 +173,50 @@ def _record(ledger_path: Path, key: str, state: str, remote_id: str = "", error:
         atomic_write_json(ledger_path, ledger)
 
 
+def _already_applied(transport, base: str, request: dict, found: dict) -> str:
+    """The remote id of this write if the remote shows it happened, else ""."""
+    kind = request["kind"]
+    if request["fingerprint"]:
+        return found.get(request["fingerprint"], "")
+    if kind in ("resolve", "reopen"):
+        for discussion in transport.pages(base + "/discussions"):
+            if str(discussion.get("id")) == request["thread"]:
+                states = [n.get("resolved") for n in discussion.get("notes") or [] if n.get("resolvable")]
+                done = bool(states) and all(bool(s) == (kind == "resolve") for s in states)
+                return request["thread"] if done else ""
+    if kind == "approve":
+        me = transport.get_json("user").get("username")
+        by = transport.get_json(base + "/approvals").get("approved_by") or []
+        return "approval" if me and any((a.get("user") or {}).get("username") == me for a in by) else ""
+    return ""
+
+
+def _settle(transport, base: str, ledger: dict, planned: list, found: dict) -> None:
+    """Resolve earlier unconfirmed writes from what the remote shows.
+
+    Writes this script reserved belong to a finished run (the publish lock is
+    held), so absence means they can be sent again. A reservation made for a
+    connector write may still be in flight: it is only ever confirmed here.
+    """
+    for request in planned:
+        entry = ledger["operations"].get(request["key"])
+        if not entry or entry["state"] not in ("intended", "attempted", "uncertain"):
+            continue
+        seen = _already_applied(transport, base, request, found)
+        if seen or entry.get("via") == "publish":
+            result = {"idempotency_key": request["key"], "state": "confirmed" if seen else "failed",
+                      "remote_object_id": seen}
+            guard.record({"schema_version": 1, "results": [result]}, ledger)
+
+
 def publish(transport, out: Path, ledger_path: Path, batch: dict, dry_run: bool = False) -> tuple[list[str], int]:
+    """One publisher at a time: a second run would take live reservations for abandoned ones."""
+    running = ledger_path.with_name(ledger_path.name + ".publish")
+    with file_lock(running):
+        return _publish(transport, out, ledger_path, batch, dry_run, running.with_name(running.name + ".lock"))
+
+
+def _publish(transport, out, ledger_path, batch, dry_run, run_lock) -> tuple[list[str], int]:
     state = snapshot.load(out)
     if state["mode"] != "gitlab":
         raise ValidationError("publishing needs a merge request snapshot")
@@ -183,21 +229,18 @@ def publish(transport, out: Path, ledger_path: Path, batch: dict, dry_run: bool 
         raise ValidationError(f"stale head: reviewed {head[:12]}, live {str(refs.get('head_sha'))[:12]}; "
                               "take the snapshot again and review what changed")
     found: dict[str, str] = {}
+    settled: dict[str, str] = {}  # fingerprints whose thread was resolved
     for discussion in transport.pages(base + "/discussions"):
         for note in discussion.get("notes") or []:
+            if note.get("resolved"):
+                settled.update({mark: str(discussion.get("id")) for mark in MARKER.findall(note.get("body", ""))})
             for mark in MARKER.findall(note.get("body", "")):
                 found[mark] = str(discussion.get("id") if note.get("position") else note.get("id"))
 
     lines, pending = [], []
     with file_lock(ledger_path):
         ledger = guard._load_ledger(ledger_path)
-        for request in planned:  # settle earlier uncertain attempts from what the remote shows
-            entry = ledger["operations"].get(request["key"])
-            if entry and entry["state"] in ("intended", "attempted", "uncertain") and request["fingerprint"]:
-                seen = found.get(request["fingerprint"])
-                result = {"idempotency_key": request["key"], "state": "confirmed" if seen else "failed",
-                          "remote_object_id": seen or ""}
-                guard.record({"schema_version": 1, "results": [result]}, ledger)
+        _settle(transport, base, ledger, planned, found)
         document = {
             "schema_version": 1,
             "target": {"repository": state["project"], "merge_request": state["iid"]},
@@ -222,8 +265,13 @@ def publish(transport, out: Path, ledger_path: Path, batch: dict, dry_run: bool 
         for request, answer in zip(planned, result["results"]):
             if answer["next_action"] == "attempt":
                 pending.append(request)
+                ledger["operations"][request["key"]]["via"] = "publish"
             else:
-                lines.append(f"skipped {request['label']}: {', '.join(answer['reasons'])}")
+                reason = ", ".join(answer["reasons"])
+                thread = settled.get(request["fingerprint"])
+                if thread:
+                    reason += f" in resolved thread {thread}; if the defect is back, reopen it and reply"
+                lines.append(f"skipped {request['label']}: {reason}")
         if not dry_run:
             atomic_write_json(ledger_path, ledger)
     if dry_run:
@@ -231,9 +279,13 @@ def publish(transport, out: Path, ledger_path: Path, batch: dict, dry_run: bool 
 
     status = 0
     for number, request in enumerate(pending):
+        os.utime(run_lock)  # a long batch must not look abandoned
+        _record(ledger_path, request["key"], "attempted")
         try:
             remote_id = _write(transport, base, request, head)
-        except TransportError as error:
+        except Exception as error:  # any failure after sending leaves the outcome unknown
+            if not isinstance(error, TransportError):
+                error = TransportError(f"{type(error).__name__}: {error}", 0, True)
             outcome = "uncertain" if error.sent else "failed"
             _record(ledger_path, request["key"], outcome, error=str(error))
             lines.append(f"{outcome.upper()} {request['label']}: {error}")

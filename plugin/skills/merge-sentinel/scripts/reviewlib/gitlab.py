@@ -54,7 +54,7 @@ def _configured(env: dict[str, str], cwd: str) -> list[tuple[str, bool]]:
     """(host, plain HTTP) pairs the user's own setup names, in precedence order."""
     values = [env[name] for name in ("MERGE_SENTINEL_GITLAB_HOST", "GITLAB_HOST") if env.get(name)]
     pairs = [(_netloc(v), v.strip().lower().startswith("http://")) for v in values]
-    url = _origin(cwd)
+    url = "" if pairs else _origin(cwd)  # the folder may be the change under review
     if _host_of_url(url):
         pairs.append((_host_of_url(url), url.lower().startswith("http://")))
     return pairs
@@ -155,8 +155,8 @@ class GlabTransport(Transport):
             raise TransportError(f"glab: {error}", 0, method != "GET")
         if done.returncode:
             text = done.stderr.decode("utf-8", "replace")
-            found = re.search(r"\b([45]\d\d)\b", text)
-            status = int(found.group(1)) if found else 0
+            found = re.search(r"\bHTTP (\d{3})\b|: (\d{3}) \{", text)
+            status = int(found.group(1) or found.group(2)) if found else 0
             raise TransportError(f"{method} {path}: glab failed ({status or 'no status'})", status,
                                  method != "GET" and (not status or status >= 500))
         return done.stdout

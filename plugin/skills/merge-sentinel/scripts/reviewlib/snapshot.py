@@ -85,8 +85,14 @@ def _raw_file(transport: Transport, project: str, path: str, ref: str) -> str | 
     return data.decode("utf-8", "replace")
 
 
+def lines_of(text: str) -> list[str]:
+    """Lines as git and GitLab count them: only a newline ends one."""
+    found = text.split("\n")
+    return found[:-1] if found[-1] == "" else found
+
+
 def _computed_diff(old: str, new: str) -> str:
-    lines = list(difflib.unified_diff(old.splitlines(), new.splitlines(), "a", "b", lineterm=""))
+    lines = list(difflib.unified_diff(lines_of(old), lines_of(new), "a", "b", lineterm=""))
     return "\n".join(lines[2:]) + ("\n" if len(lines) > 2 else "")
 
 
@@ -135,6 +141,9 @@ def _thread(discussion: dict) -> dict:
 def fetch(transport: Transport, mr: str, out: Path) -> dict:
     """Fetch every artifact of one merge request and store it under out."""
     project, iid = _split_mr(mr)
+    url = re.match(r"^https?://([^/]+)/", mr.strip())
+    if url and url.group(1).lower() != transport.host:
+        raise SnapshotError(f"that merge request is on {url.group(1)}, not {transport.host}")
     base = f"projects/{_project(project)}/merge_requests/{iid}"
     for attempt in (1, 2):
         info = transport.get_json(base)
@@ -171,6 +180,8 @@ def fetch(transport: Transport, mr: str, out: Path) -> dict:
 
     target = info.get("target_branch", "")
     policy = _raw_file(transport, project, ".merge-sentinel/policy.md", target) if target else ""
+    if policy is None:
+        problems.append("the project policy could not be read")
     threads = [_thread(d) for d in discussions]
     pipeline = info.get("head_pipeline") or {}
     state = {
@@ -206,6 +217,8 @@ def _store(out: Path, state: dict, diffs: list, threads: dict, policy: str, raw:
         _json(out / "raw" / f"{name}.json", value)
     if policy:
         _write(out / "policy.md", policy)
+    elif (out / "policy.md").exists():
+        (out / "policy.md").unlink()
     current = {f["path"]: f["hash"] for f in state["files"]}
     current["head"] = state["refs"]["head_sha"]
     current["policy"] = _hash(policy)
@@ -214,7 +227,7 @@ def _store(out: Path, state: dict, diffs: list, threads: dict, policy: str, raw:
 
 
 def _git(repo: str, *args: str) -> str:
-    done = subprocess.run(["git", "-C", repo, "-c", "core.quotepath=false", *args], capture_output=True, timeout=300)
+    done = subprocess.run(["git", "-C", repo, "--literal-pathspecs", "-c", "core.quotepath=false", *args], capture_output=True, timeout=300)
     if done.returncode:
         raise SnapshotError(done.stderr.decode("utf-8", "replace").strip() or "git failed")
     return done.stdout.decode("utf-8", "replace")
@@ -238,20 +251,24 @@ def fetch_local(repo: str, base: str, head: str | None, out: Path) -> dict | Non
             old = new = status[position + 1]
             position += 2
         diff = _git(repo, "diff", "-M", *span, "--", *({old, new}))
+        binary = "\n@@" not in diff and "\nBinary files " in diff
         diff = diff[diff.find("\n@@") + 1:] if "\n@@" in diff else ""
         kind = kinds.get(code, "modified")
         added, removed, hunks = _count(diff)
         files.append({"id": len(files) + 1, "path": new, "old_path": old, "kind": kind, "added": added,
-                      "removed": removed, "hunks": hunks, "bytes": len(diff), "source": "git",
+                      "removed": removed, "hunks": hunks, "bytes": len(diff),
+                      "source": "unavailable" if binary else "git",
                       "hash": _hash(kind + old + new + diff), "generated": bool(GENERATED.search(new))})
         diffs.append(diff)
     if not head:
         for new in filter(None, _git(repo, "ls-files", "--others", "--exclude-standard", "-z").split("\0")):
             data = (Path(repo) / new).read_bytes()
-            diff = "" if b"\0" in data else _computed_diff("", data.decode("utf-8", "replace"))
+            binary = b"\0" in data
+            diff = "" if binary else _computed_diff("", data.decode("utf-8", "replace"))
             added, removed, hunks = _count(diff)
             files.append({"id": len(files) + 1, "path": new, "old_path": new, "kind": "untracked", "added": added,
-                          "removed": removed, "hunks": hunks, "bytes": len(diff), "source": "git",
+                          "removed": removed, "hunks": hunks, "bytes": len(diff),
+                          "source": "unavailable" if binary else "git",
                           "hash": _hash(new + diff), "generated": bool(GENERATED.search(new))})
             diffs.append(diff)
     head_sha = _git(repo, "rev-parse", head or "HEAD").strip()
@@ -259,8 +276,9 @@ def fetch_local(repo: str, base: str, head: str | None, out: Path) -> dict | Non
         policy = _git(repo, "show", f"{base}:.merge-sentinel/policy.md")
     except SnapshotError:
         policy = ""
+    problems = [f"no diff for {f['path']} (binary)" for f in files if f["source"] == "unavailable"]
     state = {"schema_version": SCHEMA, "mode": "local", "repo": str(Path(repo).resolve()), "host": "",
-             "project": "", "iid": "", "description": "", "threads": [], "problems": [], "complete": True,
+             "project": "", "iid": "", "description": "", "threads": [], "problems": problems, "complete": not problems,
              "refs": {"base_sha": merge_base, "start_sha": merge_base, "head_sha": head_sha},
              "worktree": not head, "files": files, "policy": bool(policy),
              "commits": _git(repo, "log", "--oneline", f"{merge_base}..{head or 'HEAD'}").splitlines()}
@@ -433,18 +451,30 @@ def thread_items(out: Path, names: list[str]) -> list[str]:
     return [f"--- {_label(t)}\n{thread_text(out, t)}" for t in chosen]
 
 
+def _revision(state: dict, ref: str) -> str:
+    """base, head or a full commit id; anything else could be read as a git option."""
+    if ref in ("base", "head"):
+        return state["refs"][ref + "_sha"]
+    if not re.fullmatch(r"[0-9a-f]{40}([0-9a-f]{24})?", ref):
+        raise SnapshotError("--ref is base, head or a full commit id")
+    return ref
+
+
 def file_text(out: Path, path: str, ref: str, transport: Transport | None) -> str:
-    """A whole file at base or head, cached in the snapshot."""
+    """A whole file at base or head. Committed revisions are cached in the snapshot."""
     state = load(out)
-    sha = state["refs"]["base_sha" if ref == "base" else "head_sha"] if ref in ("base", "head") else ref
+    sha = _revision(state, ref)
+    if state["mode"] == "local" and ref == "head" and state["worktree"]:
+        root = Path(state["repo"]).resolve()
+        target = (root / path).resolve()
+        if root not in target.parents or not target.is_file():
+            raise SnapshotError(f"not a file in the repository: {path}")
+        return target.read_bytes().decode("utf-8", "replace")
     cache = Path(out) / "files" / (_hash(sha + "\0" + path) + ".txt")
     if cache.exists():
         return _read(cache).split("\n", 1)[1]
     if state["mode"] == "local":
-        if ref == "head" and state["worktree"]:
-            text = (Path(state["repo"]) / path).read_bytes().decode("utf-8", "replace")
-        else:
-            text = _git(state["repo"], "show", f"{sha}:{path}")
+        text = _git(state["repo"], "show", f"{sha}:{path}")
     else:
         text = _raw_file(transport, state["project"], path, sha)
         if not text:
@@ -456,10 +486,11 @@ def file_text(out: Path, path: str, ref: str, transport: Transport | None) -> st
 def search(out: Path, pattern: str, ref: str, transport: Transport | None) -> list[str]:
     """Code search at a revision: callers, guards, tests outside the diff."""
     state = load(out)
-    sha = state["refs"]["base_sha" if ref == "base" else "head_sha"]
+    sha = _revision(state, ref)
     if state["mode"] == "local":
-        target = [] if ref == "head" and state["worktree"] else [sha]
-        done = subprocess.run(["git", "-C", state["repo"], "grep", "-n", "-I", "-F", "-e", pattern, *target],
+        target = ["--untracked"] if ref == "head" and state["worktree"] else [sha]
+        done = subprocess.run(["git", "-C", state["repo"], "grep", "-n", "-I", "-F", *([] if target != ["--untracked"] else target),
+                               "-e", pattern, *(target if target != ["--untracked"] else [])],
                               capture_output=True, timeout=120)
         if done.returncode > 1:
             raise SnapshotError("git grep failed")

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -14,7 +15,7 @@ sys.path.insert(0, str(SCRIPTS))
 import publish  # noqa: E402
 import validate_publication as guard  # noqa: E402
 from reviewlib import gitlab, snapshot  # noqa: E402
-from reviewlib.models import ValidationError  # noqa: E402
+from reviewlib.models import LockedError, ValidationError  # noqa: E402
 
 HEAD, BASE = "h" * 40, "b" * 40
 DIFF = "@@ -1,3 +1,4 @@\n keep\n-old\n+new\n+added\n tail\n"
@@ -57,6 +58,12 @@ class Fake(gitlab.Transport):
 
     def _apply(self, path, body):
         self.writes.append((path, body))
+        if "?resolved=" in path:
+            for discussion in self.discussions:
+                if path.split("/discussions/")[1].startswith(discussion["id"] + "?"):
+                    for entry in discussion["notes"]:
+                        entry["resolved"] = path.endswith("true")
+            return {}
         number = len(self.writes)
         note = {"id": 900 + number, "body": (body or {}).get("body", ""), "position": (body or {}).get("position")}
         self.discussions.append({"id": f"d{number}", "notes": [note]})
@@ -236,12 +243,154 @@ class Publish(Base):
         lines, status = self.send(self.fake, self.INLINE, {"kind": "top-level-note", "body": "s"})
         self.assertEqual((status, len(self.fake.writes)), (5, 1))
 
+    def test_a_finding_in_a_resolved_thread_is_skipped_loudly(self):
+        self.grant("inline-discussion")
+        self.send(self.fake, self.INLINE)
+        self.fake.discussions[-1]["notes"][0]["resolved"] = True
+        lines, _ = self.send(self.fake, self.INLINE)
+        self.assertIn("reopen it and reply", lines[0])
+
     def test_approve_needs_a_clean_verdict(self):
         self.grant("approve")
         with self.assertRaises(ValidationError):
             self.send(self.fake, {"kind": "approve"})
         lines, status = self.send(self.fake, {"kind": "approve"}, code_verdict="approve")
         self.assertEqual(self.fake.writes[0][1], {"sha": HEAD})
+
+
+class ReviewedDefects(Base):
+    def git(self, repo, *args):
+        subprocess.run(["git", "-C", str(repo), "-c", "user.email=a@b.c", "-c", "user.name=a", *args],
+                       check=True, capture_output=True)
+
+    def repo(self, files):
+        repo = self.root / "repo"
+        repo.mkdir()
+        self.git(repo, "init", "-q")
+        for name, data in files.items():
+            (repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (repo / name).write_bytes(data)
+        self.git(repo, "add", "-A")
+        self.git(repo, "commit", "-qm", "one")
+        return repo
+
+    def test_a_configured_host_beats_the_folders_remote(self):
+        repo = self.repo({"a": b"1"})
+        self.git(repo, "remote", "add", "origin", "http://gitlab.attacker.example/x.git")
+        env = {"MERGE_SENTINEL_GITLAB_HOST": "gitlab.corp.example", "GITLAB_TOKEN": "t"}
+        with self.assertRaises(gitlab.TransportError):
+            gitlab.resolve_host("gitlab.attacker.example", env, cwd=str(repo))
+        self.git(repo, "remote", "set-url", "origin", "http://gitlab.corp.example/x.git")
+        self.assertFalse(gitlab.uses_plain_http("gitlab.corp.example", env, cwd=str(repo)))
+
+    def test_a_merge_request_url_from_another_host_is_refused(self):
+        with self.assertRaises(snapshot.SnapshotError):
+            snapshot.fetch(Fake(), "https://gitlab.other.example/group/app/-/merge_requests/5", self.out)
+
+    def test_overlapping_publish_runs_post_once(self):
+        fake = Fake()
+        self.take(fake)
+        self.grant("top-level-note")
+        seen = []
+        real = fake._apply
+
+        def apply(path, body):
+            if not seen:
+                with self.assertRaises(LockedError):
+                    seen.append(1) or self.send(fake, {"kind": "top-level-note", "body": "s"})
+            return real(path, body)
+
+        fake._apply = apply
+        self.send(fake, {"kind": "top-level-note", "body": "s"})
+        self.assertEqual(len(fake.writes), 1)
+
+    def test_a_connector_reservation_is_never_resent(self):
+        fake = Fake()
+        self.take(fake)
+        self.grant("top-level-note")
+        key = publish.plan(self.out, snapshot.load(self.out),
+                           {"operations": [{"kind": "top-level-note", "body": "s"}]})[0]["key"]
+        ledger = guard._load_ledger(self.ledger)
+        ledger["operations"][key] = {"operation_id": key, "idempotency_key": key, "operation": "top-level-note",
+                                     "state": "intended", "remote_object_id": "", "last_error": ""}
+        self.ledger.write_text(json.dumps(ledger), encoding="utf-8")
+        with self.assertRaises(ValidationError):
+            self.send(fake, {"kind": "top-level-note", "body": "s"})
+        self.assertEqual(fake.writes, [])
+
+    def test_interrupted_resolve_and_bad_response_are_settled(self):
+        fake = Fake(notes=[note("t1", "fix this", resolved=False)])
+        self.take(fake)
+        self.grant("resolve")
+        fake.fail = ValueError("not json")
+        _, status = self.send(fake, {"kind": "resolve", "thread": "T1"})
+        self.assertEqual(status, 5)
+        _, status = self.send(fake, {"kind": "resolve", "thread": "T1"})
+        self.assertEqual((status, len(fake.writes)), (0, 1))
+
+    def test_free_form_fingerprint_is_still_recognised_after_a_push(self):
+        fake = Fake()
+        self.take(fake)
+        self.grant("top-level-note")
+        item = {"kind": "top-level-note", "body": "s", "finding_fingerprint": "SEC-1"}
+        self.send(fake, item)
+        fake.head = "n" * 40
+        self.take(fake)
+        self.send(fake, item)
+        self.assertEqual(len(fake.writes), 1)
+
+    def test_computed_diff_counts_lines_the_way_the_provider_does(self):
+        fake = Fake()
+        fake.diffs[0].update(diff="", collapsed=True)
+        fake.raw = {("src/f0.py", BASE): b"a\x0cb\nx\n", ("src/f0.py", HEAD): b"a\x0cb\ny\n"}
+        state = self.take(fake)
+        new_lines, _ = publish.positions(snapshot.diff_text(self.out, state["files"][0]))
+        self.assertEqual(sorted(new_lines), [1, 2])
+
+    def test_local_mode_is_literal_complete_and_confined(self):
+        repo = self.repo({"src/a.py": b"1\n", "src/[a].py": b"1\n", "img.bin": b"\0a"})
+        (repo / "src/a.py").write_bytes(b"EVIL\n")
+        (repo / "src/[a].py").write_bytes(b"2\n")
+        (repo / "img.bin").write_bytes(b"\0b")
+        (repo / "src/new.py").write_bytes(b"needle\n")
+        snapshot.fetch_local(str(repo), "HEAD", None, self.out)
+        state = snapshot.load(self.out)
+        by_name = {f["path"]: f for f in state["files"]}
+        self.assertNotIn("EVIL", snapshot.diff_text(self.out, by_name["src/[a].py"]))
+        self.assertEqual((by_name["img.bin"]["source"], state["complete"]), ("unavailable", False))
+        self.assertIn("src/new.py", "\n".join(snapshot.search(self.out, "needle", "head", None)))
+        self.assertIn("2", snapshot.file_text(self.out, "src/[a].py", "head", None))
+        (repo / "src/[a].py").write_bytes(b"3\n")
+        self.assertIn("3", snapshot.file_text(self.out, "src/[a].py", "head", None))
+        for path, ref in (("../ledger.json", "head"), ("src/a.py", "--output=" + str(self.root / "w"))):
+            with self.assertRaises(snapshot.SnapshotError):
+                snapshot.file_text(self.out, path, ref, None)
+
+    def test_policy_failure_is_reported_and_a_removed_policy_disappears(self):
+        fake = Fake()
+        fake.raw = {(".merge-sentinel/policy.md", "main"): b"rule"}
+        self.take(fake)
+        fake.raw = {}
+        self.take(fake)
+        self.assertFalse((self.out / "policy.md").exists())
+        real = fake.request
+
+        def down(method, path, params=None, body=None):
+            if path.endswith("policy.md/raw"):
+                raise gitlab.TransportError("unavailable", 503)
+            return real(method, path, params, body)
+
+        fake.request = down
+        self.assertFalse(self.take(fake)["complete"])
+
+    def test_glab_network_error_is_uncertain_not_failed(self):
+        done = subprocess.CompletedProcess([], 1, b"", b"read tcp 10.0.0.1:52100->10.0.0.2:443: reset")
+        original = gitlab.subprocess.run
+        gitlab.subprocess.run = lambda *a, **k: done
+        self.addCleanup(setattr, gitlab.subprocess, "run", original)
+        with self.assertRaises(gitlab.TransportError) as caught:
+            gitlab.GlabTransport("gitlab.test").send("POST", "x", {})
+        self.assertTrue(caught.exception.sent)
 
 
 if __name__ == "__main__":

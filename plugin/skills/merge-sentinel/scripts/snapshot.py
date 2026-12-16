@@ -91,7 +91,7 @@ def main(argv: list[str] | None = None) -> int:
             elif args.command == "show":
                 if args.policy:
                     path = out / "policy.md"
-                    items = [path.read_text(encoding="utf-8") if path.exists() else "no project policy"]
+                    items = [path.read_text(encoding="utf-8") if state["policy"] else "no project policy"]
                 else:
                     items = [state["description"] or "(empty description)"]
             else:
@@ -101,7 +101,7 @@ def main(argv: list[str] | None = None) -> int:
                     items = snapshot.search(out, args.term, args.ref, transport)
                 else:
                     text = snapshot.file_text(out, args.term, args.ref, transport)
-                    numbered = "\n".join(f"{n}: {line}" for n, line in enumerate(text.splitlines(), 1))
+                    numbered = "\n".join(f"{n}: {line}" for n, line in enumerate(snapshot.lines_of(text), 1))
                     items = [f"### {args.term} at {args.ref}\n{numbered}"]
         output = snapshot.page(items, args.page, args.budget, command.strip())
         sys.stdout.buffer.write(output.encode("utf-8") + b"\n")
