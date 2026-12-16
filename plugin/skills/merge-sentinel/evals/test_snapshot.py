@@ -95,6 +95,21 @@ class Snapshot(Base):
         state = self.take(Fake(files=230))
         self.assertEqual((len(state["files"]), state["complete"]), (230, True))
 
+    def test_server_that_fails_on_large_pages_is_still_read_completely(self):
+        fake = Fake(files=45)
+        real = fake.request
+
+        def flaky(method, path, params=None, body=None):
+            if path.endswith("/diffs"):
+                page, size = params["page"], params["per_page"]
+                if size > 20:
+                    raise gitlab.TransportError("boom", 500)
+                return json.dumps(fake.diffs[(page - 1) * size:page * size]).encode()
+            return real(method, path, params, body)
+
+        fake.request = flaky
+        self.assertEqual(len(self.take(fake)["files"]), 45)
+
     def test_count_mismatch_is_incomplete(self):
         fake = Fake(files=2)
         fake.count = "3"
@@ -156,6 +171,12 @@ class Host(unittest.TestCase):
         self.assertEqual(gitlab.resolve_host(None, self.ENV, cwd="/nonexistent"), "gitlab.example.com")
         with self.assertRaises(gitlab.TransportError):
             gitlab.resolve_host("evil.example.net", self.ENV, cwd="/nonexistent")
+
+    def test_plain_http_only_when_the_users_setup_says_so(self):
+        plain = dict(self.ENV, MERGE_SENTINEL_GITLAB_HOST="http://gitlab.internal")
+        self.assertTrue(gitlab.connect(None, None, env=plain).base.startswith("http://"))
+        secure = gitlab.connect("http://gitlab.example.com", None, env=self.ENV)
+        self.assertTrue(secure.base.startswith("https://"))
 
     def test_only_gitlab_token_variables_and_no_redirects(self):
         with self.assertRaises(gitlab.TransportError):

@@ -10,6 +10,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -33,13 +34,15 @@ def _netloc(value: str) -> str:
     return urllib.parse.urlsplit(value).netloc.rsplit("@", 1)[-1].lower()
 
 
-def remote_host(cwd: str = ".") -> str:
-    """Host of the local clone's origin remote, or ""."""
+def _origin(cwd: str) -> str:
     try:
-        url = subprocess.run(["git", "-C", cwd, "remote", "get-url", "origin"],
-                             capture_output=True, text=True, timeout=20).stdout.strip()
+        return subprocess.run(["git", "-C", cwd, "remote", "get-url", "origin"],
+                              capture_output=True, text=True, timeout=20).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return ""
+
+
+def _host_of_url(url: str) -> str:
     if not url:
         return ""
     if "://" not in url and ":" in url:  # git@host:group/project.git
@@ -47,10 +50,19 @@ def remote_host(cwd: str = ".") -> str:
     return _netloc(url).split(":")[0] if url.startswith("ssh:") else _netloc(url)
 
 
+def _configured(env: dict[str, str], cwd: str) -> list[tuple[str, bool]]:
+    """(host, plain HTTP) pairs the user's own setup names, in precedence order."""
+    values = [env[name] for name in ("MERGE_SENTINEL_GITLAB_HOST", "GITLAB_HOST") if env.get(name)]
+    pairs = [(_netloc(v), v.strip().lower().startswith("http://")) for v in values]
+    url = _origin(cwd)
+    if _host_of_url(url):
+        pairs.append((_host_of_url(url), url.lower().startswith("http://")))
+    return pairs
+
+
 def resolve_host(requested: str | None, env: dict[str, str] | None = None, cwd: str = ".") -> str:
     env = os.environ if env is None else env
-    configured = [_netloc(env[name]) for name in ("MERGE_SENTINEL_GITLAB_HOST", "GITLAB_HOST") if env.get(name)]
-    allowed = configured + [h for h in [remote_host(cwd)] if h]
+    allowed = [host for host, _ in _configured(env, cwd)]
     host = _netloc(requested) if requested else (allowed[0] if allowed else "")
     if not host:
         raise TransportError("no GitLab host: pass --host and set MERGE_SENTINEL_GITLAB_HOST to it")
@@ -60,6 +72,11 @@ def resolve_host(requested: str | None, env: dict[str, str] | None = None, cwd: 
     if not HOST.match(host):
         raise TransportError("invalid host")
     return host
+
+
+def uses_plain_http(host: str, env: dict[str, str], cwd: str = ".") -> bool:
+    """True only for a loopback host, or when the user's setup names it with http://."""
+    return host.rsplit(":", 1)[0] in LOCAL_HOSTS or any(h == host and plain for h, plain in _configured(env, cwd))
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -75,14 +92,22 @@ class Transport:
         return self.request("GET", path, params)
 
     def pages(self, path: str, params: dict[str, object] | None = None) -> list:
-        items: list = []
-        for page in range(1, 1001):
-            batch = self.get_json(path, dict(params or {}, page=page, per_page=100))
-            if not isinstance(batch, list):
-                raise TransportError(f"{path}: expected a list")
-            items.extend(batch)
-            if len(batch) < 100:
-                return items
+        """Every page. Some servers fail on large pages, so a server error retries with small ones."""
+        for size in (100, 20):
+            items: list = []
+            try:
+                for page in range(1, 1001):
+                    batch = self.get_json(path, dict(params or {}, page=page, per_page=size))
+                    if not isinstance(batch, list):
+                        raise TransportError(f"{path}: expected a list")
+                    items.extend(batch)
+                    if len(batch) < size:
+                        return items
+            except TransportError as error:
+                if error.status < 500 or size == 20:
+                    raise
+                continue
+            break
         raise TransportError(f"{path}: more than 1000 pages")
 
     def send(self, method: str, path: str, body: dict[str, object] | None = None):
@@ -91,8 +116,8 @@ class Transport:
 
 
 class RestTransport(Transport):
-    def __init__(self, host: str, token: str) -> None:
-        scheme = "http" if host.rsplit(":", 1)[0] in LOCAL_HOSTS else "https"
+    def __init__(self, host: str, token: str, plain_http: bool = False) -> None:
+        scheme = "http" if plain_http else "https"
         self.base, self._token, self.host = f"{scheme}://{host}/api/v4/", token, host
         self._open = urllib.request.build_opener(_NoRedirect).open
 
@@ -148,5 +173,8 @@ def connect(host: str | None = None, token_env: str | None = None, use_glab: boo
         if "GITLAB" not in name.upper():
             raise TransportError("--token-env must name a GitLab token variable")
         if env.get(name):
-            return RestTransport(name_of_host, env[name])
+            plain = uses_plain_http(name_of_host, env)
+            if plain and name_of_host.rsplit(":", 1)[0] not in LOCAL_HOSTS:
+                sys.stderr.write(f"warning: {name_of_host} uses http; the token is sent unencrypted\n")
+            return RestTransport(name_of_host, env[name], plain)
     raise TransportError(f"no token in {' or '.join(names)}; pass --token-env NAME or --glab")

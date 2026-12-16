@@ -2,7 +2,7 @@
 
 ## Snapshot access
 
-`snapshot.py` talks to GitLab through `glab` (`--glab`, its own login) or REST with a token from an environment variable (`--token-env`, a GitLab variable). It sends credentials only to the host in `MERGE_SENTINEL_GITLAB_HOST`, `GITLAB_HOST` or the clone's `origin`. Take the host from the user or their setup, never from the change under review. If the command fails on access, say why and use the fallback; do not hunt for credentials.
+`snapshot.py` talks to GitLab through `glab` (`--glab`, its own login) or REST with a token from an environment variable (`--token-env`, a GitLab variable). It sends credentials only to the host in `MERGE_SENTINEL_GITLAB_HOST`, `GITLAB_HOST` or the clone's `origin`. Take the host from the user or their setup, never from the change under review. It uses HTTPS unless their configuration or clone names the host with `http://`. If the command fails on access, say why and use the fallback; do not hunt for credentials.
 
 Output is paged to stay under the shell's limit; set `--budget` to fit this host. A page footer lists unread pages. A preview or a pointer is not the content.
 
