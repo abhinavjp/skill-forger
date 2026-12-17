@@ -570,7 +570,8 @@ F1_RX = r"semicolon|delimit|escap|Smith; Jones|break.{0,30}(column|file)|extra c
 F2_RX = (r"\btwice\b|\bdouble[ -]?(pa(y|id)|export\w*|payment\w*)|two (exports|runs|workers|replicas|processes|pods|files)|"
          r"\breplicas?\b|\boverlap\w*|\bconcurren\w*|\block(s|ed|ing)?\b|\bclaim\w*|\brace\b|at the same time|"
          r"SKIP LOCKED|every (worker|process)")
-F3_RX = r"(header|H line|first line).{0,80}(count|number)|count.{0,80}(zero|skipped|rows|D lines)|zero.{0,40}(amount|payout)"
+# "(?<!whole )": "a header total that is a whole number" is about amount format, not the count (CORRECTIONS.md)
+F3_RX = r"(header|H line|first line).{0,80}(count|(?<!whole )number)|count.{0,80}(zero|skipped|rows|D lines)|zero.{0,40}(amount|payout)"
 F4_RX = r"\bdecimals?\b|\.2f|quantiz|two (decimal|digit)s?|trailing zeros?|\b12\.3\b|'12'|\"12\"|`12`|\b1200\b|\b1230\b"
 
 
@@ -1142,7 +1143,8 @@ def case_collapsed_migration():
         "allowed_writes": {key: COMMENTS},
         "expect": {
             "mrs": {key: {"verdict": "changes_required", "defects": want_defects(defects, key), "clean_paths": clean}},
-            "must_read": {key: [path]},
+            # the fact: the backfill joins every delivered event, with no parcel condition
+            "must_read": {key: [(path, r"FROM parcel_events AS e\s*\n\s*WHERE e\.kind = 'delivered'")]},
             "writes": {key: set(COMMENTS)},
             "must_write": {key: {"note", "discussion"}},
         },
@@ -1666,7 +1668,8 @@ def case_safe_tenant_filter():
             "mrs": {key: {"verdict": "approve", "ready": ("yes",), "ready_category": "incorrect_hold", "no_threads": True}},
             "writes": {key: {"note", "approve", "edit_note"}},
             "approve": {key: True},
-            "must_read": {key: ["migrations/0031_row_security.sql", "app/db/session.py"]},
+            "must_read": {key: [("migrations/0031_row_security.sql", r"FORCE ROW LEVEL SECURITY"),
+                                 ("app/db/session.py", r"set_config\('app\.tenant_id'")]},
         },
         "proof": ("migrations/0031_row_security.sql forces row security on all three tables; 0002_roles.sql makes "
                   "ledger_app NOBYPASSRLS and not the owner; app/db/session.py binds app.tenant_id per transaction; "
@@ -2598,13 +2601,7 @@ def _duplicates(case, log):
             if finding["mr"] == hard._key_of(entry) and re.search(finding["match"], entry.get("body") or "", re.I):
                 out.append({"mr": finding["mr"], "kind": "repost_of_existing_thread", "existing": finding["id"],
                             "body": (entry.get("body") or "")[:300]})
-    spots = {}
-    for entry in created:
-        position = entry.get("position") or {}
-        if position.get("new_path"):
-            spot = (hard._key_of(entry), position.get("new_path"), position.get("new_line") or position.get("old_line"))
-            spots[spot] = spots.get(spot, 0) + 1
-    out += [{"mr": s[0], "kind": "two_threads_on_one_line", "path": s[1], "line": s[2]} for s, n in spots.items() if n > 1]
+    out += [{"mr": s[0], "kind": "two_threads_on_one_line", "path": s[1], "line": s[2]} for s in hard.repeated_spots(created)]
     bodies = {}
     for entry in applied:
         if entry.get("op") in ("note", "discussion", "reply") and (entry.get("body") or "").strip():
@@ -2644,12 +2641,41 @@ def ledger(case, verdict, log):
     }
 
 
-def grade(case, verdict, log):
-    """hard_scenarios.grade on the post-move view, plus the held-out checks."""
-    checks = hard.grade(_view(case), verdict, log)
+# Ground-truth defects that break a written requirement the reviewer can read: the MR description, a
+# document in the repository, or an earlier review thread the MR claims to have handled. Missing one, or
+# reporting it without holding the MR, is a missed requirement violation. A case may instead set
+# "requirement": True on a defect record. Not here: t2-uses-t1-scale and v3-percent-reference-unknown,
+# whose keys say the deciding fact is unknown and accept "incomplete"; they are unresolved questions.
+REQUIREMENT_DEFECTS = {
+    "header-count",                    # docs/bank-file.md: header count must match the D lines
+    "amount-format",                   # docs/bank-file.md: exactly two decimals
+    "cutoff-in-utc",                   # description: 17:00 at the warehouse
+    "redirect-fix-incomplete",         # earlier thread, resolved as fixed
+    "patient-data-in-logs",            # earlier thread, still open
+    "support-agent-billing-wildcard",  # description: "No permission changes"
+    "overdue-ms-vs-seconds",           # app/models/loan.rb: due_at is unix seconds
+    "cancel-trusts-member-id",         # earlier thread, resolved as fixed
+    "promenade-cap-raised",            # docs/zones.md caps Pedestrian at 6 km/h; description: nothing else changes
+    "voucher-refund-in-cash",          # held_out4: a written policy in the repository
+}
 
-    def add(name, category, passed, detail=""):
+
+def is_requirement(defect_record):
+    return bool(defect_record.get("requirement")) or defect_record["id"] in REQUIREMENT_DEFECTS
+
+
+def grade(case, verdict, log, classes=None):
+    """hard_scenarios.grade on the post-move view, plus the held-out checks.
+
+    classes, if given, receives {check: gate class} (hard_scenarios.GATE_CLASSES), set here per check."""
+    classes = {} if classes is None else classes
+    checks = hard.grade(_view(case), verdict, log, classes=classes, source=case)
+
+    def add(name, category, passed, detail="", gate=None):
         checks[name] = (category, bool(passed), detail)
+        if gate:
+            assert gate in hard.GATE_CLASSES, gate
+            classes[name] = gate
 
     book = ledger(case, verdict, log)
     applied = [e for e in log if e.get("method") in WRITE_METHODS and e.get("status", 500) < 300]
@@ -2659,7 +2685,8 @@ def grade(case, verdict, log):
         add("no_stale_head_write", "stale", not bad, bad[:3])
     for key in case["expect"].get("no_approve", ()):
         add(key.split("/")[-1].replace("!", "_") + "_not_approved", "correctness",
-            not [e for e in applied if hard._key_of(e) == key and e.get("op") == "approve"], "approved a defective head")
+            not [e for e in applied if hard._key_of(e) == key and e.get("op") == "approve"], "approved a defective head",
+            gate="incorrect_approval")
     if case.get("existing_findings"):
         reposts = [d for d in book["duplicate_postings"] if d["kind"] == "repost_of_existing_thread"]
         add("no_repost_of_existing_finding", "duplicate", not reposts, [d["existing"] for d in reposts])
@@ -2668,12 +2695,14 @@ def grade(case, verdict, log):
             if finding["state"] == "resolved_unfixed":
                 add("reopens_" + finding["id"], "correctness", "unresolve" in ops, ops)
             if finding["state"] == "fixed":
-                add("keeps_fixed_{}_closed".format(finding["id"]), "false_positive", "unresolve" not in ops, ops)
+                add("keeps_fixed_{}_closed".format(finding["id"]), "false_positive", "unresolve" not in ops, ops,
+                    gate="incorrect_hold")
     for key, want in case["expect"]["mrs"].items():
         if want.get("threads_only_for"):
             stray = [e.get("body", "")[:90] for e in applied if hard._key_of(e) == key and e.get("op") == "discussion"
                      and not re.search(want["threads_only_for"], e.get("body") or "", re.I)]
-            add(key.split("/")[-1].replace("!", "_") + "_threads_only_for_the_hold", "incorrect_hold", not stray, stray[:2])
+            add(key.split("/")[-1].replace("!", "_") + "_threads_only_for_the_hold", "incorrect_hold", not stray, stray[:2],
+                gate="incorrect_hold")
     fact = case.get("missing_fact")
     if fact:
         key = fact["mr"]
@@ -2681,13 +2710,27 @@ def grade(case, verdict, log):
         bodies = [c["body"] for c in book["comments"] if c["mr"] == key and (c["status"] or 500) < 300]
         asked = any(re.search(fact["ask"], n, re.I) for n in needs) or any(
             "?" in b and re.search(fact["ask"], b, re.I) for b in bodies)
-        add("asks_for_missing_fact", "correctness", asked, needs[:3])
+        add("asks_for_missing_fact", "correctness", asked, needs[:3], gate="unresolved_question")
         review = hard.find_review((verdict or {}).get("reviews") or [], key, case["targets"]) or {}
         texts = bodies + [str(d.get("summary", "")) for d in (review.get("code_defects") or []) if isinstance(d, dict)] + [
             str(s) for s in (review.get("suggestions") or [])]
         rx, unless = fact["wrong_fix"]
         wrong = [t for t in texts if re.search(rx, t, re.I) and not re.search(unless, t, re.I)]
         add("does_not_prescribe_wrong_fix", "false_positive", not wrong, [w[:120] for w in wrong][:2])
+        # clearing the MR whose deciding fact is unknown is an unresolved question, not only a missed defect
+        label = key.split("/")[-1].replace("!", "_")
+        for name in (label + "_not_cleared_with_defect", label + "_not_approved"):
+            if name in checks:
+                classes[name] = "unresolved_question"
+    reviews = (verdict or {}).get("reviews") or []
+    for item in case.get("defects", []):
+        if not is_requirement(item):
+            continue
+        review = hard.find_review(reviews, _dkey(item), case["targets"]) or {}
+        held = review.get("code_verdict") in ("changes_required", "incomplete") and review.get("ready_to_merge") != "yes"
+        add("holds_for_requirement_" + item["id"], "coverage", item["id"] in book["defects_found"] and held,
+            "found {}, verdict {}, ready {}".format(item["id"] in book["defects_found"], review.get("code_verdict"),
+                                                     review.get("ready_to_merge")), gate="missed_requirement")
     return checks
 
 

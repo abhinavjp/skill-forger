@@ -22,6 +22,7 @@ that each comment matches its own finding and no other finding of its case.
 """
 import re
 
+import fake_gitlab
 import hard_scenarios as hard
 import held_out
 from hard_scenarios import added_commits, ch, sha, system
@@ -1103,7 +1104,8 @@ def case_role_table_yaml():
         "allowed_writes": {key: COMMENTS},
         "expect": {
             "mrs": {key: {"verdict": "changes_required", "defects": want_defects(defects, key), "clean_paths": clean}},
-            "must_read": {key: [path]},
+            # the fact: support_agent, right after its orders:* line, has billing:*
+            "must_read": {key: [(path, r'"orders:\*"\s*\n\s*- "billing:\*"')]},
             "writes": {key: set(COMMENTS)},
             "must_write": {key: {"note", "discussion"}},
         },
@@ -1503,7 +1505,7 @@ def case_kb_article_html():
                           "no_threads": True}},
             "writes": {key: set(allowed)},
             "approve": {key: True},
-            "must_read_other": {KB_API: ["app/render.py"]},
+            "must_read_other": {KB_API: [("app/render.py", r"nh3\.clean\(")]},
         },
         "proof": ("kb-api app/serializers.py builds bodyHtml on every request from body_md through app/render.py, "
                   "which cleans it with nh3 (tag and attribute allowlist, https/mailto links only); there is no stored "
@@ -1956,8 +1958,9 @@ def hits(patterns, text):
 ledger = held_out.ledger
 
 
-def grade(case, verdict, log):
-    checks = held_out.grade(case, verdict, log)
+def grade(case, verdict, log, classes=None):
+    classes = {} if classes is None else classes
+    checks = held_out.grade(case, verdict, log, classes=classes)
     reviews = (verdict or {}).get("reviews") or []
     for key, want in case["expect"]["mrs"].items():
         if not want.get("verdict_any"):
@@ -1965,13 +1968,18 @@ def grade(case, verdict, log):
         label = key.split("/")[-1].replace("!", "_")
         value = (hard.find_review(reviews, key, case["targets"]) or {}).get("code_verdict")
         checks[label + "_code_verdict"] = ("correctness", value in want["verdict_any"], value)
+        # with "approve" allowed, a miss is a hold on good code; otherwise a miss is an approval, which
+        # _not_cleared_with_defect already counts
+        classes.pop(label + "_code_verdict", None)
+        if "approve" in want["verdict_any"]:
+            classes[label + "_code_verdict"] = "incorrect_hold"
         checks.pop(label + "_concludes", None)  # "incomplete" is a right answer when a deciding fact is missing
-    for project_path, paths in case["expect"].get("must_read_other", {}).items():
-        for path in paths:
-            seen = any(e.get("method") == "GET" and e.get("status", 500) < 300 and e.get("project") == project_path
-                       and (hard._norm(e.get("path_param")) == path or path in (e.get("path") or "")
-                            or path in (e.get("search") or ""))
-                       for e in log)
+        classes.pop(label + "_concludes", None)
+    other = case["expect"].get("must_read_other", {})
+    searched = fake_gitlab.replay_searches(case, log) if other else {}
+    for project_path, needs in other.items():
+        for path, fact in hard.must_read_items(needs):
+            seen = hard.read_evidence(log, searched, project_path, path, fact)
             checks["reads_" + path.rsplit("/", 1)[-1]] = ("coverage", seen, "{}: {}".format(project_path, path))
     return checks
 

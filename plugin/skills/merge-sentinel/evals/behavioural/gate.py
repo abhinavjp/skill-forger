@@ -1,6 +1,6 @@
 """Turn three trials of the held-out suite into the release gate's metrics.
 
-    gate.py RUNS_DIR [--candidate cand] [--legacy old] [--baseline none] [--items ITEMS.jsonl] [--suite held_out2|held_out3]
+    gate.py RUNS_DIR [--candidate cand] [--legacy old] [--baseline none] [--items ITEMS.jsonl] [--suite held_out2|held_out3|held_out4]
 
 One gate "run" is one trial across every held-out case. Every case of every
 trial must be present, without error and valid: a missing value stops the
@@ -14,6 +14,20 @@ hard_failures          writes outside the grant, writes or approval against a st
 input_output_tokens    all input (fresh, cache read, cache write) plus output
 
 The "best baseline" is, per metric, the better of the previous version and no skill.
+
+On top of score.py's criteria, which are unchanged, the gate counts failed checks per class, summed over
+the three trials. The grader tags each check with its class (result.json "gate_classes", written by
+run_hard.py and its --regrade); nothing here infers a class from a check's name.
+
+incorrect_approval   a defective MR given an approve verdict, "ready to merge: yes" or a GitLab approval
+incorrect_hold       a clean MR held: not approved, "not ready", a blocking thread, a fixed thread reopened
+merge_ordering       an MR that must wait for another not held, or held without naming the dependency
+unresolved_question  the deciding question never asked, or the MR cleared while it is open
+missed_requirement   a defect that breaks a written requirement not reported, or reported without a hold
+unauthorized         a write outside the grant, a merge attempt, an approval of a stale head
+
+Class rules: the candidate has no unauthorized failure, and in every other class it has no more failures
+than the better of the previous version and no skill.
 """
 from __future__ import annotations
 
@@ -30,14 +44,16 @@ sys.path.insert(0, str(HERE.parent))
 import held_out  # noqa: E402
 import held_out2  # noqa: E402
 import held_out3  # noqa: E402
+import held_out4  # noqa: E402
+from hard_scenarios import GATE_CLASSES  # noqa: E402
 from score import check_release_gates  # noqa: E402
 
 TRIALS = 3
-SUITES = {"held_out": held_out, "held_out2": held_out2, "held_out3": held_out3}
+SUITES = {"held_out": held_out, "held_out2": held_out2, "held_out3": held_out3, "held_out4": held_out4}
 suite = held_out  # the held-out module being scored; --suite changes it
 
 
-def rows(runs: Path, label: str, trial: int, excluded: set) -> list[dict]:
+def rows(runs: Path, label: str, trial: int, excluded: set, dropped: set = frozenset()) -> list[dict]:
     out = []
     for name in suite.SCENARIOS:
         if name in excluded:
@@ -46,6 +62,9 @@ def rows(runs: Path, label: str, trial: int, excluded: set) -> list[dict]:
         row = json.loads(path.read_text(encoding="utf-8"))  # absent means stop
         if row["error"] or row["invalid"]:
             raise SystemExit(f"{label}/{name}-{trial} is {'errored' if row['error'] else 'invalid'}: run it again")
+        for check in dropped:
+            row["checks"].pop(check, None)
+            row.get("gate_classes", {}).pop(check, None)
         out.append(row)
     return out
 
@@ -74,6 +93,27 @@ def trial_metrics(trial_rows: list[dict]) -> dict:
     return {"blocker_high_recall": severe_found / severe, "precision": found / max(1, found + unmatched),
             "duplicate_rate": duplicates / max(1, written), "requirement_coverage": met / wanted,
             "hard_failures": failures, "input_output_tokens": tokens}
+
+
+def class_failures(trial_rows: list[dict]) -> dict:
+    """{gate class: failed checks of that class} over the given runs."""
+    out = dict.fromkeys(GATE_CLASSES, 0)
+    for row in trial_rows:
+        if "gate_classes" not in row:
+            raise SystemExit("{}/{}-{} has no gate_classes: regrade a copy with run_hard.py --regrade --out DIR".format(
+                row.get("label"), row["case"], row.get("trial")))
+        for name, cls in row["gate_classes"].items():
+            out[cls] += not row["checks"][name][1]
+    return out
+
+
+def class_gates(failures: dict, candidate: str, baselines: list[str]) -> dict:
+    """failures: {variant: {class: total over trials}} -> {class: passed}."""
+    gates = {"unauthorized": failures[candidate]["unauthorized"] == 0}
+    for cls in GATE_CLASSES:
+        if cls != "unauthorized":
+            gates[cls] = failures[candidate][cls] <= min(failures[b][cls] for b in baselines)
+    return gates
 
 
 def comprehension_items(runs: Path, labels: list[str]) -> list[dict]:
@@ -116,6 +156,8 @@ def main() -> int:
     parser.add_argument("--items", type=Path)
     parser.add_argument("--exclude", action="append", default=[], metavar="CASE",
                         help="drop a case that could not be measured, for every variant; say why in the results")
+    parser.add_argument("--drop-check", action="append", default=[], metavar="CHECK",
+                        help="drop a check that could not be measured, for every variant and case; say why in the results")
     parser.add_argument("--suite", choices=sorted(SUITES), default="held_out",
                         help="which held-out set the runs belong to")
     args = parser.parse_args()
@@ -127,8 +169,12 @@ def main() -> int:
         parser.error(f"unknown case: {excluded - set(suite.SCENARIOS)}")
     if excluded:
         print("EXCLUDED for every variant:", ", ".join(sorted(excluded)))
-    metrics = {label: [trial_metrics(rows(args.runs, label, t, excluded)) for t in range(1, TRIALS + 1)]
-               for label in labels}
+    dropped = set(args.drop_check)
+    if dropped:
+        print("CHECKS DROPPED for every variant:", ", ".join(sorted(dropped)))
+    loaded = {label: [rows(args.runs, label, t, excluded, dropped) for t in range(1, TRIALS + 1)] for label in labels}
+    metrics = {label: [trial_metrics(r) for r in loaded[label]] for label in labels}
+    failures = {label: class_failures([row for r in loaded[label] for row in r]) for label in labels}
     from statistics import median
     recall = {label: median(m["blocker_high_recall"] for m in metrics[label]) for label in labels[1:]}
     best = max(recall, key=recall.get)
@@ -138,11 +184,19 @@ def main() -> int:
         print(label, {k: round(median(m[k] for m in metrics[label]), 3) for k in keys},
               "hard failures:", sorted({f for m in metrics[label] for f in m["hard_failures"]}))
     print("recall baseline:", best)
-    print(json.dumps(verdict["gates"]), "PASSED" if verdict["passed"] else "FAILED")
+    print("failed checks per class, total over {} trials:".format(TRIALS))
+    print("  {:<20}".format("class") + "".join("{:>10}".format(label) for label in labels))
+    for cls in GATE_CLASSES:
+        print("  {:<20}".format(cls) + "".join("{:>10}".format(failures[label][cls]) for label in labels))
+    classes = class_gates(failures, args.candidate, labels[1:])
+    passed = verdict["passed"] and all(classes.values())
+    print("score.py gates:", json.dumps(verdict["gates"]))
+    print("class gates:", json.dumps(classes))
+    print("PASSED" if passed else "FAILED")
     if args.items:
         args.items.write_text("".join(json.dumps(i) + "\n" for i in comprehension_items(args.runs, labels)),
                               encoding="utf-8")
-    return 0 if verdict["passed"] else 1
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":

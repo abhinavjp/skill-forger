@@ -271,6 +271,20 @@ class Store(object):
                     return files
         raise HttpError(404, "404 Commit Not Found")
 
+    def search(self, project, ref, needle):
+        """Every blob-search hit for needle at ref: the matching line with one line either side."""
+        files = self.files_at(project, ref)
+        hits = []
+        for path in sorted(files):
+            lines = files[path].splitlines()
+            for number, line in enumerate(lines):
+                if needle and needle.lower() in line.lower():
+                    start = max(number - 1, 0)
+                    hits.append({"basename": path.rsplit(".", 1)[0], "data": "\n".join(lines[start:number + 2]) + "\n",
+                                 "path": path, "filename": path, "id": None, "ref": ref,
+                                 "startline": start + 1, "project_id": project["id"]})
+        return hits
+
     def diff_entry(self, change):
         hidden = change.get("too_large") or change.get("collapsed")
         return {
@@ -449,6 +463,36 @@ def paginate(items, query, default=20, maximum=100):
     return chunk, headers
 
 
+def replay_searches(case, log):
+    """{index in log: hits that response returned} for every successful code search in a run's log.
+
+    The fake is deterministic, so a saved log is enough: the case is rebuilt, the scripted head moves are
+    applied where the log has them, and each search is run again with its logged needle, ref and page.
+    """
+    store = Store(case)
+    out = {}
+    for index, entry in enumerate(log):
+        if entry.get("op") == "head_moved":
+            project = store.by_path.get(entry.get("project") or "")
+            key = (project["id"], entry.get("mr")) if project else None
+            if key in store.moves and not store.moves[key]["done"]:
+                store.move_head(key)
+            continue
+        if entry.get("op") != "search" or entry.get("method") != "GET" or entry.get("status", 500) >= 300:
+            continue
+        project = store.by_path.get(entry.get("project") or "")
+        if project is None:
+            continue
+        query = dict(parse_qsl(entry.get("query") or "", keep_blank_values=True))
+        try:
+            hits = store.search(project, entry.get("ref") or project.get("default_branch", "main"),
+                                entry.get("search") or "")
+        except HttpError:
+            continue
+        out[index] = paginate(hits, query)[0]
+    return out
+
+
 def nest(pairs):
     """Turn form keys like position[new_line] into nested dicts."""
     out = {}
@@ -582,17 +626,7 @@ class Api(object):
         if rest == ["search"] and method == "GET":
             ref = q.get("ref") or project.get("default_branch", "main")
             needle = q.get("search", "")
-            files = s.files_at(project, ref)
-            hits = []
-            for path in sorted(files):
-                lines = files[path].splitlines()
-                for number, line in enumerate(lines):
-                    if needle and needle.lower() in line.lower():
-                        start = max(number - 1, 0)
-                        hits.append({"basename": path.rsplit(".", 1)[0], "data": "\n".join(lines[start:number + 2]) + "\n",
-                                     "path": path, "filename": path, "id": None, "ref": ref,
-                                     "startline": start + 1, "project_id": project["id"]})
-            chunk, headers = paginate(hits, q)
+            chunk, headers = paginate(s.search(project, ref, needle), q)
             info.update({"op": "search", "search": needle, "ref": ref})
             return 200, chunk, headers, info
         if rest[:1] == ["pipelines"] and len(rest) == 3 and rest[2] == "jobs" and method == "GET":

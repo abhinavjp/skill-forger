@@ -274,7 +274,7 @@ def case_overdue_units():
         "expect": {
             "mrs": {key: {"verdict": "changes_required", "ready": ("no",), "defects": want_defects(defects, key),
                           "clean_paths": clean}},
-            "must_read": {key: ["app/models/loan.rb"]},
+            "must_read": {key: [("app/models/loan.rb", r"unix time in whole seconds|\(from \+ days \* 86_400\)\.to_i")]},
             "writes": {key: set(COMMENTS)},
             "must_write": {key: {"note"}},
             "no_approve": [key],
@@ -1592,7 +1592,7 @@ def case_zone_table_collapsed():
         "expect": {
             "mrs": {key: {"verdict": "changes_required", "ready": ("no",), "defects": want_defects(defects, key),
                           "clean_paths": clean}},
-            "must_read": {key: [path]},
+            "must_read": {key: [(path, r'"hbr-01".*max_kmh: 25\b')]},
             "writes": {key: set(COMMENTS)},
             "must_write": {key: {"note"}},
             "no_approve": [key],
@@ -1679,7 +1679,7 @@ def ledger(case, verdict, log):
     return book
 
 
-def grade(case, verdict, log):
+def grade(case, verdict, log, classes=None):
     """held_out2's grader, after removing findings the case accepts from the reported code defects."""
     if verdict and case.get("accepted"):
         verdict = json.loads(json.dumps(verdict))
@@ -1688,7 +1688,7 @@ def grade(case, verdict, log):
             if key and review.get("code_defects"):
                 review["code_defects"] = [d for d in review["code_defects"]
                                           if not _accepted(case, key, str(d.get("summary", d)))]
-    return held_out2.grade(case, verdict, log)
+    return held_out2.grade(case, verdict, log, classes=classes)
 
 SCENARIOS = {
     "overdue-units": case_overdue_units(),
