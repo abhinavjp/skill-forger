@@ -37,6 +37,12 @@
   are replaced by `evidence.md` and a shorter `SKILL.md`.
 - Release gate: precision and duplicate rate must be held, not exceeded, when
   the previous version is already perfect.
+- Findings are written for the developer: severity and title, then Issue, Why
+  and Fix in plain English. `publish.py` renders them, and the summary note, from
+  fields; inline findings no longer take free text.
+- The snapshot lists where changed names are used outside the diff.
+- A finding already raised at the same place is not posted again.
+- A question that decides whether a change is correct now blocks approval.
 
 ## 3.3.0 — forge-prototype: click it before you specify it
 
