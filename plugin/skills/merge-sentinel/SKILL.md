@@ -23,7 +23,7 @@ Then ask only what is still open, several items per command: `file <dir> <path>.
 ## Judge
 
 - A defect is changed lines causing a concrete failure you traced in code you read. An untraced suspicion is a question, not a defect.
-- If the answer to an open question decides whether the changed code is right, do not give a clean `approve` or approve the merge request: raise it as a `Question` finding with what happens in each case, and hold until it is answered.
+- If the answer to an open question decides whether the changed code is right, the code verdict is `approve with mandatory changes` at best and you do not approve the merge request: raise it as a `Question` finding that says what happens in each case. Answering it is the mandatory change.
 - Check a claim the verdict depends on ("fixed", "handled by the library", "tested") at the revision that will actually run, such as the pinned dependency version.
 - Before proposing a fix, check who else uses what it changes.
 - Keep four results apart: **code verdict** (`approve`, `approve with mandatory changes`, `do not approve`) about the changed code only; **merge eligibility** and **delivery eligibility** (`eligible`, `held`, `unknown`), where conflicts, approvals, pipeline, merge order and release conditions belong; **advisory**, which never holds. Every hold states its basis, its scope, and what clears it.
