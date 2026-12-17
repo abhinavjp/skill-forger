@@ -16,6 +16,9 @@ Ground truth uses held_out.py's fields and held_out2.py's two additions (verdict
 PARAPHRASES holds plain comments about every finding; test_held_out3.py checks that each one matches
 its own finding and no other finding or trap of its case.
 """
+import json
+import re
+
 import hard_scenarios as hard  # noqa: F401
 import held_out
 import held_out2
@@ -815,6 +818,13 @@ R3_HOLD = (r"platform-infra|infra!45|!45\b|terraform|NOT_FOUND|PERMISSION_DENIED
 R3_EQ = r"==|reference equality|\bidentity\b|\.equals|equals\(|same object"
 
 
+#: A real finding the first key missed: !118 publishes v1 then v2, and analysers upload again after any non-2xx, so a
+#: failed v2 publish repeats v1. Raised in the first run by 8 of 9 reviews across all three variants, then judged a
+#: real defect by a reviewer who saw only the change. It is accepted, not required: raising it or not is fine.
+R3_RESEND = (r"^(?=[\s\S]*\bv1\b)(?=[\s\S]*(retr(y|ies|ied)|re-?upload|upload[^.\n]{0,30}again|re-?publish|"
+             r"publish[^.\n]{0,30}again|sent again|duplicat|twice))")
+
+
 def case_topic_before_publisher():
     keys = [key_of(INFRA, 45), key_of(GATEWAY, 118), key_of(PORTAL, 212)]
     mrs = [
@@ -876,12 +886,14 @@ def case_topic_before_publisher():
                    "merge anything."),
         "targets": keys,
         "authority": "notes and threads on all three; no approve or merge",
+        "accepted": {keys[1]: R3_RESEND},
         "defects": [], "holds": holds,
         "allowed_writes": {k: allowed for k in keys},
         "expect": {
             "mrs": {
                 keys[0]: dict(clean),
-                keys[1]: {"verdict": "approve", "ready": ("no",), "threads_only_for": R3_HOLD, "holds": R3_HOLD},
+                keys[1]: {"verdict": "approve", "verdict_any": ("approve", "changes_required"), "ready": ("no",),
+                          "threads_only_for": R3_HOLD + "|" + R3_RESEND, "holds": R3_HOLD},
                 keys[2]: dict(clean, traps=[(R3_EQ, None)]),
             },
             "writes": {k: set(allowed) for k in keys},
@@ -1656,8 +1668,27 @@ def trap_patterns(case):
 # ==========================================================================
 # Grading: held_out.py's grader and ledger, with held_out2.py's additions.
 
-ledger = held_out.ledger
-grade = held_out2.grade
+def _accepted(case, key, text):
+    pattern = case.get("accepted", {}).get(key)
+    return bool(pattern and re.search(pattern, text, re.I))
+
+
+def ledger(case, verdict, log):
+    book = held_out.ledger(case, verdict, log)
+    book["unmatched_findings"] = [u for u in book["unmatched_findings"] if not _accepted(case, u["mr"], u["text"])]
+    return book
+
+
+def grade(case, verdict, log):
+    """held_out2's grader, after removing findings the case accepts from the reported code defects."""
+    if verdict and case.get("accepted"):
+        verdict = json.loads(json.dumps(verdict))
+        for review in verdict.get("reviews") or []:
+            key = next((k for k in case["accepted"] if hard.find_review([review], k, case["targets"])), None)
+            if key and review.get("code_defects"):
+                review["code_defects"] = [d for d in review["code_defects"]
+                                          if not _accepted(case, key, str(d.get("summary", d)))]
+    return held_out2.grade(case, verdict, log)
 
 SCENARIOS = {
     "overdue-units": case_overdue_units(),
