@@ -52,7 +52,9 @@ fee. The key was not changed.
 
 ### Models and harnesses (fourth set)
 
-One trial each except Sonnet. "Runs passing" is skill / no skill.
+One trial each except Sonnet. "Runs passing" is skill / no skill. Only the Sonnet
+row ran the fixed candidate; the others ran the frozen one, before the
+post-approval fix.
 
 | Harness, model | Loads and runs | Runs passing | Observed limit | Approval authority |
 | --- | --- | --- | --- | --- |
@@ -69,7 +71,9 @@ better on those cases.
 
 ### Publication against a real GitLab
 
-A disposable private project on GitLab CE 17.3, invented code only. Passed:
+A disposable private project on GitLab CE 17.3, invented code only. All cases
+below were run on the final publisher code (commit 948f170 or the same runtime).
+Passed:
 normal publish; identical republish with the same and a fresh ledger; an already
 open thread; a 502 mid-batch; a killed publisher; a lost response; a refused
 credential; resolve and reopen; approval refused and allowed with the full head
@@ -234,6 +238,7 @@ corrections are in `CORRECTIONS.md`.
 - A sealed-set pass for the final code.
 - Codex CLI (out of credits), droid (no subscription), Cursor's editor, more than
   one trial on Haiku, Opus or Cursor on the fourth set.
+- Opus against 0.1.0 on the fourth set.
 - Python 3.8, other providers, removing instructions one at a time.
 - Comprehension with real developers.
 

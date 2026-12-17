@@ -60,6 +60,10 @@ plugin/skills/. Claude Code, OpenAI Codex, Cursor, and Google Antigravity use th
 payload through their supported plugin or skill installation route. Manifest and install
 commands differ by host; skill content does not.
 
+Loading on a host is not the same as being verified on it. For Merge Sentinel's
+tested models, limits and approval authority, see
+[its results](docs/testing/merge-sentinel/RESULTS.md).
+
 - [Claude Code](docs/install/claude-code.md)
 - [OpenAI Codex](docs/install/openai-codex.md)
 - [Cursor](docs/install/cursor.md)
