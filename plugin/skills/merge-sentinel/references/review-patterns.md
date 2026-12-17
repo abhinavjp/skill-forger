@@ -24,4 +24,4 @@ A wrong fix costs more than a missing one. Search for other users of anything th
 
 ## Comment quality
 
-Each inline comment, with blank lines between fields: `**Severity:**` (Blocker, Critical, High, Medium, Low), `**Issue:**` one concrete defect, `**Why it matters:**` the failure scenario, `**Fix:**` the smallest safe correction, `**Verify:**` a test or repro. Severity and confidence are independent; publish proven and strong defects, keep plausible ones as questions. Short sentences, exact identifiers, no praise or unrelated refactors.
+Write findings in the shape in `SKILL.md`. Where a test or reproduction would settle it, name it in the fix. Severity and confidence are independent: publish proven and strong defects, keep plausible ones as questions. No praise or unrelated refactors.

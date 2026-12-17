@@ -85,16 +85,12 @@ class SkillAssetTests(unittest.TestCase):
         self.assertIn("tenant-escape invariant", content)
         self.assertIn("`blocker`", content)
 
-    def test_review_patterns_require_actionable_fix_comments(self) -> None:
-        content = self.read_reference("review-patterns.md")
-        for phrase in (
-            "changed lines", "caller and callee contracts", "tenant or authorization boundary",
-            "Competing hypothesis", "nearest local pattern", "**Severity:**", "**Issue:**",
-            "**Why it matters:**", "**Fix:**", "**Verify:**",
-        ):
+    def test_findings_have_one_plain_shape(self) -> None:
+        content = (SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8")
+        for phrase in ("**Issue:**", "**Why:**", "**Fix:**", "plain English", "ask for the fact"):
             self.assertIn(phrase, content)
-        for severity in ("Blocker", "Critical", "High", "Medium", "Low"):
-            self.assertIn(severity, content)
+        patterns = (SKILL_ROOT / "references" / "review-patterns.md").read_text(encoding="utf-8")
+        self.assertIn("shape in `SKILL.md`", patterns)
 
     def test_every_reference_is_routed_and_the_core_stays_small(self) -> None:
         content = (ROOT / "SKILL.md").read_text(encoding="utf-8")

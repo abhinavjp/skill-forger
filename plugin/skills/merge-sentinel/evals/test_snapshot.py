@@ -197,7 +197,8 @@ class Host(unittest.TestCase):
 
 
 class Publish(Base):
-    INLINE = {"kind": "inline-discussion", "path": "src/f0.py", "line": 3, "body": "broken"}
+    INLINE = {"kind": "inline-discussion", "path": "src/f0.py", "line": 3, "severity": "High",
+              "title": "broken", "issue": "i", "why": "w", "fix": "f"}
 
     def setUp(self):
         super().setUp()

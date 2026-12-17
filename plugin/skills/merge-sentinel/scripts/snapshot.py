@@ -7,9 +7,9 @@
     find    DIR NAME                 projects, e.g. where a dependency lives
     diff    DIR [PATH|F# ...]        no names: every reviewable diff
     threads DIR [T# ...]             no names: every human discussion
-    file    DIR PATH [--ref head|base|TAG] [--project OTHER]
-    search  DIR TEXT [--ref head|base]    code at that revision
-    grep    DIR TEXT                      stored diffs and discussions
+    file    DIR PATH... [--ref head|base|TAG] [--project OTHER]
+    search  DIR TEXT... [--ref head|base]  code at that revision
+    grep    DIR TEXT...                    stored diffs and discussions
     show    DIR --description | --policy
 
 Re-running take into the same DIR also prints what changed. Long output is paged;
@@ -22,7 +22,7 @@ import re
 import sys
 from pathlib import Path
 
-from reviewlib import snapshot
+from reviewlib import snapshot, usages
 from reviewlib.gitlab import TransportError, connect
 
 
@@ -63,7 +63,7 @@ def main(argv: list[str] | None = None) -> int:
         if name in ("diff", "threads"):
             command.add_argument("names", nargs="*")
         if name in ("file", "search", "grep", "find"):
-            command.add_argument("term")
+            command.add_argument("term", nargs="+", help="several are answered in one call")
         if name in ("file", "search"):
             command.add_argument("--ref", default="head")
             command.add_argument("--project", help="another project, such as a shared library")
@@ -87,6 +87,8 @@ def main(argv: list[str] | None = None) -> int:
                 for mr in args.mr:
                     out = args.out if len(args.mr) == 1 else args.out / re.sub(r"[^A-Za-z0-9.-]+", "_", mr)
                     targets.append((out, snapshot.fetch(transport, mr, out)))
+            for out, _ in targets:
+                usages.collect(out, None if args.local else transport)
             items = []
             for out, previous in targets:
                 items.append(f"===== snapshot {out}")
@@ -107,13 +109,14 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "log":
                 items = [snapshot.log_text(out, args.job)]
             elif args.command == "find":
-                items = snapshot.find_projects(out, args.term, _connection(args, state))
+                items = [line for term in args.term
+                         for line in snapshot.find_projects(out, term, _connection(args, state))]
             elif args.command == "diff":
                 items = snapshot.diff_items(out, args.names)
             elif args.command == "threads":
                 items = snapshot.thread_items(out, args.names)
             elif args.command == "grep":
-                items = snapshot.grep(out, args.term)
+                items = [line for term in args.term for line in snapshot.grep(out, term)]
             elif args.command == "show":
                 if args.policy:
                     path = out / "policy.md"
@@ -123,12 +126,22 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 cached = args.command == "file" and state["mode"] == "local"
                 transport = None if cached else _connection(args, state)
-                if args.command == "search":
-                    items = snapshot.search(out, args.term, args.ref, transport, args.project)
-                else:
-                    text = snapshot.file_text(out, args.term, args.ref, transport, args.project)
+                items = []
+                for term in args.term:
+                    if args.command == "search":
+                        if len(args.term) > 1:
+                            items.append(f"### {term}")
+                        items.extend(snapshot.search(out, term, args.ref, transport, args.project))
+                        continue
+                    try:
+                        text = snapshot.file_text(out, term, args.ref, transport, args.project)
+                    except snapshot.SnapshotError as error:
+                        if len(args.term) == 1:
+                            raise
+                        items.append(f"### {term} at {args.ref}: NOT READ: {error}")
+                        continue
                     numbered = "\n".join(f"{n}: {line}" for n, line in enumerate(snapshot.lines_of(text), 1))
-                    items = [f"### {args.term} at {args.ref}\n{numbered}"]
+                    items.append(f"### {term} at {args.ref}\n{numbered}")
         output = snapshot.page(items, args.page, args.budget, command.strip())
         sys.stdout.buffer.write(output.encode("utf-8") + b"\n")
         return 0

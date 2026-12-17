@@ -413,6 +413,8 @@ def index(out: Path, full: bool = False) -> list[str]:
     if not inline:
         items.append("Previews are not the content. Read all human threads with: threads <dir>")
     items.extend(_job_items(out, state))
+    if full and (out / "usages.txt").exists():
+        items.append(_read(out / "usages.txt"))
     if full and state["files"]:
         items.append("Diffs:")
         items.extend(diff_items(out, []))

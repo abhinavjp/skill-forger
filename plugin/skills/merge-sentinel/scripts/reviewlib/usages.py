@@ -1,0 +1,120 @@
+"""Where the changed names are used elsewhere: the lines a diff does not show."""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from . import snapshot
+from .gitlab import Transport, TransportError
+
+MAX_NAMES = 8
+MAX_HITS = 6
+CODE = re.compile(r"\.(?:[cm]?[jt]sx?|vue|svelte|py|rb|go|rs|java|kt|cs|php|swift|scala|sql)$")
+DECLARATION = re.compile(
+    r"^(?P<indent>\s*)(?P<export>export\s+(?:default\s+)?)?"
+    r"(?:(?:public|private|protected|internal|static|async|abstract|override|virtual|sealed|final|pub)\s+)*"
+    r"(?P<kind>function\*?|def|class|interface|type|enum|struct|func|fn|const|let|var|val)\s+(?P<name>[A-Za-z_]\w+)")
+METHOD = re.compile(r"^\s*(?:(?:public|internal|protected)\s+)(?:(?:static|async|virtual|override|sealed|final)\s+)*"
+                    r"[\w<>\[\],.?]+\s+(?P<name>[A-Za-z_]\w+)\s*\(")
+COMMON = {"test", "tests", "main", "data", "result", "value", "values", "index", "item", "items", "name", "type",
+          "config", "options", "handler", "request", "response", "error", "self", "this", "init", "setup", "props"}
+IMPORT = re.compile(r"^\s*(?:import\b|from\s+\S+\s+import\b|using\b|export\s+\*|}\s*from\b)")
+
+
+def _declared(line: str) -> str:
+    found = DECLARATION.match(line)
+    if found:  # an indented local variable has no users elsewhere
+        local = found["kind"] in ("const", "let", "var", "val") and found["indent"] and not found["export"]
+        return "" if local else found["name"]
+    found = METHOD.match(line)
+    return found["name"] if found else ""
+
+
+def changed_names(diff: str) -> tuple[list[str], list[str]]:
+    """Names whose declaration line changed, then names whose body changed."""
+    declared: list[str] = []
+    enclosing: list[str] = []
+    current = ""
+    for line in diff.split("\n"):
+        if line.startswith("@@"):
+            current = _declared(line.split("@@", 2)[-1].strip())
+            continue
+        if not line or line[0] not in " +-" or line.startswith(("+++", "---")):
+            continue
+        name = _declared(line[1:])
+        if name:
+            current = name
+        if line[0] != " " and line[1:].strip() and current:
+            (declared if name else enclosing).append(current)
+    keep = lambda names: [n for n in dict.fromkeys(names) if len(n) > 3 and n.lower() not in COMMON]
+    return keep(declared), [n for n in keep(enclosing) if n not in declared]
+
+
+def _hits(out: Path, state: dict, name: str, transport: Transport | None) -> tuple[list[tuple[str, int, str]], bool]:
+    word = re.compile(rf"(?<![A-Za-z0-9_$]){re.escape(name)}(?![A-Za-z0-9_$])")
+    found: list[tuple[str, int, str]] = []
+    more = False
+    if state["mode"] == "local":
+        for line in snapshot.search(out, name, "head", None):
+            parts = line.split(":", 3)
+            if state["worktree"] is False and len(parts) == 4:
+                parts = parts[1:]  # git grep REV prefixes the revision
+            if len(parts) >= 3 and parts[1].isdigit():
+                found.append((parts[0], int(parts[1]), ":".join(parts[2:])))
+    else:
+        page = transport.get_json(f"projects/{snapshot._project(state['project'])}/search",
+                                  {"scope": "blobs", "search": name, "ref": state["refs"]["head_sha"],
+                                   "per_page": 20})
+        more = len(page) >= 20
+        for hit in page:
+            for offset, text in enumerate(str(hit.get("data", "")).split("\n")):
+                found.append((str(hit.get("path")), int(hit.get("startline") or 1) + offset, text))
+    seen, kept = set(), []
+    for path, number, text in found:
+        if (path, number) in seen or not word.search(text) or IMPORT.match(text) or _declared(text) == name:
+            continue
+        seen.add((path, number))
+        kept.append((path, number, text.strip()[:160]))
+    return kept, more
+
+
+def collect(out: Path, transport: Transport | None) -> None:
+    """Write usages.txt beside the snapshot; say what was not searched."""
+    target = out / "usages.txt"
+    target.unlink(missing_ok=True)
+    state = snapshot.load(out)
+    declared: list[str] = []
+    enclosing: list[str] = []
+    changed: dict[str, set[str]] = {}
+    for entry in state["files"]:
+        if entry["generated"] or not CODE.search(entry["path"]):
+            continue
+        diff = snapshot.diff_text(out, entry)
+        first, second = changed_names(diff)
+        declared += first
+        enclosing += second
+        changed[entry["path"]] = {l[1:].strip() for l in diff.split("\n") if l.startswith("+")}
+    names = list(dict.fromkeys(declared + enclosing))
+    lines, unused, failed = [], [], []
+    for name in names[:MAX_NAMES]:
+        try:
+            hits, more = _hits(out, state, name, transport)
+        except (TransportError, snapshot.SnapshotError) as error:
+            failed.append(f"{name} ({error})")
+            continue
+        hits = [h for h in hits if h[2] not in changed.get(h[0], ())]  # added lines are in the diff already
+        if not hits:
+            unused.append(name)
+            continue
+        for path, number, text in hits[:MAX_HITS]:
+            lines.append(f"{name} @ {path}:{number}{' [changed file]' if path in changed else ''}: {text}")
+        if more or len(hits) > MAX_HITS:
+            lines.append(f"{name}: more uses exist -> search <dir> {name}")
+    if unused:
+        lines.append("No other use found (text search): " + ", ".join(unused))
+    skipped = names[MAX_NAMES:]
+    if skipped or failed:
+        lines.append("NOT searched: " + ", ".join(skipped + failed))
+    if lines:
+        snapshot._write(target, "\n".join(
+            ["Uses of changed names outside the changed lines (may still expect the old behaviour):"] + lines))

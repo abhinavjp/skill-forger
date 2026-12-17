@@ -5,11 +5,15 @@
 ROUND (several merge requests go in "rounds": [ROUND, ...]):
     {"snapshot": "DIR", "grant": {"operations": [...], "source": "<the user's words>"},
      "code_verdict": "...", "conditions_met": [...], "operations": [
-       {"kind": "inline-discussion", "path": "a/b.py", "line": 12, "body": "..."},
-       {"kind": "top-level-note", "body": "..."},
+       {"kind": "inline-discussion", "path": "a/b.py", "line": 12, "severity": "High", ...},
+       {"kind": "top-level-note", "summary": {"merge": "eligible"}},
        {"kind": "reply", "thread": "T3", "body": "..."},
        {"kind": "resolve", "thread": "T3"},
        {"kind": "approve"}]}
+
+An inline-discussion takes "severity", "title", "issue", "why", "fix" instead of
+a body; a top-level-note may take "summary" {merge, delivery, holds:[{title, why,
+clear}], fixed, unread, notes} instead. The script renders both.
 
 "line" is the new-side line; use "old_line" for a removed line. Authority comes
 only from the user, recorded as a grant here or already in the ledger. The
@@ -34,6 +38,76 @@ from reviewlib.models import (LockedError, ValidationError, atomic_write_json, f
 
 MARKER = re.compile(r"<!-- merge-sentinel:fp=([0-9a-f]{8,64}) -->")
 HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+
+SEVERITIES = ("Blocker", "Critical", "High", "Medium", "Low", "Question")
+FIELDS = ("title", "issue", "why", "fix")
+
+
+def _text(value: object) -> str:
+    return " ".join(str(value or "").split())
+
+
+def finding_body(item: dict) -> str:
+    """The one shape every developer reads; the reviewer writes only the words."""
+    severity = _text(item.get("severity")).capitalize()
+    missing = [f for f in FIELDS if not _text(item.get(f))]
+    if severity not in SEVERITIES or missing:
+        raise ValidationError(f"a finding needs severity ({'/'.join(SEVERITIES)}) and {', '.join(FIELDS)}; "
+                              f"missing or wrong: {', '.join(missing) or 'severity'}")
+    return (f"**{severity}: {_text(item['title'])}**\n\n**Issue:** {str(item['issue']).strip()}\n\n"
+            f"**Why:** {str(item['why']).strip()}\n\n**Fix:** {str(item['fix']).strip()}")
+
+
+def summary_body(summary: dict, batch: dict, head: str) -> str:
+    """A review note rendered from facts already in the round, so nothing is retyped."""
+    if not isinstance(summary, dict):
+        raise ValidationError("summary must be an object")
+    verdict = batch.get("code_verdict")
+    if not verdict:
+        raise ValidationError("a summary needs code_verdict in the round")
+    out = [f"**Code review: {verdict}** (head {head[:8]})"]
+    findings = [f"- {_text(i.get('severity')).capitalize()}: {_text(i.get('title'))} (`{i.get('path')}:"
+                f"{i.get('line', i.get('old_line'))}`)"
+                for i in batch.get("operations", []) if i.get("kind") == "inline-discussion"]
+    if findings:
+        out.append("**Findings**\n" + "\n".join(findings))
+    holds = summary.get("holds") or []
+    for name, label in (("merge", "Merge"), ("delivery", "Delivery")):
+        state = _text(summary.get(name))
+        if state not in ("", "eligible", "held", "unknown"):
+            raise ValidationError(f"summary.{name} must be eligible, held or unknown")
+        if state:
+            out.append(f"**{label}: {state}**")
+    lines = []
+    for hold in holds:
+        if not (isinstance(hold, dict) and all(_text(hold.get(k)) for k in ("title", "why", "clear"))):
+            raise ValidationError("each hold needs title, why and clear")
+        lines.append(f"- {_text(hold['title'])}. Why: {_text(hold['why'])} To clear: {_text(hold['clear'])}")
+    if lines:
+        out.append("**Holds**\n" + "\n".join(lines))
+    for name, label in (("fixed", "Fixed since last review"), ("unread", "Not reviewed"), ("notes", "Notes")):
+        values = summary.get(name) or []
+        if values:
+            out.append(f"**{label}**\n" + "\n".join(f"- {_text(v)}" for v in values))
+    return "\n\n".join(out)
+
+
+def _title_of(body: str) -> str:
+    found = re.match(r"\s*\*\*\w+: (.+?)\*\*", body)
+    return _text(found.group(1)).lower() if found else ""
+
+
+def _already_raised(request: dict, open_threads: list) -> str:
+    """The open thread that already covers this place or this title, whatever its wording."""
+    position = request["position"]
+    for thread_id, path, line, title in open_threads:
+        if path != position["new_path"]:
+            continue
+        here = position.get("new_line") or position.get("old_line")
+        if (title and title == _title_of(request["body"])) or (line and here and abs(line - here) <= 2):
+            return thread_id
+    return ""
 
 
 def _digest(*parts: object) -> str:
@@ -119,7 +193,13 @@ def plan(out: Path, state: dict, batch: dict) -> list[dict]:
         kind = item.get("kind")
         if kind not in guard.OPERATIONS:
             raise ValidationError(f"unsupported kind: {kind}")
-        request = {"kind": kind, "body": item.get("body", ""), "thread": "", "position": None}
+        body = item.get("body", "")
+        if kind == "inline-discussion":
+            body = finding_body(item)
+        elif kind == "top-level-note" and "summary" in item:
+            body = summary_body(item["summary"], batch, state["refs"]["head_sha"])
+        request = {"kind": kind, "body": body, "thread": "", "position": None,
+                   "distinct": bool(item.get("distinct"))}
         if kind in ("reply", "resolve", "reopen"):
             request["thread"] = threads.get(str(item.get("thread")))
             if not request["thread"]:
@@ -242,7 +322,13 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock) -> tuple[lis
                               "take the snapshot again and review what changed")
     found: dict[str, str] = {}
     settled: dict[str, str] = {}  # fingerprints whose thread was resolved
+    open_threads: list = []  # this reviewer's unresolved inline threads
     for discussion in transport.pages(base + "/discussions"):
+        first = (discussion.get("notes") or [{}])[0]
+        where = first.get("position") or {}
+        if where and MARKER.search(first.get("body", "")) and not first.get("resolved"):
+            open_threads.append((str(discussion.get("id")), where.get("new_path"),
+                                 where.get("new_line") or where.get("old_line"), _title_of(first.get("body", ""))))
         for note in discussion.get("notes") or []:
             if note.get("resolved"):
                 settled.update({mark: str(discussion.get("id")) for mark in MARKER.findall(note.get("body", ""))})
@@ -277,7 +363,15 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock) -> tuple[lis
             document["operations"].append(item)
         result, _ = guard.validate_document(document, ledger)
         for request, answer in zip(planned, result["results"]):
-            if answer["next_action"] == "attempt":
+            same = ""
+            if answer["next_action"] == "attempt" and request["position"] and not request["distinct"]:
+                same = _already_raised(request, open_threads)
+            if same:
+                entry = ledger["operations"][request["key"]]
+                entry["state"] = "failed"  # reserved but never sent
+                lines.append(f"skipped {request['label']}: already raised in open thread {same}; reply there, "
+                             'or set "distinct": true if it is a different problem')
+            elif answer["next_action"] == "attempt":
                 pending.append(request)
                 ledger["operations"][request["key"]]["via"] = "publish"
             else:

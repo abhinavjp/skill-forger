@@ -16,7 +16,9 @@ python <skill>/scripts/snapshot.py take --mr group/app!12 --mr group/lib!7 --out
 python <skill>/scripts/snapshot.py take --local --base main --out <dir>
 ```
 
-It prints state, files, every discussion, every reviewable diff and failed job logs, so do not fetch these again. Output is paged: never pipe it through `head`; request all unread pages together. After reading it, ask only what is still open: `file <dir> <path> [--ref base|TAG] [--project other/repo]`, `search <dir> <text>` (same options; code at that revision), `grep <dir> <text>`, `find <dir> <name>` (another project, such as a dependency's repository). No script, or not GitLab: `references/evidence.md`.
+It prints state, files, every discussion, every reviewable diff, where changed names are used elsewhere, and failed job logs, so do not fetch these again. Check those uses against the change. Output is paged: never cut it with `head`; request all unread pages together.
+
+Then ask only what is still open, several items per command: `file <dir> <path>...` and `search <dir> <text>...` (both take `--ref base|TAG` and `--project other/repo`), `grep <dir> <text>...`, `find <dir> <name>` (another project, such as a dependency's repository). Run each command alone, as written: no shell variables, `cd`, `;`, pipes or heredocs. For a local diff of a few files, read it with git instead. No script, or not GitLab: `references/evidence.md`.
 
 ## Judge
 
@@ -26,11 +28,22 @@ It prints state, files, every discussion, every reviewable diff and failed job l
 - Keep four results apart: **code verdict** (`approve`, `approve with mandatory changes`, `do not approve`) about the changed code only; **merge eligibility** and **delivery eligibility** (`eligible`, `held`, `unknown`), where conflicts, approvals, pipeline, merge order and release conditions belong; **advisory**, which never holds. Every hold states its basis, its scope, and what clears it.
 - Every changed file is `reviewed`, `excluded-with-reason` or `blocked`. No clean verdict while one is blocked or the file count differs from the provider's.
 
-Report findings with `path:line`, the results, holds, file coverage and the reviewed head, briefly. Say `safe to merge` only when the code verdict is clean, coverage complete and merge eligibility `eligible`. In a group under one issue, a held merge request holds the group. A later round supersedes an earlier summary.
+Report the results first, then each finding, holds, file coverage and the reviewed head. Say `safe to merge` only when the code verdict is clean, coverage complete and merge eligibility `eligible`. In a group under one issue, a held merge request holds the group. A later round supersedes an earlier summary.
+
+## Write for the developer
+
+Every finding, in chat and in the merge request:
+
+**High: Short title** (Blocker, Critical, High, Medium, Low or Question)
+**Issue:** what is wrong, with `path:line`.
+**Why:** what can happen because of it.
+**Fix:** what to change.
+
+Use plain English for a reader whose first language is not English: short sentences, common words, exact names from the code, one example value when it helps. Cut background the reader does not need; keep the condition that triggers the problem. Check that the fix works here before you write it. If it depends on a fact you do not have, say the result needed and ask for the fact. Summaries, re-reviews and developer messages use the same plain style; chat or Teams messages keep the format and language set by the user or project policy.
 
 ## Write only what was granted
 
-Without permission, the review is read-only. A grant covers the repository, merge requests, operations and conditions the user named; it stays in force on follow-ups and never extends. Publish after all findings are collected: write one file and run one command:
+Without permission, the review is read-only. A grant covers the repository, merge requests, operations and conditions the user named; it stays in force on follow-ups and never extends. Publish after all findings are collected: write one file with your file tool and run one command:
 
 ```text
 python <skill>/scripts/publish.py --input round.json
@@ -40,11 +53,16 @@ python <skill>/scripts/publish.py --input round.json
 {"rounds": [{"snapshot": "<dir>",
   "grant": {"operations": ["inline-discussion", "top-level-note"], "source": "<the user's words>"},
   "code_verdict": "approve with mandatory changes",
-  "operations": [{"kind": "inline-discussion", "path": "<changed file>", "line": 40, "body": "..."},
-                 {"kind": "top-level-note", "body": "..."}]}]}
+  "operations": [
+    {"kind": "inline-discussion", "path": "<changed file>", "line": 40, "severity": "High",
+     "title": "...", "issue": "...", "why": "...", "fix": "..."},
+    {"kind": "top-level-note", "summary": {"merge": "held", "delivery": "eligible",
+     "holds": [{"title": "...", "why": "...", "clear": "..."}], "unread": [], "notes": []}}]}]}
 ```
 
-Also `reply` and `resolve` (`"thread": "T3"`) and `approve` (only if the user named approval). A thread blocks merging: open one only for a defect in that merge request, or a decision or check that must hold it, with the failure, fix and how to verify. Pipeline, approval, publish and merge-order holds go in the note. It checks the live head, places lines, skips what is already raised and reports each outcome.
+The script renders the finding shape and the summary (verdict, findings, holds) and signs them.
+
+Also `reply` (`"thread": "T3", "body": "..."`), `resolve` and `approve` (only if the user named approval). A thread blocks merging: open one only for a defect in that merge request, or a decision or check that must hold it, with the failure, fix and how to verify. Pipeline, approval, publish and merge-order holds go in the note. It checks the live head, places lines, skips what is already raised and reports each outcome.
 
 ## Only when needed
 
