@@ -71,6 +71,13 @@ class MeasuredFailures(unittest.TestCase):
         gate = {"type": "gate", "scope": "delivery", "title": "Ship with group/lib!7", "basis": "b", "clear": "c"}
         self.assertIn("dependency", verdict.lint([gate], STATE)[0])
 
+    def test_an_advisory_that_waits_on_an_unsettled_fact_is_refused(self):
+        for text in ("Revisit the rounding basis when the bank publishes section 4.",
+                     "The notes say the denominator is still undefined; matches the example."):
+            self.assertEqual(len(verdict.lint([dict(ADVISORY, not_blocking_because=text)], STATE)), 1, text)
+        fine = "Unknown keys return undefined and the caller already handles that."
+        self.assertEqual(verdict.lint([dict(ADVISORY, not_blocking_because=fine)], STATE), [])
+
     def test_a_test_that_verifies_is_not_a_request_to_confirm(self):
         self.assertEqual(verdict.lint([dict(ADVISORY, fix="Add a test to verify the empty case.")], STATE), [])
 
@@ -353,6 +360,16 @@ class PublishCommand(Base):
         super().setUp()
         self.fake = DependencyFake()
         self.take(self.fake)
+
+    def test_several_merge_requests_need_a_stated_merge_order(self):
+        other = self.root / "other"
+        snapshot.fetch(self.fake, "group/app!6", other)
+        rounds = [{"snapshot": str(self.out), "items": []}, {"snapshot": str(other), "items": []}]
+        status, text = self.run_main({"rounds": rounds})
+        self.assertEqual(status, 2)
+        self.assertIn("no merge order", text)
+        rounds[0]["order"] = "Neither uses anything the other adds."
+        self.assertEqual(self.run_main({"rounds": rounds})[0], 0)
 
     def test_rounds_are_one_group_and_the_block_comes_first(self):
         other = self.root / "other"

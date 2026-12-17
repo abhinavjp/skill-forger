@@ -33,6 +33,10 @@ ORDER = re.compile(r"\bmerg\w*\b.{0,40}\b(?:after|before|first|until|once)\b|"
                    r"\b(?:unpublished|unreleased|not (?:yet )?(?:published|released|merged|deployed))\b", re.I | re.S)
 ASKS = re.compile(r"\b(?:confirm|verify|clarify|double-check|find out|make sure|check (?:that|whether|if|with))\b",
                   re.I)
+PENDING = re.compile(
+    r"\b(?:unconfirmed|unspecified|undecided|tbd|revisit|re-?check|may (?:still )?change|"
+    r"still (?:undefined|open|unknown)|not (?:yet )?(?:defined|confirmed|decided|specified|final)|"
+    r"(?:when|once|until)\b[^.]{0,60}?\b(?:publish(?:es|ed)|arrives?|confirms?|is (?:available|decided|confirmed)))\b", re.I)
 TESTS = re.compile(r"\btests?\s+(?:that|to|which)\s+\w+", re.I)  # "add a test to verify" asks nothing
 PIPELINE_HELD = {"failed", "canceled", "cancelled"}
 PIPELINE_OK = {"success", "skipped"}
@@ -69,6 +73,7 @@ def _may_block(label: str, item: dict, asks: bool = True,
         checks.append((ORDER, "sets an order or waits on something"))
         if asks:
             checks.append((ASKS, "asks someone to confirm or verify something"))
+            checks.append((PENDING, "waits on a fact that is not settled yet"))
     reasons = [why for pattern, why in checks
                if pattern.search(TESTS.sub("", words) if pattern is ASKS else words)]
     if not reasons:
@@ -388,6 +393,12 @@ def evaluate(rounds: list, connect) -> tuple:
         found = lint(batch.get("items"), state)
         problems.extend(f"{out}: {p}" for p in found)
         loaded.append((out, state, batch, not found))
+    if not problems and len(loaded) > 1 and not any(
+            i.get("type") == "dependency" for _, _, b, _ in loaded for i in b["items"]) and not any(
+            _text(b.get("order")) for _, _, b, _ in loaded):
+        problems.append(f"{len(loaded)} merge requests and no merge order. Does one add something (a schema, "
+                        "topic, endpoint, field, package or setting) that another uses? Add a dependency item to the "
+                        'round that waits, or add "order": "<why they can merge in any order>" to one round.')
     if problems:
         return [], problems
     results = []
