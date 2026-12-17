@@ -22,7 +22,7 @@ Then ask only what is still open, several items per command: `file <dir> <path>.
 
 ## Judge
 
-- A defect is changed lines causing a concrete failure you traced in code you read, including code that breaks a requirement you can read. An untraced suspicion is a question.
+- A defect is changed lines causing a concrete failure you traced in code you read, including code that breaks a requirement you can read: that is a defect, not a question, even when the fix needs a fact you do not have. An untraced suspicion is a question.
 - Check a claim the result depends on ("fixed", "handled by the library", "tested") at the revision that will actually run, such as the pinned dependency version.
 - Before proposing a fix, check who else uses what it changes.
 - Every changed file is `reviewed`, `excluded-with-reason` or `blocked`; list the blocked ones in `unread`.
@@ -40,7 +40,7 @@ Write every raised item into one file with your file tool, then run `python <ski
   {"type": "advisory", "title": "...", "not_blocking_because": "..."}]}]}
 ```
 
-`decides` is true when the answer decides whether the changed code is right. A `dependency` goes in the round of the merge request that waits. The script computes the code verdict, merge and delivery eligibility, holds and whether approval is allowed, from the items and the provider's state; it refuses items that are mistyped and questions the repository may already answer. Fix what it lists and run it again. Report its block as written, then each finding, file coverage and the reviewed head. A later round supersedes an earlier summary.
+`decides` is true when the answer decides whether the changed code is right. A `dependency` goes in the round of the merge request that waits. A `gate` needs a written rule that requires it (policy, issue, description or user); good practice you would prefer is an advisory. The script computes the code verdict, merge and delivery eligibility, holds and whether approval is allowed, from the items and the provider's state; it refuses items that are mistyped and questions the repository may already answer. Fix what it lists and run it again. Report its block as written, then each finding, file coverage and the reviewed head. A later round supersedes an earlier summary.
 
 ## Write for the developer
 
