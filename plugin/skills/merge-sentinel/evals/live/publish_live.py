@@ -32,6 +32,9 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 CODE = "stock/ledger.py"
+BASE_CODE = "\n".join(['"""Invented stock ledger used only by a publish test."""', "", "",
+                       "def total(entries):", "    return sum(e['qty'] for e in entries)", "", "",
+                       "def empty():", "    return []", "# end of base"]) + "\n"
 CHECKING = {"checking", "unchecked", "preparing", "approvals_syncing", "cannot_be_merged_recheck", None}
 
 
@@ -440,11 +443,8 @@ class Run:
             code, text, writes = self.publish(f"c8-{step}-{len(out)}", round_)
             now = self._resolved(self.f1_thread)
             out.append(f"{step}: exit {code}, {len(writes)} writes, GitLab resolved={now}")
-            if len(out) < 3:
-                ok = ok and code == 0 and len(writes) == 1 and now == want
-            else:
-                self.second_resolve = (len(writes), now, "already-confirmed" in text)
-        self.record("resolve and reopen", ok, "; ".join(out))
+            ok = ok and code == 0 and len(writes) == 1 and now == want
+        self.record("resolve, reopen, resolve again at the same head", ok, "; ".join(out))
 
     def case_approve(self) -> None:
         high = self.defect(48, "High")
@@ -529,6 +529,11 @@ class Run:
             for s, _, b, c, d, h in found))
 
     def case_resummary(self) -> None:
+        # Make open threads block merging, so the re-taken snapshot carries a new provider hold.
+        self.api.ok("PUT", f"projects/{self.pid}", {"only_allow_merge_if_all_discussions_are_resolved": True})
+        self.api.ok("POST", f"projects/{self.pid}/merge_requests/{self.a}/discussions",
+                    {"body": "Invented open point, so a thread blocks merging."})
+        self.settle(self.a, want=lambda i: i.get("blocking_discussions_resolved") is False)
         self.snap(self.a, self.sa)  # same folder, same ledger: what a second review would do
         code, text, writes = self.publish("c14-resummary", self.r1)
         summaries = self.count(self.a, "**Code review:")
@@ -538,17 +543,17 @@ class Run:
 
     def run(self) -> int:
         self.build()
-        for case in (self.case_normal_and_duplicates, self.case_interrupted, self.case_lost_response,
-                     self.case_bad_credential, self.case_resolve_reopen, self.case_approve, self.case_stale,
-                     self.case_dependency, self.case_holds, self.case_resummary):
+        cases = [self.case_normal_and_duplicates, self.case_interrupted, self.case_lost_response,
+                 self.case_bad_credential, self.case_resolve_reopen, self.case_approve, self.case_stale,
+                 self.case_dependency, self.case_holds, self.case_resummary]
+        if self.args.only:  # the first case makes the thread and snapshot the others build on
+            wanted = {f"case_{n.strip()}" for n in self.args.only.split(",")} | {"case_normal_and_duplicates"}
+            cases = [c for c in cases if c.__name__ in wanted]
+        for case in cases:
             try:
                 case()
             except Exception as error:  # report and go on: later cases are independent enough
                 self.record(case.__name__, False, f"harness error {type(error).__name__}: {error}")
-        if hasattr(self, "second_resolve"):
-            n, now, skipped = self.second_resolve
-            print(f"NOTE resolve again at the same head after reopen: {n} writes, GitLab resolved={now}, "
-                  f"skipped as already-confirmed={skipped}")
         print(f"proxy refused writes outside the project: {self.proxy.violations or 'none'}")
         print(f"logs: {self.work}")
         (self.work / "results.json").write_text(json.dumps(
@@ -575,9 +580,7 @@ def setup(args, api: Api) -> int:
         print("STOP: the created project is not private in the user namespace")
         return 3
     api.project_id = made["id"]
-    base_code = "\n".join(['"""Invented stock ledger used only by a publish test."""', "", "",
-                           "def total(entries):", "    return sum(e['qty'] for e in entries)", "", "",
-                           "def empty():", "    return []", "# end of base"]) + "\n"
+    base_code = BASE_CODE
     branch = made.get("default_branch") or "main"
     for _ in range(10):  # a new project may need a moment before its branch exists
         if api.call("GET", f"projects/{made['id']}/repository/branches/{branch}")[0] == 200:
@@ -601,6 +604,9 @@ def main() -> int:
     parser.add_argument("--token-env", required=True)
     parser.add_argument("--project", required=True, help="name of the disposable project")
     parser.add_argument("--work", required=True, help="folder for state, snapshots and logs")
+    parser.add_argument("--project-id", type=int,
+                        help="cases: reuse this existing project when --work has no project.json")
+    parser.add_argument("--only", help="cases: comma list such as resolve_reopen,resummary")
     parser.add_argument("command", choices=("setup", "cases"))
     args = parser.parse_args()
     token = os.environ.get(args.token_env)
@@ -609,11 +615,23 @@ def main() -> int:
     api = Api(args.api_base, token)
     if args.command == "setup":
         return setup(args, api)
-    state = json.loads((Path(args.work) / "project.json").read_text(encoding="utf-8"))
+    recorded = Path(args.work) / "project.json"
+    if recorded.exists():
+        state = json.loads(recorded.read_text(encoding="utf-8"))
+        if args.project_id and args.project_id != state["id"]:
+            raise SystemExit("STOP: --project-id differs from the project recorded in --work")
+    elif args.project_id:
+        live = api.ok("GET", f"projects/{args.project_id}")
+        state = {"id": live["id"], "path": live["path_with_namespace"], "default_branch": live["default_branch"],
+                 "base_code": BASE_CODE, "nonce": ""}
+    else:
+        raise SystemExit("no project.json in --work: run setup, or pass --project-id")
     live = api.ok("GET", f"projects/{state['id']}")
+    me = api.ok("GET", "user")["username"]
     if (live["path_with_namespace"] != state["path"] or state["nonce"] not in (live.get("description") or "")
-            or live.get("visibility") != "private"):
-        raise SystemExit("STOP: the recorded project does not match the live one")
+            or live.get("visibility") != "private" or live.get("path") != args.project
+            or (live.get("namespace") or {}).get("full_path") != me):
+        raise SystemExit("STOP: the project is not the private test project of that name in the user's namespace")
     api.project_id = state["id"]
     return Run(args, api, state).run()
 
