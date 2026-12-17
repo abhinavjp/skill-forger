@@ -1,20 +1,25 @@
 """Snapshot and publisher behaviour against an in-memory GitLab."""
 from __future__ import annotations
 
+import io
 import json
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 import urllib.parse
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import publish  # noqa: E402
+import snapshot as cli  # noqa: E402
 import validate_publication as guard  # noqa: E402
-from reviewlib import gitlab, snapshot  # noqa: E402
+from reviewlib import gitlab, snapshot, usages  # noqa: E402
 from reviewlib.models import LockedError, ValidationError  # noqa: E402
 
 HEAD, BASE = "h" * 40, "b" * 40
@@ -413,3 +418,35 @@ class ReviewedDefects(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Folders(Base):
+    def test_a_folder_of_another_change_is_refused(self):
+        self.take(Fake(files=1))
+        with self.assertRaisesRegex(snapshot.SnapshotError, "another change"):
+            snapshot.fetch(Fake(files=1), "group/app!2", self.out)
+
+    def test_take_without_out_never_reuses_a_folder(self):
+        made = []
+        with mock.patch.object(cli, "connect", lambda *a: Fake(files=1)):
+            for _ in range(2):
+                with mock.patch.object(sys, "stdout", io.TextIOWrapper(io.BytesIO(), encoding="utf-8")) as shown:
+                    self.assertEqual(cli.main(["take", "--mr", "group/app!5"]), 0)
+                    shown.flush()
+                    made.append(re.search(r"===== snapshot (.+)", shown.buffer.getvalue().decode()).group(1).strip())
+        self.addCleanup(lambda: [shutil.rmtree(d, ignore_errors=True) for d in made])
+        self.assertNotEqual(made[0], made[1])
+
+    def test_unchanged_neighbours_of_changed_files_are_named(self):
+        class Listed(Fake):
+            def pages(self, path, params=None):
+                if path.endswith("repository/tree"):
+                    return [{"type": "blob", "path": "src/f0.py"}, {"type": "blob", "path": "src/notes.md"},
+                            {"type": "tree", "path": "src/deep"}]
+                return super().pages(path, params)
+
+        fake = Listed(files=1)
+        self.take(fake)
+        usages.collect(self.out, fake)
+        text = (self.out / "usages.txt").read_text(encoding="utf-8")
+        self.assertIn("src/: notes.md\n", text + "\n")

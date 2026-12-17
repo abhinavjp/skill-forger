@@ -9,11 +9,11 @@ Every review is adversarial by default: try to falsify the change, then keep onl
 
 ## Evidence: one command
 
-`<skill>` is this folder. Name every merge request in one call; use an output directory outside the reviewed tree.
+`<skill>` is this folder. Name every merge request in one call. `take` makes a new folder and prints it: `<dir>` below.
 
 ```text
-python <skill>/scripts/snapshot.py take --mr group/app!12 --mr group/lib!7 --out <dir>   # --token-env NAME, --host H or --glab
-python <skill>/scripts/snapshot.py take --local --base main --out <dir>
+python <skill>/scripts/snapshot.py take --mr group/app!12 --mr group/lib!7   # --token-env NAME, --host H or --glab
+python <skill>/scripts/snapshot.py take --local --base main
 ```
 
 It prints state, files, every discussion, every reviewable diff, where changed names are used elsewhere, and failed job logs, so do not fetch these again. Check those uses against the change. Output is paged: never cut it with `head`; request all unread pages together.
@@ -29,7 +29,7 @@ Then ask only what is still open, several items per command: `file <dir> <path>.
 - Keep four results apart: **code verdict** (`approve`, `approve with mandatory changes`, `do not approve`) about the changed code only; **merge eligibility** and **delivery eligibility** (`eligible`, `held`, `unknown`), where conflicts, approvals, pipeline, merge order and release conditions belong; **advisory**, which never holds. Every hold states its basis, its scope, and what clears it.
 - Every changed file is `reviewed`, `excluded-with-reason` or `blocked`. No clean verdict while one is blocked or the file count differs from the provider's.
 
-Report the results first, then each finding, holds, file coverage and the reviewed head. Say `safe to merge` only when the code verdict is clean, coverage complete and merge eligibility `eligible`. In a group under one issue, a held merge request holds the group. A later round supersedes an earlier summary.
+Report the results first, then each finding, holds, file coverage and the reviewed head. Say `safe to merge` only when the code verdict is clean, coverage complete and merge eligibility `eligible`. A merge-order dependency holds the merge request that must wait, not the one that goes first. In a group under one issue, a held merge request holds the group's delivery. A later round supersedes an earlier summary.
 
 ## Write for the developer
 
@@ -63,7 +63,7 @@ python <skill>/scripts/publish.py --input round.json
 
 The script renders the finding shape and the summary (verdict, findings, holds) and signs them. A reply on a thread that is still not fixed takes the same `severity` to `fix` fields.
 
-Also `reply` (`"thread": "T3", "body": "..."`), `resolve` and `approve` (only if the user named approval). A thread blocks merging: open one only for a defect in that merge request, or a decision or check that must hold it, with the failure, fix and how to verify. Pipeline, approval, publish and merge-order holds go in the note. It checks the live head, places lines, skips what is already raised and reports each outcome.
+Also `reply` (`"thread": "T3", "body": "..."`), `resolve`, `reopen` (a resolved thread whose defect is still there: reopen it, then reply) and `approve` (only if the user named approval). A thread blocks merging: open one only for a defect in that merge request, or a decision or check that must hold it, with the failure, fix and how to verify. Pipeline, approval, publish and merge-order holds go in the note. It checks the live head, places lines, skips what is already raised and reports each outcome.
 
 ## Only when needed
 

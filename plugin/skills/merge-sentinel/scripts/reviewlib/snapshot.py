@@ -165,7 +165,7 @@ def fetch(transport: Transport, mr: str, out: Path) -> dict:
     except TransportError as error:
         approvals, problems = {}, [f"approvals unavailable ({error.status})"]
 
-    previous = load(out) if (out / "snapshot.json").exists() else None
+    previous = _previous(out, mode="gitlab", host=transport.host, project=project, iid=iid)
     files, diffs = [], []
     for item in items:
         entry, diff = _diff_entry(transport, project, refs, item)
@@ -283,7 +283,7 @@ def fetch_local(repo: str, base: str, head: str | None, out: Path) -> dict | Non
         raise SnapshotError("a ref cannot start with -")
     merge_base = _git(repo, "merge-base", base, head or "HEAD").strip()
     span = [merge_base] + ([head] if head else [])
-    previous = load(out) if (out / "snapshot.json").exists() else None
+    previous = _previous(out, mode="local", repo=str(Path(repo).resolve()))
     status = _git(repo, "diff", "--name-status", "-M", "-z", *span).split("\0")
     files, diffs, position = [], [], 0
     kinds = {"A": "added", "D": "deleted", "R": "renamed", "C": "added"}
@@ -328,6 +328,16 @@ def fetch_local(repo: str, base: str, head: str | None, out: Path) -> dict | Non
              "commits": _git(repo, "log", "--oneline", f"{merge_base}..{head or 'HEAD'}").splitlines()}
     _store(out, state, diffs, {}, policy, {})
     return previous
+
+
+def _previous(out: Path, **this: str) -> dict | None:
+    """The earlier snapshot in this folder, only if it is of the same change."""
+    if not (Path(out) / "snapshot.json").exists():
+        return None
+    state = load(out)
+    if any(str(state.get(name)) != str(value) for name, value in this.items()):
+        raise SnapshotError(f"{out} holds the snapshot of another change; leave --out off to get a new folder")
+    return state
 
 
 def load(out: Path) -> dict:

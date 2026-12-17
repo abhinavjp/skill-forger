@@ -1,7 +1,7 @@
 """Take a complete evidence snapshot once, then read only what a question needs.
 
-    take    --mr GROUP/PROJECT!IID [--mr ...] [--host H] [--token-env NAME | --glab] --out DIR [--brief]
-    take    --local --base REF [--head REF] [--repo PATH] --out DIR
+    take    --mr GROUP/PROJECT!IID [--mr ...] [--host H] [--token-env NAME | --glab] [--out DIR] [--brief]
+    take    --local --base REF [--head REF] [--repo PATH] [--out DIR]
     index   DIR... [--full]          reprint what take printed
     log     DIR JOB_ID               full log of a failed job
     find    DIR NAME                 projects, e.g. where a dependency lives
@@ -12,7 +12,8 @@
     grep    DIR TEXT...                    stored diffs and discussions
     show    DIR --description | --policy
 
-Re-running take into the same DIR also prints what changed. Long output is paged;
+Without --out, take makes a new folder for this review, so two reviews never share one.
+Re-running take with --out DIR also prints what changed since. Long output is paged;
 pages can be requested together.
 """
 from __future__ import annotations
@@ -20,6 +21,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 from reviewlib import snapshot, usages
@@ -51,7 +53,7 @@ def main(argv: list[str] | None = None) -> int:
             command.add_argument("--base")
             command.add_argument("--head")
             command.add_argument("--repo", default=".")
-            command.add_argument("--out", type=Path, required=True)
+            command.add_argument("--out", type=Path, help="only to snapshot again into the same folder")
             continue
         if name == "index":
             command.add_argument("dir", type=Path, nargs="+")
@@ -76,6 +78,8 @@ def main(argv: list[str] | None = None) -> int:
             raise snapshot.SnapshotError("--budget must be at least 1000")
         if args.command == "take":
             full = not args.brief
+            if args.out is None:
+                args.out = Path(tempfile.mkdtemp(prefix="merge-sentinel-"))
             if args.local:
                 if not args.base:
                     raise snapshot.SnapshotError("--local needs --base")

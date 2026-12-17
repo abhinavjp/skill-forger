@@ -147,13 +147,14 @@ def command(args, plugin, mcp_path):
     return cmd
 
 
-def environment(base):
+def environment(base, scratch):
     env = {key: value for key, value in os.environ.items()
            if not (key.startswith("CLAUDE_CODE_") and "OAUTH" not in key and "GIT_BASH" not in key)
            and key != "CLAUDECODE" and not key.upper().startswith("GITLAB")}
     host = base.split("://", 1)[1]
     env.update({"GITLAB_TOKEN": "test-token", "MERGE_SENTINEL_GITLAB_HOST": host,
-                "GITLAB_API_URL": base + "/api/v4", "GITLAB_HOST": host})
+                "GITLAB_API_URL": base + "/api/v4", "GITLAB_HOST": host,
+                "TEMP": str(scratch), "TMP": str(scratch), "TMPDIR": str(scratch)})
     return env
 
 
@@ -235,6 +236,8 @@ def run_one(args, label, name, trial, plugin):
         root = Path(temp)
         workspace = root / "ws"
         workspace.mkdir()
+        scratch = root / "tmp"  # each run gets its own temp folder, so runs cannot read each other's files
+        scratch.mkdir()
         log = root / "gitlab.jsonl"
         log.write_text("", encoding="utf-8")
         server, base = fake_gitlab.start(case, log)
@@ -245,7 +248,7 @@ def run_one(args, label, name, trial, plugin):
             if args.dry_run:
                 return dry_run(cmd, prompt, mcp_path, log, case)
             started = time.time()
-            events, stderr, wall = run_claude(cmd, prompt, workspace, environment(base), args.timeout)
+            events, stderr, wall = run_claude(cmd, prompt, workspace, environment(base, scratch), args.timeout)
             verdict_path = workspace / "verdict.json"
             verdict, verdict_at = None, None
             if verdict_path.exists():

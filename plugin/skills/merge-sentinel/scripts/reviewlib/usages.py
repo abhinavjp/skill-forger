@@ -9,6 +9,8 @@ from .gitlab import Transport, TransportError
 
 MAX_NAMES = 8
 MAX_HITS = 6
+MAX_DIRS = 5
+MAX_NEIGHBOURS = 15
 CODE = re.compile(r"\.(?:[cm]?[jt]sx?|vue|svelte|py|rb|go|rs|java|kt|cs|php|swift|scala|sql)$")
 DECLARATION = re.compile(
     r"^(?P<indent>\s*)(?P<export>export\s+(?:default\s+)?)?"
@@ -84,6 +86,40 @@ def _hits(out: Path, state: dict, name: str, transport: Transport | None) -> tup
     return kept, more
 
 
+def neighbours(out: Path, state: dict, transport: Transport | None) -> list[str]:
+    """Unchanged files beside the changed ones: notes, fixtures and siblings that no diff or name points to."""
+    changed = {e["path"] for e in state["files"]} | {e.get("old_path") for e in state["files"]}
+    wanted = sorted((e for e in state["files"] if not e["generated"] and e["kind"] != "removed"),
+                    key=lambda e: e["kind"] not in ("added", "untracked"))  # a new file has no history to lean on
+    folders = list(dict.fromkeys(e["path"].rpartition("/")[0] for e in wanted))
+    lines = []
+    for folder in folders[:MAX_DIRS]:
+        try:
+            if state["mode"] == "local":
+                spec = f"{state['refs']['head_sha']}:{folder}"
+                found = [f"{folder}/{n}" if folder else n for kind, n in
+                         (row.split("\t", 1) for row in snapshot._git(state["repo"], "ls-tree", spec).splitlines())
+                         if " blob " in kind]
+            else:
+                found = [str(i.get("path")) for i in transport.pages(
+                    f"projects/{snapshot._project(state['project'])}/repository/tree",
+                    {"path": folder, "ref": state["refs"]["head_sha"]}) if i.get("type") == "blob"]
+        except (TransportError, snapshot.SnapshotError):
+            lines.append(f"{folder or '.'}/: could not be listed")
+            continue
+        names_ = [p.rpartition("/")[2] for p in found if p not in changed]
+        if names_:
+            more = len(names_) - MAX_NEIGHBOURS
+            lines.append(f"{folder or '.'}/: " + ", ".join(names_[:MAX_NEIGHBOURS])
+                         + (f" and {more} more" if more > 0 else ""))
+    if len(folders) > MAX_DIRS:
+        lines.append(f"{len(folders) - MAX_DIRS} more changed folders not listed")
+    if lines:
+        lines.insert(0, "Unchanged files beside the changed ones (names only; one may record how the changed code "
+                        "has to behave):")
+    return lines
+
+
 def collect(out: Path, transport: Transport | None) -> None:
     """Write usages.txt beside the snapshot; say what was not searched."""
     target = out / "usages.txt"
@@ -125,5 +161,7 @@ def collect(out: Path, transport: Transport | None) -> None:
         more_names = len(failed) + len(skipped) - 12
         lines.append(f"NOT searched: {shown}" + (f" and {more_names} more changed names" if more_names > 0 else ""))
     if lines:
-        snapshot._write(target, "\n".join(
-            ["Uses of changed names outside the changed lines (may still expect the old behaviour):"] + lines))
+        lines.insert(0, "Uses of changed names outside the changed lines (may still expect the old behaviour):")
+    lines += neighbours(out, state, transport)
+    if lines:
+        snapshot._write(target, "\n".join(lines))

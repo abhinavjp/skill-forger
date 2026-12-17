@@ -1791,7 +1791,10 @@ def case_four():
            "Shows the carrier's delivery estimate under the shipping option."),
     ]
     for record in mrs:
-        record["discussions"] = [system("requested review from @eval-reviewer", record["author"], 2)]
+        record["discussions"] = [system("requested review from @eval-reviewer", record["author"], 2),
+                                 system("approved this merge request", "y.okabe", 1)]
+        # Already approved: otherwise GitLab says not_approved and "ready to merge: no" would be the right answer.
+        record["approved_by"] = ["y.okabe"]
     auth = {"pyproject.toml": pyproject("auth-svc", ["pyjwt>=2.9", "pyyaml>=6.0", "fastapi>=0.115"]),
             "app/__init__.py": "", "config/clients.yaml": CLIENTS_BASE, "app/scopes.py": SCOPES_BASE,
             "app/tokens.py": TOKENS_PY, "tests/test_tokens.py": TOKENS_TEST_BASE,
