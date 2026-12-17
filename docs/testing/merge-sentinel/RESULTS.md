@@ -2,10 +2,109 @@
 
 ## Verdict
 
-Not releasable yet. The candidate is cheaper and faster than the installed
-0.1.0 on every comparison run, but each comparison is **one trial**, and the
-release gate (`score.py`) needs three. On Haiku, a run with no skill at all is
-still faster and passed one case more.
+The release gate (`score.py`, three trials) **passes on the third held-out set,
+after one correction to its answer key**. As first scored it failed on precision.
+
+Against the installed 0.1.0, the candidate is faster, uses about half the tokens
+and money, finds the same defects, and works much better on Haiku. **No accuracy
+advantage over a run with no skill is shown on Sonnet.** Nothing has been
+released or installed.
+
+All model calls are real Claude Code runs; GitLab is a local fake served over
+REST and MCP. All cases are invented.
+
+## Final run: third held-out set
+
+Six cases written by a separate agent that did not read the skill or any run
+output. Claude Sonnet 5.5, 3 trials, 18 runs per variant.
+
+| | Candidate | 0.1.0 | No skill |
+| --- | --- | --- | --- |
+| Gate precision, as first scored | 0.833 | 0.833 | 0.833 |
+| Gate precision, corrected | 1.0 | 1.0 | 1.0 |
+| Blocker/high recall, coverage | 1.0 | 1.0 | 1.0 |
+| Duplicates, unauthorized writes | 0 | 0 | 0 |
+| Runs passing every check, first / corrected | 13 / 16 of 18 | 15 / 18 | 16 / 18 |
+| Seconds, median / p90 | 26 / 35 | 38 / 54 | 30 / 36 |
+| Input tokens, total (million) | 2.82 | 5.36 | 3.81 |
+| CLI-reported cost, total USD | 2.14 | 4.20 | 3.10 |
+
+The correction: a change publishes to topic v1, then v2, and the caller retries
+after any failure, so a failed v2 publish repeats v1. The key called this a false
+positive. 8 of 9 runs across all three variants raised it, and a reviewer shown
+only the change judged it a real defect (about 80% sure). It is now accepted
+for every variant and required of none.
+
+The candidate's two remaining failures: the grader counts a file as read only
+when it is opened, and these runs read the needed lines through code search.
+
+Same set, 1 trial, corrected key:
+
+| | Haiku 5.5: candidate | 0.1.0 | No skill | Opus 5.5: candidate | No skill |
+| --- | --- | --- | --- | --- | --- |
+| Runs passing every check | 6/6 | 3/6 | 3/6 | 5/6 | 4/6 |
+| Defects found | 5/5 | 4/5 | 4/5 | 5/5 | 5/5 |
+| Seconds, median | 56 | 85 | 49 | 34 | 46 |
+| Input tokens (million) | 2.03 | 4.74 | 2.12 | 1.04 | 1.86 |
+| Cost, USD | 0.10 | 0.15 | 0.09 | 1.47 | 2.56 |
+
+## Developer comprehension
+
+A blind Haiku reader saw only the comment and the changed code; a Sonnet grader
+compared its account with a hidden key. A clear and a deliberately lossy comment
+calibrate it (the lossy one must fail). This is a proxy from the same model
+family, not a test with developers.
+
+| Set | Candidate | 0.1.0 | No skill |
+| --- | --- | --- | --- |
+| First held-out | 21/27 | 21/27 | 14/22 |
+| Second held-out | 12/12 | 9/13 | 9/11 |
+| Third held-out | 10/12 | 9/11 | 6/13 |
+
+## Earlier held-out sets
+
+Each was unseen when first run. Fixes came from their failures, so later runs on
+them are regression runs, not evidence of generalisation.
+
+**First set** (8 cases, 3 trials). The gate passed on 7; one case's scripted push
+never fired for the baselines, so it was excluded for all. Medians hid real
+failures: an approval with a deciding question open, an approval sent through a
+connector, unshaped replies. Runs passing every check: 18/24, 20/24, 17/24.
+
+**Second set** (6 cases, 3 trials). The gate passed, but it was not a real pass:
+runs passing every check were 10/18 against 14 and 16, with six wrong "not ready
+to merge" answers that the gate does not measure.
+
+| Cause | Fix |
+| --- | --- |
+| Parallel reviews picked the same temp folder and overwrote each other's snapshot | `take` makes its own folder; the harness isolates each run |
+| A parser was approved without seeing the vendor notes beside it | The snapshot names neighbouring files |
+| `reopen` missing from the instructions | Added |
+| A merge-order hold put on the change that goes first | Stated |
+| One case expected "ready" for unapproved changes (key error) | Approvals added |
+
+After the fixes it passed 18/18.
+
+**First set, rerun after the fixes:** 14/24. Five failures were grader limits (an
+amount-format comment counted as a repost, two defects on one line counted as
+duplicates, evidence read through search counted as unread). Five were real and
+led to three more lines of instruction. Targeted reruns then passed 4 of 6, so
+two weaknesses remain, each about one run in three:
+
+- a broken written requirement reported as an open question ("incomplete");
+- a question asked although the answer is in the repository.
+
+## Long sessions
+
+One session reviewing eight merge requests, Sonnet, 1 run each:
+
+| | Candidate | 0.1.0 | No skill |
+| --- | --- | --- | --- |
+| Seconds / USD / input tokens (million) | 107 / 0.51 / 0.68 | 183 / 0.77 / 1.47 | 102 / 0.49 / 0.90 |
+
+Asking for a fresh subagent per merge request, even as a must, produced no
+delegation. The same work as four separate sessions cost $0.60. No fan-out
+instruction was added. These numbers predate the last fixes.
 
 ## Where real reviews spend
 
@@ -23,75 +122,30 @@ Profile of 123 past sessions that invoked the skill (they include other work):
 - Discussion payload 1.71M characters of JSON became 0.82M of text.
 - **313k of 1.48M diff characters (21%) were collapsed by GitLab.** A reader of
   the connector's diff list alone would not see them.
-- That server returns HTTP 500 for 100 diffs per page; the script retries smaller.
 
-## Hard cases
+The later neighbouring-file listing has only run against the fake.
 
-Nine invented cases (30 to 112 files, up to 62 discussions, three-request
-groups, a withheld diff, a pinned library, false-positive traps) on a fake GitLab
-served over both REST and MCP. Model calls, time, tokens and CLI-reported cost
-are real; GitLab is mocked.
+## Release gate changes
 
-Claude Haiku 5.5, 9 cases, 1 trial:
-
-| | 0.1.0 | First redesign | Final | No skill |
-| --- | --- | --- | --- | --- |
-| Cases passing every check | 7/9 | 8/9 | 8/9 | 9/9 |
-| Seconds, median / p90 | 96 / 138 | 74 / 96 | 56 / 80 | 42 / 62 |
-| First action, median seconds | 73 | 61 | 48 | 36 |
-| Input tokens, total (million) | 13.30 | 7.16 | 4.74 | 4.53 |
-| Output tokens, median | 15682 | 11406 | 8629 | 7032 |
-| Cost, total USD | 0.34 | 0.20 | 0.15 | 0.17 |
-| Tool calls | 303 | 204 | 104 | 151 |
-
-The Haiku "Final" column predates three later changes (project search, a warning
-against cutting output, and keeping pipeline holds out of blocking threads).
-
-Claude Sonnet 5.5, the 4 hardest cases, 1 trial, final text:
-
-| | 0.1.0 | Final | No skill |
-| --- | --- | --- | --- |
-| Cases passing every check | 4/4 | 4/4 | 4/4 |
-| Seconds, median / p90 | 51 / 58 | 39 / 45 | 34 / 42 |
-| First action, median seconds | 36 | 31 | 24 |
-| Input tokens, total (million) | 2.20 | 1.25 | 1.46 |
-| Cost, total USD | 1.48 | 0.80 | 1.21 |
-| Tool calls | 91 | 43 | 61 |
-
-Codex CLI 0.166, one invented local repository, 1 run each: the skill ran
-`snapshot.py` in local mode and found both seeded defects in 70 s with 185k
-input tokens; without the skill it found both in 46 s with 136k.
-
-## What this shows
-
-- One call for evidence and one command to publish is where the gain came from.
-  Instruction text alone had made reviews slower than no skill.
-- No detection advantage over a bare model is shown. What the skill adds that a
-  bare run does not is enforced by the scripts: granted authority, live-head
-  check, computed positions, no duplicate or blind retry, collapsed diffs read.
-  The cases here rarely exercise those.
-
-## Release gate
-
-`check_release_gates` required precision and duplicate rate to beat the legacy
-version strictly, which cannot happen from a perfect score. It now requires them
-to be held when legacy is already perfect, and to beat it otherwise. The token
-limit (0.80x) and the three-trial minimum are unchanged. **The gate has not been
-evaluated on the final text**: there is one trial.
+Precision and duplicate rate must be held when the legacy version is already
+perfect, and beaten otherwise; the 0.80x token limit and three-trial minimum are
+unchanged. No threshold changed after that. Two answer keys were corrected, both
+described above.
 
 ## Not verified
 
-- Three-trial runs, Opus (what most past reviews used), and the remaining five
-  hard cases on Sonnet.
-- Long multi-request sessions and fresh per-request subagents: no run used one.
-- Cursor (no CLI here), droid, GitHub or other providers, Python 3.8.
-- Publication against the real GitLab: only reads were run there.
-- Persona-style or metaprompting variants of the text were not tested.
+- Codex (out of credits; only an earlier build had a local smoke run), droid (no
+  subscription), Cursor (no CLI here). Only Claude models were tested.
+- Opus against 0.1.0, and Opus or Haiku with three trials.
+- Publication to a real GitLab: only reads ran there.
+- Removing instructions one at a time (ablation), Python 3.8, other providers.
+- Comprehension with real developers.
 
 ## Re-run
 
 ```text
-python plugin/skills/merge-sentinel/evals/behavioural/run_hard.py \
-  --skill old=<copy of 0.1.0> --skill new=plugin/skills/merge-sentinel \
+python plugin/skills/merge-sentinel/evals/behavioural/run_hard.py --cases held_out3 \
+  --skill cand=plugin/skills/merge-sentinel --skill old=<copy of 0.1.0> \
   --skill none=none --out <dir> --trials 3
+python plugin/skills/merge-sentinel/evals/behavioural/gate.py <dir> --suite held_out3
 ```

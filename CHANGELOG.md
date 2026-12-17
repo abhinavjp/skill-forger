@@ -43,6 +43,12 @@
 - The snapshot lists where changed names are used outside the diff.
 - A finding already raised at the same place is not posted again.
 - A question that decides whether a change is correct now blocks approval.
+- `take` makes its own snapshot folder, so reviews running side by side cannot
+  overwrite each other; `--out` is only for snapshotting the same change again.
+- The snapshot names unchanged files beside the changed ones.
+- The reviewer is told to search before asking, to treat a broken written
+  requirement as a defect, to reopen an unfixed resolved thread, and to hold
+  only the merge request that must wait in a merge order.
 
 ## 3.3.0 — forge-prototype: click it before you specify it
 

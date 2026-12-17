@@ -64,3 +64,14 @@ profiled: cost is context size times turns, not wording. `snapshot.py` collects
 everything once, `publish.py` posts a round in one command, and the text shrank
 around them. An independent review of the two scripts found 13 defects, all
 fixed with tests. Measurements and limits: `../testing/merge-sentinel/RESULTS.md`.
+
+## Third round: plain findings and held-out sets
+
+- Findings have one shape (title, Issue, Why, Fix), rendered by `publish.py`
+  from fields, so format does not depend on the model remembering it.
+- Evidence the model kept missing is collected by the script instead of asked
+  for in prose: uses of changed names, then neighbouring files.
+- State that two reviews can share is created by the script, never named by
+  the model.
+- Three held-out sets were used one after another; each stopped counting as
+  unseen once a fix came from it.

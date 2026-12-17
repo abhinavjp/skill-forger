@@ -117,6 +117,10 @@ def checks():
             passes("-m", "unittest", "discover", "-s", MERGE_EVALS),
         ),
         (
+            "merge-sentinel harness tests",
+            passes("-m", "unittest", "discover", "-s", MERGE_EVALS + "/behavioural"),
+        ),
+        (
             "merge-sentinel corpus",
             passes(MERGE_EVALS + "/validate_corpus.py", MERGE_EVALS, "--json"),
         ),
