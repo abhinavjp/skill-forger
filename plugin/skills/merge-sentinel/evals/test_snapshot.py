@@ -273,11 +273,12 @@ class Publish(Base):
             self.send(self.fake, {"kind": "top-level-note", "body": "other"}, grant=grant)
         self.assertEqual(len(self.fake.writes), 1)
 
-    def test_approve_needs_a_clean_verdict(self):
+    def test_approve_needs_a_clean_computed_verdict(self):
         self.grant("approve")
-        with self.assertRaises(ValidationError):
-            self.send(self.fake, {"kind": "approve"})
-        lines, status = self.send(self.fake, {"kind": "approve"}, code_verdict="approve")
+        for extra in ({}, {"code_verdict": "approve"}):
+            with self.assertRaises(ValidationError):
+                self.send(self.fake, {"kind": "approve"}, **extra)
+        lines, status = self.send(self.fake, {"kind": "approve"}, items=[])
         self.assertEqual(self.fake.writes[0][1], {"sha": HEAD})
 
 

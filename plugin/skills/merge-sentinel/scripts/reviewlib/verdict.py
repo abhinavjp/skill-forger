@@ -1,0 +1,418 @@
+"""The review result, computed from typed items and provider facts, never written freely.
+
+An item is one of:
+  defect     severity (Blocker..Low), title, issue, why, fix [, path, line]
+  question   title, issue, why, fix, decides (true/false), search [terms] [, hits_checked, path, line]
+  dependency mr (the merge request that must merge first), why
+  gate       scope (merge/delivery), title, basis (the fact or rule read), clear
+  advisory   title, not_blocking_because [, issue, why, fix, override]   ("note" is the same)
+
+The code verdict, merge and delivery eligibility, holds and whether approval is
+allowed follow from these items, the snapshot and the live state of named
+dependencies. Nothing the reviewer writes can set them directly.
+"""
+from __future__ import annotations
+
+import json
+import re
+import urllib.parse
+from pathlib import Path
+
+from . import snapshot
+from .gitlab import TransportError
+
+SEVERITIES = ("Blocker", "Critical", "High", "Medium", "Low")
+STOPS = ("Blocker", "Critical", "High")
+FIELDS = ("title", "issue", "why", "fix")
+RANK = {"eligible": 0, "unknown": 1, "held": 2}
+MAX_TERMS, MAX_HITS = 5, 8
+OTHER_MR = re.compile(r"![0-9]+\b|\b(?:MR|PR|merge request|pull request)\s*#?!?\d+|"
+                      r"\b(?:other|another|separate|upstream|downstream)\s+(?:MR|PR|merge request|pull request)", re.I)
+ORDER = re.compile(r"\bmerg\w*\b.{0,40}\b(?:after|before|first|until|once)\b|"
+                   r"\b(?:after|before|until|once)\b.{0,40}\bmerg\w*|"
+                   r"\b(?:unpublished|unreleased|not (?:yet )?(?:published|released|merged|deployed))\b", re.I | re.S)
+ASKS = re.compile(r"\b(?:confirm|verify|clarify|double-check|find out|make sure|check (?:that|whether|if|with))\b",
+                  re.I)
+TESTS = re.compile(r"\btests?\s+(?:that|to|which)\s+\w+", re.I)  # "add a test to verify" asks nothing
+PIPELINE_HELD = {"failed", "canceled", "cancelled"}
+PIPELINE_OK = {"success", "skipped"}
+# GitLab statuses already covered by a specific fact below, or harmless.
+COVERED = {"mergeable", "can_be_merged", "not_approved", "ci_must_pass", "ci_still_running",
+           "discussions_not_resolved", "draft_status", "conflict", None, ""}
+CHECKING = {"checking", "unchecked", "preparing", "approvals_syncing"}
+
+
+def _text(value: object) -> str:
+    return " ".join(str(value or "").split())
+
+
+def _label(number: int, item: dict) -> str:
+    return f"item {number} ({_text(item.get('type')) or 'untyped'} '{_text(item.get('title') or item.get('mr'))[:60]}')"
+
+
+def _mr(value: str, state: dict) -> str:
+    value = _text(value)
+    if re.fullmatch(r"!\d+", value) and state.get("project"):
+        value = state["project"] + value
+    project, iid = snapshot._split_mr(value)
+    return f"{project}!{iid}"
+
+
+def _may_block(label: str, item: dict, asks: bool = True,
+               fields=("title", "issue", "why", "fix", "not_blocking_because"), only=None) -> list:
+    """Words that say an item filed as not blocking (or as delivery only) may hold this merge request."""
+    if _text(item.get("override")):
+        return []
+    words = " ".join(_text(item.get(f)) for f in fields)
+    checks = [(OTHER_MR, "names another merge request")]
+    if only is None:
+        checks.append((ORDER, "sets an order or waits on something"))
+        if asks:
+            checks.append((ASKS, "asks someone to confirm or verify something"))
+    reasons = [why for pattern, why in checks
+               if pattern.search(TESTS.sub("", words) if pattern is ASKS else words)]
+    if not reasons:
+        return []
+    return [f"{label}: {' and '.join(reasons)}, so it may hold this merge request. Retype it: an order between "
+            "merge requests is a dependency in the round of the one that waits, an open fact that decides "
+            "correctness is a question with decides: true, a release or policy condition is a gate. If it truly "
+            "cannot hold this merge request, add \"override\": \"<the fact that shows it>\"."]
+
+
+def lint(items: object, state: dict) -> list[str]:
+    """Every problem at once, so one rerun fixes them all."""
+    if not isinstance(items, list):
+        return ['"items" must be a list of typed items ([] when nothing was found)']
+    problems = []
+    this = f"{state.get('project')}!{state.get('iid')}"
+    for number, item in enumerate(items, 1):
+        if not isinstance(item, dict):
+            problems.append(f"item {number}: must be an object")
+            continue
+        kind, label = item.get("type"), _label(number, item)
+        if kind == "note":
+            kind = item["type"] = "advisory"
+        if kind == "defect":
+            missing = [f for f in FIELDS if not _text(item.get(f))]
+            if _text(item.get("severity")).capitalize() not in SEVERITIES:
+                missing.append("severity (" + "/".join(SEVERITIES) + ")")
+            if missing:
+                problems.append(f"{label}: needs {', '.join(missing)}")
+        elif kind == "question":
+            missing = [f for f in FIELDS if not _text(item.get(f))]
+            if not isinstance(item.get("decides"), bool):
+                missing.append("decides (true if the answer decides whether the changed code is right)")
+            terms = item.get("search")
+            if not (isinstance(terms, list) and terms and all(_text(t) for t in terms)):
+                missing.append("search (the terms you searched the repository for; at most 5)")
+            elif len(terms) > MAX_TERMS:
+                problems.append(f"{label}: at most {MAX_TERMS} search terms")
+            if item.get("decides") is False and not _text(item.get("not_blocking_because")):
+                missing.append("not_blocking_because (decides is false)")
+            if missing:
+                problems.append(f"{label}: needs {', '.join(missing)}")
+            elif item.get("decides") is False:
+                problems.extend(_may_block(label, item, asks=False))
+        elif kind == "dependency":
+            if not _text(item.get("why")):
+                problems.append(f"{label}: needs why (the fact that sets the order)")
+            try:
+                name = _mr(item.get("mr"), state)
+            except snapshot.SnapshotError:
+                problems.append(f"{label}: mr must name the merge request that must merge first, as group/project!IID")
+                continue
+            if name == this:
+                problems.append(f"{label}: a dependency names the OTHER merge request; this one is the one that waits")
+        elif kind == "gate":
+            missing = [f for f in ("title", "basis", "clear") if not _text(item.get(f))]
+            if item.get("scope") not in ("merge", "delivery"):
+                missing.append("scope (merge or delivery)")
+            if missing:
+                problems.append(f"{label}: needs {', '.join(missing)}")
+            elif item["scope"] == "delivery":
+                problems.extend(_may_block(label, item, asks=False, fields=("title", "basis", "clear"),
+                                           only=OTHER_MR))
+        elif kind == "advisory":
+            if not (_text(item.get("title")) and _text(item.get("not_blocking_because"))):
+                problems.append(f"{label}: needs title and not_blocking_because")
+                continue
+            problems.extend(_may_block(label, item))
+        else:
+            problems.append(f"{label}: type must be defect, question, dependency, gate or advisory")
+    return problems
+
+
+def _searched_path(out: Path) -> Path:
+    return Path(out) / "searched.json"
+
+
+def searched(out: Path) -> dict:
+    path = _searched_path(out)
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def remember_search(out: Path, term: str, hits: int) -> None:
+    """Terms already shown to the reviewer, by any command."""
+    try:
+        seen = searched(out)
+        seen[term] = hits
+        _searched_path(out).write_text(json.dumps(seen, sort_keys=True), encoding="utf-8")
+    except (OSError, ValueError):
+        pass
+
+
+def gather(out: Path, state: dict, items: list, transport) -> dict:
+    """The facts that need the provider or the repository: dependency states and search hits."""
+    facts = {"deps": {}, "search": {}, "seen": searched(out)}
+    for item in items:
+        if item.get("type") == "dependency":
+            name = _mr(item["mr"], state)
+            project, iid = name.rsplit("!", 1)
+            try:
+                if transport is None:
+                    raise TransportError("no connection to the provider")
+                info = transport.get_json(
+                    f"projects/{urllib.parse.quote(project, safe='')}/merge_requests/{int(iid)}")
+                facts["deps"][name] = _text(info.get("state")) or "unknown"
+            except (TransportError, ValueError) as error:
+                facts["deps"][name] = f"unreadable ({error})"
+        if item.get("type") == "question":
+            for term in item["search"]:
+                term = str(term)
+                if term in facts["search"]:
+                    continue
+                try:
+                    if transport is None and state.get("mode") == "gitlab":
+                        raise TransportError("no connection to the provider")
+                    hits = snapshot.search(out, term, "head", transport, first_page=True)
+                    if len(hits) == 1 and hits[0].startswith("no match for "):
+                        hits = []
+                except (TransportError, snapshot.SnapshotError, OSError) as error:
+                    hits = None
+                    facts.setdefault("search_errors", {})[term] = str(error)
+                facts["search"][term] = hits
+    return facts
+
+
+def check_questions(items: list, facts: dict) -> list[str]:
+    """Search before asking: a question whose terms match code is refused until the hits were read."""
+    problems = []
+    for number, item in enumerate(items, 1):
+        if item.get("type") != "question":
+            continue
+        shown = []
+        for term in item["search"]:
+            hits = facts["search"].get(str(term))
+            if not hits:
+                continue
+            if _text(item.get("hits_checked")) and str(term) in facts["seen"]:
+                continue
+            more = f" (first {MAX_HITS} of {len(hits)})" if len(hits) > MAX_HITS else ""
+            shown.append(f"  search {term!r} at head: {len(hits)} hits{more}\n" +
+                         "\n".join("    " + h[:200] for h in hits[:MAX_HITS]))
+        if shown:
+            problems.append(
+                f"{_label(number, item)}: the repository has matches. Read them: if they answer it, drop the "
+                "question or retype it as a defect; if not, add \"hits_checked\": \"<what the hits show>\".\n" +
+                "\n".join(shown))
+    return problems
+
+
+def _hold(scope: str, level: str, title: str, why: str, clear: str) -> dict:
+    return {"scope": scope, "level": level, "title": title, "why": why, "clear": clear}
+
+
+def provider_holds(state: dict) -> list[dict]:
+    """Merge facts GitLab reported in the snapshot."""
+    if state.get("mode") != "gitlab":
+        return [_hold("merge", "unknown", "No merge request",
+                      "A local diff has no approvals, pipeline or merge state.", "Review the merge request itself.")]
+    mr, holds = state.get("mr") or {}, []
+    status = mr.get("detailed_merge_status")
+    if mr.get("state") not in (None, "opened"):
+        holds.append(_hold("merge", "unknown", f"Merge request is {mr.get('state')}",
+                           "It is not open.", "Nothing to merge."))
+    if mr.get("draft") or status == "draft_status":
+        holds.append(_hold("merge", "held", "Draft", "The merge request is marked draft.", "Mark it ready."))
+    if mr.get("has_conflicts") or status == "conflict":
+        holds.append(_hold("merge", "held", "Conflicts with the target branch",
+                           "GitLab reports merge conflicts.", "Rebase or resolve the conflicts."))
+    pipeline = state.get("pipeline") or {}
+    current = pipeline.get("status")
+    head = (state.get("refs") or {}).get("head_sha")
+    if current in PIPELINE_HELD:
+        failed = [j["name"] for j in state.get("jobs") or [] if j.get("status") == "failed"]
+        holds.append(_hold("merge", "held", f"Pipeline {current}",
+                           "Failed jobs: " + (", ".join(map(str, failed)) or "see the pipeline") + ".",
+                           "Fix the failing jobs and rerun the pipeline."))
+    elif current and current not in PIPELINE_OK:
+        holds.append(_hold("merge", "unknown", f"Pipeline {current}", "The pipeline has not finished.",
+                           "Wait for it to pass."))
+    elif current and pipeline.get("sha") and head and pipeline["sha"] != head:
+        holds.append(_hold("merge", "unknown", "Pipeline is for an older commit",
+                           "The last pipeline did not run on the reviewed head.", "Run the pipeline on this head."))
+    elif not current and status in ("ci_must_pass", "ci_still_running"):
+        holds.append(_hold("merge", "held", "Pipeline required", "The project requires a passing pipeline.",
+                           "Run the pipeline and make it pass."))
+    left = (state.get("approvals") or {}).get("left")
+    if isinstance(left, int) and left > 0:
+        holds.append(_hold("merge", "held", f"{left} approval{'s' if left != 1 else ''} still needed",
+                           "The project requires approval before merge.", "Get the required approvals."))
+    blocking = mr.get("blocking_discussions_resolved")
+    open_threads = [t for t in state.get("threads") or []
+                    if t.get("resolvable") and not t.get("resolved") and not t.get("system")]
+    if blocking is False or (blocking is None and open_threads) or status == "discussions_not_resolved":
+        holds.append(_hold("merge", "held", f"{len(open_threads) or 'Some'} unresolved discussion"
+                           f"{'s' if len(open_threads) != 1 else ''}",
+                           "Open threads block merging.", "Resolve each thread once its point is settled."))
+    if status in CHECKING:
+        holds.append(_hold("merge", "unknown", "GitLab is still checking mergeability",
+                           f"Merge status is {status}.", "Take the snapshot again in a minute."))
+    elif status not in COVERED and status != "not_open":
+        holds.append(_hold("merge", "held", f"GitLab merge status: {status}",
+                           "GitLab does not allow the merge yet.", "Clear what GitLab reports for this status."))
+    return holds
+
+
+def decide(state: dict, batch: dict, facts: dict) -> dict:
+    """Code verdict, eligibility and holds, from typed items and facts only."""
+    items = batch.get("items") or []
+    defects = [i for i in items if i["type"] == "defect"]
+    deciding = [i for i in items if i["type"] == "question" and i["decides"]]
+    if any(_text(i["severity"]).capitalize() in STOPS for i in defects):
+        verdict = "do not approve"
+    elif defects or deciding:
+        verdict = "approve with mandatory changes"
+    else:
+        verdict = "approve"
+    holds = []
+    if verdict != "approve":
+        reasons = []
+        if defects:
+            reasons.append(f"{len(defects)} defect{'s' if len(defects) != 1 else ''}")
+        if deciding:
+            reasons.append(f"{len(deciding)} open question{'s' if len(deciding) != 1 else ''} that decide"
+                           f"{'s' if len(deciding) == 1 else ''} correctness")
+        holds.append(_hold("merge", "held", f"Code review: {verdict}", " and ".join(reasons) + " in this merge request.",
+                           "Fix the defects and answer the questions, then review again."))
+    unread = [_text(u) for u in batch.get("unread") or [] if _text(u)]
+    gaps = list(state.get("problems") or []) + unread
+    if gaps:
+        holds.append(_hold("merge", "unknown", "Review incomplete", "Not reviewed: " + "; ".join(gaps) + ".",
+                           "Review what is missing."))
+    for item in items:
+        if item["type"] == "dependency":
+            name = _mr(item["mr"], state)
+            now = facts["deps"].get(name, "unread")
+            if now != "merged":
+                holds.append(_hold("merge", "held", f"Merge after {name}",
+                                   f"{_text(item['why'])} ({name} is {now}).",
+                                   f"Merge {name} first, then check again."))
+        elif item["type"] == "gate":
+            holds.append(_hold(item["scope"], "held", _text(item["title"]), _text(item["basis"]),
+                               _text(item["clear"])))
+    # Approval judges the code; only what the review itself found can refuse it.
+    review_holds = [h for h in holds if h["scope"] == "merge"]
+    holds.extend(provider_holds(state))
+    merge = max((h["level"] for h in holds if h["scope"] == "merge"), key=RANK.get, default="eligible")
+    delivery = max([merge] + [h["level"] for h in holds if h["scope"] == "delivery"], key=RANK.get)
+    target = (f"{state.get('project')}!{state.get('iid')}" if state.get("mode") == "gitlab"
+              else f"local {state.get('repo')}")
+    return {
+        "target": target, "head": (state.get("refs") or {}).get("head_sha", ""), "code_verdict": verdict,
+        "merge": merge, "delivery": delivery, "holds": holds,
+        "findings": [i for i in items if i["type"] in ("defect", "question")],
+        "advisories": [i for i in items if i["type"] == "advisory"],
+        "coverage": ("complete" if not gaps else "incomplete") + f" ({len(state.get('files') or [])} changed files)",
+        "approve_allowed": verdict == "approve" and not review_holds,
+        "approve_blockers": [h["title"] for h in review_holds],
+        "safe_to_merge": verdict == "approve" and not gaps and merge == "eligible" and state.get("mode") == "gitlab",
+    }
+
+
+def group(results: list) -> None:
+    """Rounds in one input are one delivery: a held merge request holds the group's delivery."""
+    own = [r["delivery"] for r in results]  # before any round is changed, so no hold cites itself back
+    for result in results:
+        for other, level in zip(results, own):
+            if other is result or level == "eligible":
+                continue
+            result["holds"].append(_hold("delivery", level, f"Group waits for {other['target']}",
+                                         f"{other['target']} is {level} for delivery.",
+                                         f"Clear the holds on {other['target']}."))
+            result["delivery"] = max(result["delivery"], level, key=RANK.get)
+
+
+def _where(item: dict) -> str:
+    line = item.get("line", item.get("old_line"))
+    return f" ({item['path']}:{line})" if item.get("path") and line else (f" ({item['path']})" if item.get("path") else "")
+
+
+def render(result: dict) -> str:
+    out = [f"RESULT {result['target']} at head {result['head']} (report this block as written)",
+           f"Code verdict: {result['code_verdict']}", f"Merge: {result['merge']}",
+           f"Delivery: {result['delivery']}", f"Safe to merge: {'yes' if result['safe_to_merge'] else 'no'}",
+           "Approval: " + ("allowed" if result["approve_allowed"]
+                           else "not allowed (" + "; ".join(result["approve_blockers"]) + ")")]
+    if result["holds"]:
+        out.append("Holds:")
+        out.extend(f"- [{h['scope']}{'' if h['level'] == 'held' else ', ' + h['level']}] {h['title']}. "
+                   f"Why: {h['why']} To clear: {h['clear']}" for h in result["holds"])
+    if result["findings"]:
+        out.append("Findings:")
+        for item in result["findings"]:
+            if item["type"] == "defect":
+                out.append(f"- {_text(item['severity']).capitalize()}: {_text(item['title'])}{_where(item)}")
+            else:
+                kind = "Question, decides correctness" if item["decides"] else "Question"
+                out.append(f"- {kind}: {_text(item['title'])}{_where(item)}")
+    if result["advisories"]:
+        out.append("Not blocking:")
+        out.extend(f"- {_text(i['title'])}. Does not block because: {_text(i['not_blocking_because'])}"
+                   + (f" (lint override: {_text(i['override'])})" if _text(i.get("override")) else "")
+                   for i in result["advisories"])
+    out.append(f"Coverage: {result['coverage']}")
+    return "\n".join(out)
+
+
+def evaluate(rounds: list, connect) -> tuple:
+    """Lint, gather and decide every round. Returns (results, problems); nothing is decided if any problem."""
+    loaded, problems = [], []
+    for batch in rounds:
+        out = Path(str(batch.get("snapshot") or ""))
+        try:
+            state = snapshot.load(out)
+        except snapshot.SnapshotError as error:
+            problems.append(f"{out}: {error}")
+            continue
+        found = lint(batch.get("items"), state)
+        problems.extend(f"{out}: {p}" for p in found)
+        loaded.append((out, state, batch, not found))
+    if problems:
+        return [], problems
+    results = []
+    for out, state, batch, _ in loaded:
+        needs = any(i.get("type") == "dependency" for i in batch["items"]) or (
+            state["mode"] == "gitlab" and any(i.get("type") == "question" for i in batch["items"]))
+        transport = None
+        if needs:
+            try:
+                transport = connect(state)
+            except TransportError:
+                transport = None
+        facts = gather(out, state, batch["items"], transport)
+        found = check_questions(batch["items"], facts)
+        for term, hits in facts["search"].items():
+            if hits is not None:
+                remember_search(out, term, len(hits))
+        if found:
+            problems.extend(f"{out}: {p}" for p in found)
+            continue
+        result = decide(state, batch, facts)
+        for term, error in (facts.get("search_errors") or {}).items():
+            result["coverage"] += f"; search {term!r} unavailable ({error})"
+        results.append(result)
+    if problems:
+        return [], problems
+    group(results)
+    return results, []

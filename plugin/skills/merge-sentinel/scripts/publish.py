@@ -4,17 +4,17 @@
 
 ROUND (several merge requests go in "rounds": [ROUND, ...]):
     {"snapshot": "DIR", "grant": {"operations": [...], "source": "<the user's words>"},
-     "code_verdict": "...", "conditions_met": [...], "operations": [
-       {"kind": "inline-discussion", "path": "a/b.py", "line": 12, "severity": "High", ...},
-       {"kind": "top-level-note", "summary": {"merge": "eligible"}},
+     "items": [...], "unread": [...], "conditions_met": [...], "operations": [
+       {"kind": "inline-discussion", "item": 1},
+       {"kind": "top-level-note", "summary": true},
        {"kind": "reply", "thread": "T3", "body": "..."},
        {"kind": "resolve", "thread": "T3"},
        {"kind": "approve"}]}
 
-A reply about a finding that is still open takes the same five fields.
-An inline-discussion takes "severity", "title", "issue", "why", "fix" instead of
-a body; a top-level-note may take "summary" {merge, delivery, holds:[{title, why,
-clear}], fixed, unread, notes} instead. The script renders both.
+"items" are typed as in reviewlib/verdict.py; the code verdict, eligibility and
+holds are computed from them and printed first. An inline-discussion or a reply
+about an open finding names its item; a summary may add {fixed, notes}. Approve
+is refused unless the computed result allows it.
 
 "line" is the new-side line; use "old_line" for a removed line. Authority comes
 only from the user, recorded as a grant here or already in the ledger. The
@@ -34,6 +34,7 @@ from pathlib import Path
 
 import validate_publication as guard
 from reviewlib import snapshot
+from reviewlib import verdict as rules
 from reviewlib.gitlab import TransportError, connect
 from reviewlib.models import (LockedError, ValidationError, atomic_write_json, file_lock, load_json)
 
@@ -60,35 +61,57 @@ def finding_body(item: dict) -> str:
             f"**Why:** {str(item['why']).strip()}\n\n**Fix:** {str(item['fix']).strip()}")
 
 
-def summary_body(summary: dict, batch: dict, head: str) -> str:
-    """A review note rendered from facts already in the round, so nothing is retyped."""
-    if not isinstance(summary, dict):
-        raise ValidationError("summary must be an object")
-    verdict = batch.get("code_verdict")
-    if not verdict:
-        raise ValidationError("a summary needs code_verdict in the round")
-    out = [f"**Code review: {verdict}** (head {head[:8]})"]
-    findings = [f"- {_text(i.get('severity')).capitalize()}: {_text(i.get('title'))} (`{i.get('path')}:"
-                f"{i.get('line', i.get('old_line'))}`)"
-                for i in batch.get("operations", []) if i.get("kind") == "inline-discussion"]
+def _from_item(operation: dict, items: list | None) -> dict:
+    """An operation that raises item N takes its words from that item, so they are written once."""
+    if items is None:
+        raise ValidationError('"item" needs the round\'s typed "items"')
+    number = operation.get("item")
+    if not isinstance(number, int) or not 1 <= number <= len(items):
+        raise ValidationError(f"item {number} does not exist; items are numbered from 1")
+    source = items[number - 1]
+    if source.get("type") not in ("defect", "question"):
+        raise ValidationError(f"item {number} is a {source.get('type')}: only a defect or a question opens a thread; "
+                              "holds and advisories go in the summary note")
+    merged = {k: source[k] for k in ("path", "line", "old_line") if k in source}
+    merged.update(operation)
+    merged.update({k: source[k] for k in FIELDS})
+    merged["severity"] = source.get("severity") if source["type"] == "defect" else "Question"
+    return merged
+
+
+def summary_body(summary: object, batch: dict, head: str) -> str:
+    """The review note, rendered from the computed result; the reviewer adds only fixed and notes."""
+    result = batch.get("_result")
+    if not result:
+        raise ValidationError('a summary needs the round\'s typed "items"')
+    extra = summary if isinstance(summary, dict) else {}
+    if not (summary is True or isinstance(summary, dict)):
+        raise ValidationError("summary must be true or an object with fixed and notes")
+    taken = [k for k in ("merge", "delivery", "holds") if k in extra]
+    if taken:
+        raise ValidationError(f"summary {', '.join(taken)}: computed from the items; remove them")
+    out = [f"**Code review: {result['code_verdict']}** (head {head[:8]})"]
+    findings = []
+    for item in result["findings"]:
+        severity = _text(item.get("severity")).capitalize() if item["type"] == "defect" else "Question"
+        line = item.get("line", item.get("old_line"))
+        where = f" (`{item['path']}:{line}`)" if item.get("path") and line else ""
+        findings.append(f"- {severity}: {_text(item['title'])}{where}")
     if findings:
         out.append("**Findings**\n" + "\n".join(findings))
-    holds = summary.get("holds") or []
-    for name, label in (("merge", "Merge"), ("delivery", "Delivery")):
-        state = _text(summary.get(name))
-        if state not in ("", "eligible", "held", "unknown"):
-            raise ValidationError(f"summary.{name} must be eligible, held or unknown")
-        if state:
-            out.append(f"**{label}: {state}**")
-    lines = []
-    for hold in holds:
-        if not (isinstance(hold, dict) and all(_text(hold.get(k)) for k in ("title", "why", "clear"))):
-            raise ValidationError("each hold needs title, why and clear")
-        lines.append(f"- {_text(hold['title'])}. Why: {_text(hold['why'])} To clear: {_text(hold['clear'])}")
-    if lines:
-        out.append("**Holds**\n" + "\n".join(lines))
-    for name, label in (("fixed", "Fixed since last review"), ("unread", "Not reviewed"), ("notes", "Notes")):
-        values = summary.get(name) or []
+    out.append(f"**Merge: {result['merge']}**")
+    out.append(f"**Delivery: {result['delivery']}**")
+    holds = [f"- {h['title']}{'' if h['scope'] == 'merge' else ' (' + h['scope'] + ')'}"
+             f"{'' if h['level'] == 'held' else ' [' + h['level'] + ']'}. Why: {h['why']} To clear: {h['clear']}"
+             for h in result["holds"]]
+    if holds:
+        out.append("**Holds**\n" + "\n".join(holds))
+    advisories = [f"- {_text(i['title'])}: {_text(i['not_blocking_because'])}" for i in result["advisories"]]
+    if advisories:
+        out.append("**Not blocking**\n" + "\n".join(advisories))
+    lists = (("Fixed since last review", extra.get("fixed")), ("Not reviewed", batch.get("unread")),
+             ("Notes", extra.get("notes")))
+    for label, values in lists:
         if values:
             out.append(f"**{label}**\n" + "\n".join(f"- {_text(v)}" for v in values))
     return "\n\n".join(out)
@@ -190,10 +213,23 @@ def plan(out: Path, state: dict, batch: dict) -> list[dict]:
     threads = {f"T{t['number']}": t["id"] for t in state["threads"]}
     threads.update({t["id"]: t["id"] for t in state["threads"]})
     planned = []
+    typed, result = batch.get("items"), batch.get("_result")
     for item in items:
         kind = item.get("kind")
         if kind not in guard.OPERATIONS:
             raise ValidationError(f"unsupported kind: {kind}")
+        if "item" in item:
+            item = _from_item(item, typed)
+        elif typed is not None and kind == "inline-discussion":
+            raise ValidationError('an inline-discussion raises one of the items: give "item": N')
+        elif typed is not None and kind == "top-level-note" and "summary" not in item:
+            raise ValidationError('the note is the summary: use "summary": true, with your words in "notes"')
+        if kind == "approve":
+            if not result:
+                raise ValidationError('approve needs the round\'s typed "items"')
+            if not result["approve_allowed"]:
+                raise ValidationError(f"approve refused: code verdict is {result['code_verdict']}"
+                                      + "".join(f"; {title}" for title in result["approve_blockers"]))
         body = item.get("body", "")
         if kind == "inline-discussion":
             body = finding_body(item)
@@ -304,6 +340,22 @@ def _grant(state: dict, given: dict, ledger: dict) -> None:
                              merge_requests=[state["iid"]]), ledger)
 
 
+def with_result(transport, out: Path, batch: dict) -> dict:
+    """The round with its computed result; a verdict the reviewer typed must agree with it."""
+    if batch.get("items") is None:
+        return batch
+    if "_result" not in batch:
+        results, problems = rules.evaluate([dict(batch, snapshot=str(out))], lambda state: transport)
+        if problems:
+            raise ValidationError("\n".join(problems))
+        batch = dict(batch, _result=results[0])
+    computed = batch["_result"]["code_verdict"]
+    given = batch.get("code_verdict")
+    if given and given != computed:
+        raise ValidationError(f"code_verdict {given!r} is not what the items give ({computed!r}); remove it")
+    return dict(batch, code_verdict=computed)
+
+
 def publish(transport, out: Path, ledger_path: Path, batch: dict, dry_run: bool = False) -> tuple[list[str], int]:
     """One publisher at a time: a second run would take live reservations for abandoned ones."""
     running = ledger_path.with_name(ledger_path.name + ".publish")
@@ -316,6 +368,7 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock) -> tuple[lis
     if state["mode"] != "gitlab":
         raise ValidationError("publishing needs a merge request snapshot")
     base = f"projects/{urllib.parse.quote(state['project'], safe='')}/merge_requests/{state['iid']}"
+    batch = with_result(transport, out, batch)
     planned = plan(out, state, batch)
     info = transport.get_json(base)
     refs = info.get("diff_refs") or {}
@@ -428,21 +481,42 @@ def main(argv: list[str] | None = None) -> int:
         rounds = document.get("rounds") or [document]
         if not isinstance(rounds, list):
             raise ValidationError("rounds must be a list")
+        if args.snapshot:
+            for batch in rounds:
+                batch.setdefault("snapshot", str(args.snapshot))
+        untyped = [batch.get("snapshot") for batch in rounds if batch.get("items") is None and any(
+            op.get("kind") in ("inline-discussion", "top-level-note", "approve") for op in batch.get("operations") or [])]
+        if untyped:  # a thread, note or approval always carries the computed result
+            raise ValidationError('every round with a thread, note or approval needs "items" ([] when nothing was '
+                                  "found): " + ", ".join(map(str, untyped)))
+        typed = [batch for batch in rounds if batch.get("items") is not None]
+        if typed:  # all rounds together: they are one delivery group
+            results, problems = rules.evaluate(
+                typed, lambda state: connect(args.host or state["host"] or None, args.token_env, args.glab))
+            if problems:
+                text = "REFUSED, nothing sent. Fix every item below and run the same command again.\n"
+                sys.stdout.buffer.write((text + "\n".join(problems)).encode("utf-8") + b"\n")
+                return 2
+            for batch, result in zip(typed, results):
+                batch["_result"] = result
         status = 0
         for batch in rounds:
             out = args.snapshot or (Path(batch["snapshot"]) if batch.get("snapshot") else None)
             if out is None:
                 raise ValidationError("name the snapshot directory")
+            lines = ["nothing to send: the round has no operations"]
             try:
-                state = snapshot.load(out)
-                transport = connect(args.host or state["host"], args.token_env, args.glab)
-                lines, code = publish(transport, out, args.ledger or out / "ledger.json", batch, args.dry_run)
-                status = status or code
+                if batch.get("operations") or not batch.get("_result"):
+                    state = snapshot.load(out)
+                    transport = connect(args.host or state["host"], args.token_env, args.glab)
+                    lines, code = publish(transport, out, args.ledger or out / "ledger.json", batch, args.dry_run)
+                    status = status or code
             except LockedError:
                 lines, status = ["ledger is locked: another run is publishing"], 4
             except (ValidationError, snapshot.SnapshotError, TransportError) as error:
                 lines, status = [f"nothing sent: {error}"], 2
-            sys.stdout.buffer.write("\n".join([f"== {out}"] + lines).encode("utf-8") + b"\n")
+            block = [rules.render(batch["_result"])] if batch.get("_result") else []
+            sys.stdout.buffer.write("\n".join([f"== {out}"] + block + lines).encode("utf-8") + b"\n")
         return status
     except (ValidationError, snapshot.SnapshotError) as error:
         sys.stderr.write(f"{error}\n")

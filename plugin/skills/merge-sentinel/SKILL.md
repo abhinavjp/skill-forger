@@ -18,18 +18,29 @@ python <skill>/scripts/snapshot.py take --local --base main
 
 It prints state, files, every discussion, every reviewable diff, where changed names are used elsewhere, and failed job logs, so do not fetch these again. Check those uses against the change. Output is paged: never cut it with `head`; request all unread pages together.
 
-Then ask only what is still open, several items per command: `file <dir> <path>...` and `search <dir> <text>...` (both take `--ref base|TAG` and `--project other/repo`), `grep <dir> <text>...` (diffs and discussions only, not the repository), `find <dir> <name>` (another project, such as a dependency's repository). Run each command alone, as written: no shell variables, `cd`, `;`, pipes or heredocs. For a local diff of a few files, read it with git instead. No script, or not GitLab: `references/evidence.md`.
+Then ask only what is still open, several items per command: `file <dir> <path>...` and `search <dir> <text>...` (both take `--ref base|TAG` and `--project other/repo`), `grep <dir> <text>...` (diffs and discussions only, not the repository), `find <dir> <name>` (another project, such as a dependency's repository). Run each command alone, as written: no shell variables, `cd`, `;`, pipes or heredocs. No script, or not GitLab: `references/evidence.md`.
 
 ## Judge
 
-- A defect is changed lines causing a concrete failure you traced in code you read. An untraced suspicion is a question, not a defect.
-- If the answer to an open question decides whether the changed code is right, the code verdict is `approve with mandatory changes` at best and you do not approve the merge request: raise it as a `Question` finding that says what happens in each case. Answering it is the mandatory change. Search the repository for the answer before you ask. Code that breaks a requirement you can read is a defect, not a question, even when the fix needs a fact you do not have.
-- Check a claim the verdict depends on ("fixed", "handled by the library", "tested") at the revision that will actually run, such as the pinned dependency version.
+- A defect is changed lines causing a concrete failure you traced in code you read, including code that breaks a requirement you can read. An untraced suspicion is a question.
+- Check a claim the result depends on ("fixed", "handled by the library", "tested") at the revision that will actually run, such as the pinned dependency version.
 - Before proposing a fix, check who else uses what it changes.
-- Keep four results apart: **code verdict** (`approve`, `approve with mandatory changes`, `do not approve`) about the changed code only; **merge eligibility** and **delivery eligibility** (`eligible`, `held`, `unknown`), where conflicts, approvals, pipeline, merge order and release conditions belong; **advisory**, which never holds. Every hold states its basis (a fact or rule you read, never your own preference), its scope, and what clears it.
-- Every changed file is `reviewed`, `excluded-with-reason` or `blocked`. No clean verdict while one is blocked or the file count differs from the provider's.
+- Every changed file is `reviewed`, `excluded-with-reason` or `blocked`; list the blocked ones in `unread`.
 
-Report the results first, then each finding, holds, file coverage and the reviewed head. Say `safe to merge` only when the code verdict is clean, coverage complete and merge eligibility `eligible`. A merge-order dependency holds the merge request that must wait, not the one that goes first. In a group under one issue, a held merge request holds the group's delivery. A later round supersedes an earlier summary.
+## The result: one more command, every review
+
+Write every raised item into one file with your file tool, then run `python <skill>/scripts/verdict.py --input review.json`. One round per merge request; rounds in one file are one delivery group. Use `[]` for no items.
+
+```json
+{"rounds": [{"snapshot": "<dir>", "unread": [], "items": [
+  {"type": "defect", "severity": "High", "path": "<changed file>", "line": 40, "title": "...", "issue": "...", "why": "...", "fix": "..."},
+  {"type": "question", "decides": true, "search": ["<terms you searched>"], "title": "...", "issue": "...", "why": "...", "fix": "<the answer needed>"},
+  {"type": "dependency", "mr": "group/lib!7", "why": "<the fact that sets the order>"},
+  {"type": "gate", "scope": "delivery", "title": "...", "basis": "<the rule or fact you read>", "clear": "..."},
+  {"type": "advisory", "title": "...", "not_blocking_because": "..."}]}]}
+```
+
+`decides` is true when the answer decides whether the changed code is right. A `dependency` goes in the round of the merge request that waits. The script computes the code verdict, merge and delivery eligibility, holds and whether approval is allowed, from the items and the provider's state; it refuses items that are mistyped and questions the repository may already answer. Fix what it lists and run it again. Report its block as written, then each finding, file coverage and the reviewed head. A later round supersedes an earlier summary.
 
 ## Write for the developer
 
@@ -44,26 +55,9 @@ One problem per finding. Use plain English for a reader whose first language is 
 
 ## Write only what was granted
 
-Without permission, the review is read-only. When the script read the merge request, write and approve only with `publish.py`: connector writes skip its head, duplicate and authority checks. A grant covers the repository, merge requests, operations and conditions the user named; it stays in force on follow-ups and never extends. Publish after all findings are collected: write one file with your file tool and run one command:
+Without permission, the review is read-only. When the script read the merge request, write and approve only with `publish.py`: connector writes skip its head, duplicate and authority checks. A grant covers the repository, merge requests, operations and conditions the user named; it stays in force on follow-ups and never extends. Publish after all findings are collected: add to the same file, per round, `"grant": {"operations": [...], "source": "<the user's words>"}` and `"operations"`, then run `python <skill>/scripts/publish.py --input review.json`. It prints the same result first.
 
-```text
-python <skill>/scripts/publish.py --input round.json
-```
-
-```json
-{"rounds": [{"snapshot": "<dir>",
-  "grant": {"operations": ["inline-discussion", "top-level-note"], "source": "<the user's words>"},
-  "code_verdict": "approve with mandatory changes",
-  "operations": [
-    {"kind": "inline-discussion", "path": "<changed file>", "line": 40, "severity": "High",
-     "title": "...", "issue": "...", "why": "...", "fix": "..."},
-    {"kind": "top-level-note", "summary": {"merge": "held", "delivery": "eligible",
-     "holds": [{"title": "...", "why": "...", "clear": "..."}], "unread": [], "notes": []}}]}]}
-```
-
-The script renders the finding shape and the summary (verdict, findings, holds) and signs them. A reply on a thread that is still not fixed takes the same `severity` to `fix` fields.
-
-Also `reply` (`"thread": "T3", "body": "..."`), `resolve`, `reopen` (a resolved thread whose defect is still there: reopen it, then reply) and `approve` (only if the user named approval). A thread blocks merging: open one only for a defect in that merge request, or a decision or check that must hold it, with the failure, fix and how to verify. Pipeline, approval, publish and merge-order holds go in the note. It checks the live head, places lines, skips what is already raised and reports each outcome.
+Operations: `{"kind": "inline-discussion", "item": 1}` (a defect or question), `{"kind": "top-level-note", "summary": true}` (rendered from the result; may be `{"fixed": [...], "notes": [...]}`), `reply` (`"thread": "T3"` with `"body"`, or `"item"` for a finding still not fixed), `resolve`, `reopen` (a resolved thread whose defect is still there: reopen it, then reply) and `approve` (only if the user named approval; refused unless the result allows it). It checks the live head, places lines, skips what is already raised and reports each outcome.
 
 ## Only when needed
 

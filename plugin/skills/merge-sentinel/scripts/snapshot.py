@@ -24,7 +24,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from reviewlib import snapshot, usages
+from reviewlib import snapshot, usages, verdict
 from reviewlib.gitlab import TransportError, connect
 
 
@@ -135,7 +135,10 @@ def main(argv: list[str] | None = None) -> int:
                     if args.command == "search":
                         if len(args.term) > 1:
                             items.append(f"### {term}")
-                        items.extend(snapshot.search(out, term, args.ref, transport, args.project))
+                        hits = snapshot.search(out, term, args.ref, transport, args.project)
+                        items.extend(hits)
+                        if args.ref == "head" and not args.project:  # a question on these terms was searched
+                            verdict.remember_search(out, term, len(hits))
                         continue
                     try:
                         text = snapshot.file_text(out, term, args.ref, transport, args.project)

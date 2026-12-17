@@ -16,6 +16,6 @@ Publication checks the live head itself. For a verdict with no writes, take the 
 
 ## Handoff
 
-Give a fresh subagent only what it needs: the merge request, this skill's folder, its own snapshot directory, the grants in the user's words and the ledger path, the other merge requests in the group with what each changes, and requirement sources. Ask for the four results, holds, findings with `path:line` and evidence, published ids, and unread or blocked evidence, in a few hundred words. It reviews and, if authorized, publishes.
+Give a fresh subagent only what it needs: the merge request, this skill's folder, its own snapshot directory, the grants in the user's words and the ledger path, the other merge requests in the group with what each changes, and requirement sources. Ask for its round of `review.json`, the result block, findings with `path:line` and evidence, published ids, and unread or blocked evidence, in a few hundred words. It reviews and, if authorized, publishes.
 
-You own what crosses merge requests: delivery order, shared contracts, duplicate root causes. Check a returned claim only when a verdict or hold turns on it; do not repeat the review.
+You own what crosses merge requests: delivery order, shared contracts, duplicate root causes. Put the returned rounds in one file and run `verdict.py` once so the group's delivery is computed. Check a returned claim only when a verdict or hold turns on it; do not repeat the review.

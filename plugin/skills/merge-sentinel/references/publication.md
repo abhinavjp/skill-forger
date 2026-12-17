@@ -15,6 +15,6 @@ Use this only where the scripts cannot reach the provider. Re-read head and disc
  "operations": [{"operation_id": "f1", "idempotency_key": "12:f1", "operation": "top-level-note"}]}
 ```
 
-An `approve` needs `"code_verdict": "approve"`; an `inline-discussion` needs `position` (`base_sha`, `start_sha`, `head_sha`, `path`, `new_line`, `commentable`). `record` takes `{"schema_version": 1, "results": [{"idempotency_key": "12:f1", "state": "confirmed", "remote_object_id": "…"}]}`, and `failed` for anything reserved but not sent. A write that errored or timed out is `uncertain`: read the remote before recording or retrying. An inline draft is not a published discussion.
+Run `verdict.py` first and take `code_verdict` from its block; an `approve` needs `"code_verdict": "approve"` and `Approval: allowed`. An `inline-discussion` needs `position` (`base_sha`, `start_sha`, `head_sha`, `path`, `new_line`, `commentable`). `record` takes `{"schema_version": 1, "results": [{"idempotency_key": "12:f1", "state": "confirmed", "remote_object_id": "…"}]}`, and `failed` for anything reserved but not sent. A write that errored or timed out is `uncertain`: read the remote before recording or retrying. An inline draft is not a published discussion.
 
 Where no script runs at all, apply the same checks by hand and say so.

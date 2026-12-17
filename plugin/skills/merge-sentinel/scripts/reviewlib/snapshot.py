@@ -549,7 +549,8 @@ def file_text(out: Path, path: str, ref: str, transport: Transport | None, proje
     return text
 
 
-def search(out: Path, pattern: str, ref: str, transport: Transport | None, project: str | None = None) -> list[str]:
+def search(out: Path, pattern: str, ref: str, transport: Transport | None, project: str | None = None,
+           first_page: bool = False) -> list[str]:
     """Code search at a revision: callers, guards, tests outside the diff."""
     state = load(out)
     if project and ref == "head":
@@ -557,15 +558,18 @@ def search(out: Path, pattern: str, ref: str, transport: Transport | None, proje
     sha = _revision(state, ref)
     if state["mode"] == "local":
         target = ["--untracked"] if ref == "head" and state["worktree"] else [sha]
-        done = subprocess.run(["git", "-C", state["repo"], "grep", "-n", "-I", "-F", *([] if target != ["--untracked"] else target),
+        done = subprocess.run(["git", "-C", state["repo"], "grep", "-n", "-I", "-i", "-F", *([] if target != ["--untracked"] else target),
                                "-e", pattern, *(target if target != ["--untracked"] else [])],
                               capture_output=True, timeout=120)
         if done.returncode > 1:
             raise SnapshotError("git grep failed")
         hits = done.stdout.decode("utf-8", "replace").splitlines()
     else:
-        found = transport.pages(f"projects/{_project(project or state['project'])}/search",
-                                {"scope": "blobs", "search": pattern, "ref": sha})
+        where = f"projects/{_project(project or state['project'])}/search"
+        query = {"scope": "blobs", "search": pattern, "ref": sha}
+        found = (transport.get_json(where, dict(query, per_page=20, page=1)) if first_page
+                 else transport.pages(where, query))
+        found = found if isinstance(found, list) else []
         hits = [f"{h.get('path')}:{h.get('startline')}: {str(h.get('data', '')).rstrip()}" for h in found]
     return hits or [f"no match for {pattern!r} at {ref}"]
 

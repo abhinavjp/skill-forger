@@ -98,11 +98,12 @@ class SkillAssetTests(unittest.TestCase):
             self.assertIn(f"`references/{path.name}`", content)
         self.assertLess(len(content), 8000)
 
-    def test_verdicts_are_separated_and_holds_are_justified(self) -> None:
+    def test_results_are_computed_from_typed_items(self) -> None:
         content = (ROOT / "SKILL.md").read_text(encoding="utf-8")
-        for phrase in ("code verdict", "merge eligibility", "delivery eligibility", "advisory",
-                       "its basis", "its scope", "what clears it"):
-            self.assertIn(phrase, content.lower())
+        for phrase in ("scripts/verdict.py --input review.json", "every review", '"type": "defect"',
+                       '"type": "question", "decides"', '"type": "dependency"', '"type": "gate"', '"basis"',
+                       '"not_blocking_because"', "Report its block as written"):
+            self.assertIn(phrase, content)
 
     def test_every_review_is_adversarial_by_default(self) -> None:
         skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
@@ -115,7 +116,7 @@ class SkillAssetTests(unittest.TestCase):
         skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
         for phrase in ("Every changed file", "reviewed", "excluded-with-reason", "blocked"):
             self.assertIn(phrase, skill)
-        self.assertIn("No clean verdict while", skill)
+        self.assertIn("unread", skill)
 
     def test_delegation_hands_off_without_repeating_the_review(self) -> None:
         content = self.read_reference("evidence.md")
@@ -129,7 +130,7 @@ class SkillAssetTests(unittest.TestCase):
 
     def test_summary_rules_live_in_the_core(self) -> None:
         content = (ROOT / "SKILL.md").read_text(encoding="utf-8")
-        for phrase in ("after all findings are collected", "safe to merge", "supersedes", "reviewed head"):
+        for phrase in ("after all findings are collected", "supersedes", "reviewed head"):
             self.assertIn(phrase, content)
 
     def test_rereview_groups_exact(self) -> None:

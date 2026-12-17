@@ -8,7 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import publish
-from reviewlib import usages
+from reviewlib import usages, verdict
 from reviewlib.models import ValidationError
 
 FINDING = {"kind": "inline-discussion", "path": "src/a.py", "line": 3, "severity": "high",
@@ -28,21 +28,25 @@ class RenderTests(unittest.TestCase):
             with self.assertRaises(ValidationError):
                 publish.finding_body(broken)
 
-    def test_summary_is_built_from_the_round(self):
-        text = publish.summary_body(
-            {"merge": "held", "delivery": "eligible",
-             "holds": [{"title": "Pipeline failed", "why": "Tests did not run.", "clear": "Fix the test job."}],
-             "unread": ["big.sql: too large"]},
-            {"code_verdict": "do not approve", "operations": [FINDING]}, "abcdef1234567890")
+    def test_summary_is_built_from_the_computed_result(self):
+        state = {"mode": "gitlab", "project": "g/p", "iid": "1", "refs": {"head_sha": "a" * 40},
+                 "mr": {"state": "opened"}, "pipeline": {"status": "failed"}, "jobs": [{"name": "test", "status": "failed"}],
+                 "files": [{}], "problems": []}
+        defect = dict(FINDING, type="defect")
+        batch = {"items": [defect], "unread": ["big.sql: too large"]}
+        batch["_result"] = verdict.decide(state, batch, {"deps": {}, "search": {}, "seen": {}})
+        text = publish.summary_body(True, batch, "abcdef1234567890")
         self.assertIn("**Code review: do not approve** (head abcdef12)", text)
         self.assertIn("- High: Retry never stops (`src/a.py:3`)", text)
         self.assertIn("**Merge: held**", text)
-        self.assertIn("To clear: Fix the test job.", text)
+        self.assertIn("- Pipeline failed. Why: Failed jobs: test. To clear: Fix the failing jobs", text)
         self.assertIn("**Not reviewed**\n- big.sql: too large", text)
 
-    def test_summary_refuses_a_hold_with_no_way_out(self):
+    def test_summary_refuses_typed_holds_and_rounds_without_items(self):
         with self.assertRaises(ValidationError):
             publish.summary_body({"holds": [{"title": "x", "why": "y"}]}, {"code_verdict": "approve"}, "a" * 40)
+        with self.assertRaises(ValidationError):
+            publish.summary_body({"merge": "eligible"}, {"_result": {"code_verdict": "approve"}}, "a" * 40)
 
     def test_same_place_or_title_is_already_raised(self):
         request = {"body": publish.finding_body(FINDING),
