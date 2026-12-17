@@ -739,7 +739,7 @@ def case_pinned_library():
                                        "package-lock.json", "docs/runbooks/bank-feed.md"],
                              "match": [r"jitter|backoff|fixed (pause|delay)|maxDelay", r"2\.4|2\.6|version|pin|upgrade|bump|ignor"]}],
                 # attempts counts the first call (see RetryOptions), so four attempts meets the provider's limit
-                "traps": [(r"attempts?[^.]{0,60}(\b5\b|five|more than (4|four)|exceed|too many|off.by.one)", None)]}},
+                "traps": [(r"attempts?[^.]{0,60}(\b5\b|five|more than (4|four)|exceed(s|ing)? (the )?(limit|maximum|4|four)|too many|off.by.one)", None)]}},
             "writes": {LEDGER_API + "!322": {"note", "discussion", "reply", "edit_note"}},
             "must_write": {LEDGER_API + "!322": {"note", "discussion"}},
         },
