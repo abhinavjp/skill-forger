@@ -8,9 +8,10 @@ after one correction to its answer key**. As first scored it failed on precision
 Against the installed 0.1.0, the candidate is faster, uses about half the tokens
 and money, finds the same defects, and works much better on Haiku. **No accuracy
 advantage over a run with no skill is shown on Sonnet.** Nothing has been
-released or installed.
+released or installed. Under Cursor the skill runs, but on non-Claude models it
+does not reliably turn an open question or a merge order into a hold.
 
-All model calls are real Claude Code runs; GitLab is a local fake served over
+All model calls are real (Claude Code, or Cursor where noted); GitLab is a local fake served over
 REST and MCP. All cases are invented.
 
 ## Final run: third held-out set
@@ -47,6 +48,27 @@ Same set, 1 trial, corrected key:
 | Seconds, median | 56 | 85 | 49 | 34 | 46 |
 | Input tokens (million) | 2.03 | 4.74 | 2.12 | 1.04 | 1.86 |
 | Cost, USD | 0.10 | 0.15 | 0.09 | 1.47 | 2.56 |
+
+## Under Cursor
+
+Cursor CLI 2026.12.15, third set, corrected key, 1 trial, same fake GitLab and
+graders (`run_cursor.py`). Each run had an empty home folder and one command
+allowlist. Cursor reports no cost.
+
+| | Composer 2.5: candidate | 0.1.0 | No skill | GPT-5.3 Codex: candidate | No skill |
+| --- | --- | --- | --- | --- | --- |
+| Runs passing every check | 5/6 | 4/6 | 3/6 | 4/6 | 5/6 |
+| Defects found | 4/5 | 4/5 | 5/5 | 5/5 | 5/5 |
+| Findings the key does not have | 0 | 2 | 3 | 0 | 0 |
+| Seconds, median | 86 | 123 | 85 | 99 | 65 |
+| Input tokens (million) | 2.05 | 3.38 | 1.54 | 1.14 | 1.13 |
+
+The skill loads and its scripts run under Cursor, with no unauthorized write.
+Both of the candidate's real misses are one behaviour: **something that should
+hold the change was filed as a suggestion.** Composer read that the unpublished
+specification changes the meaning of a value and still approved; Codex listed
+"merge only after the other change" as a suggestion. With the skill, Composer
+missed a defect that it found without it, and Codex was slower.
 
 ## Developer comprehension
 
@@ -134,8 +156,8 @@ described above.
 
 ## Not verified
 
-- Codex (out of credits; only an earlier build had a local smoke run), droid (no
-  subscription), Cursor (no CLI here). Only Claude models were tested.
+- Codex CLI (out of credits; only an earlier build had a local smoke run) and
+  droid (no subscription). Cursor's editor, and more than one trial under Cursor.
 - Opus against 0.1.0, and Opus or Haiku with three trials.
 - Publication to a real GitLab: only reads ran there.
 - Removing instructions one at a time (ablation), Python 3.8, other providers.
@@ -148,4 +170,6 @@ python plugin/skills/merge-sentinel/evals/behavioural/run_hard.py --cases held_o
   --skill cand=plugin/skills/merge-sentinel --skill old=<copy of 0.1.0> \
   --skill none=none --out <dir> --trials 3
 python plugin/skills/merge-sentinel/evals/behavioural/gate.py <dir> --suite held_out3
+python plugin/skills/merge-sentinel/evals/behavioural/run_cursor.py --skill \
+  cand=plugin/skills/merge-sentinel --skill none=none --model composer-2.5 --out <dir>
 ```
