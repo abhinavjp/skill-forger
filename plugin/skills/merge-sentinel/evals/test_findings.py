@@ -53,6 +53,14 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(publish._already_raised(request, [("d4", "src/b.py", 3, "retry never stops")]), "")
 
 
+class ReplyTests(unittest.TestCase):
+    def test_a_reply_about_an_open_finding_has_the_same_shape(self):
+        planned = publish.plan(Path("."), {"threads": [{"number": 1, "id": "d1"}], "project": "g/p", "iid": "1",
+                                           "refs": {"head_sha": "a" * 40}},
+                               {"operations": [dict(FINDING, kind="reply", thread="T1")]})
+        self.assertTrue(planned[0]["body"].startswith("**High: Retry never stops**"))
+
+
 class UsageNameTests(unittest.TestCase):
     def test_declared_and_enclosing_names(self):
         diff = ("@@ -1,4 +1,4 @@\n export function monthOf(iso) {\n-  return old(iso);\n+  return next(iso);\n }\n"

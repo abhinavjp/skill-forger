@@ -11,6 +11,7 @@ ROUND (several merge requests go in "rounds": [ROUND, ...]):
        {"kind": "resolve", "thread": "T3"},
        {"kind": "approve"}]}
 
+A reply about a finding that is still open takes the same five fields.
 An inline-discussion takes "severity", "title", "issue", "why", "fix" instead of
 a body; a top-level-note may take "summary" {merge, delivery, holds:[{title, why,
 clear}], fixed, unread, notes} instead. The script renders both.
@@ -195,6 +196,8 @@ def plan(out: Path, state: dict, batch: dict) -> list[dict]:
             raise ValidationError(f"unsupported kind: {kind}")
         body = item.get("body", "")
         if kind == "inline-discussion":
+            body = finding_body(item)
+        elif kind == "reply" and "issue" in item:
             body = finding_body(item)
         elif kind == "top-level-note" and "summary" in item:
             body = summary_body(item["summary"], batch, state["refs"]["head_sha"])

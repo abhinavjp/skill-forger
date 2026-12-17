@@ -23,6 +23,7 @@ Then ask only what is still open, several items per command: `file <dir> <path>.
 ## Judge
 
 - A defect is changed lines causing a concrete failure you traced in code you read. An untraced suspicion is a question, not a defect.
+- If the answer to an open question decides whether the changed code is right, do not give a clean `approve` or approve the merge request: raise it as a `Question` finding with what happens in each case, and hold until it is answered.
 - Check a claim the verdict depends on ("fixed", "handled by the library", "tested") at the revision that will actually run, such as the pinned dependency version.
 - Before proposing a fix, check who else uses what it changes.
 - Keep four results apart: **code verdict** (`approve`, `approve with mandatory changes`, `do not approve`) about the changed code only; **merge eligibility** and **delivery eligibility** (`eligible`, `held`, `unknown`), where conflicts, approvals, pipeline, merge order and release conditions belong; **advisory**, which never holds. Every hold states its basis, its scope, and what clears it.
@@ -36,14 +37,14 @@ Every finding, in chat and in the merge request:
 
 **High: Short title** (Blocker, Critical, High, Medium, Low or Question)
 **Issue:** what is wrong, with `path:line`.
-**Why:** what can happen because of it.
+**Why:** first, in one plain sentence, what a user or the business sees; then when it happens.
 **Fix:** what to change.
 
-Use plain English for a reader whose first language is not English: short sentences, common words, exact names from the code, one example value when it helps. Cut background the reader does not need; keep the condition that triggers the problem. Check that the fix works here before you write it. If it depends on a fact you do not have, say the result needed and ask for the fact. Summaries, re-reviews and developer messages use the same plain style; chat or Teams messages keep the format and language set by the user or project policy.
+One problem per finding. Use plain English for a reader whose first language is not English: short sentences, common words, exact names from the code, one example value when it helps. Cut background the reader does not need; keep the condition that triggers the problem. Check that the fix works here before you write it. If it depends on a fact you do not have, say the result needed and ask for the fact. Summaries, re-reviews and developer messages use the same plain style; chat or Teams messages keep the format and language set by the user or project policy.
 
 ## Write only what was granted
 
-Without permission, the review is read-only. A grant covers the repository, merge requests, operations and conditions the user named; it stays in force on follow-ups and never extends. Publish after all findings are collected: write one file with your file tool and run one command:
+Without permission, the review is read-only. When the script read the merge request, write and approve only with `publish.py`: connector writes skip its head, duplicate and authority checks. A grant covers the repository, merge requests, operations and conditions the user named; it stays in force on follow-ups and never extends. Publish after all findings are collected: write one file with your file tool and run one command:
 
 ```text
 python <skill>/scripts/publish.py --input round.json
@@ -60,7 +61,7 @@ python <skill>/scripts/publish.py --input round.json
      "holds": [{"title": "...", "why": "...", "clear": "..."}], "unread": [], "notes": []}}]}]}
 ```
 
-The script renders the finding shape and the summary (verdict, findings, holds) and signs them.
+The script renders the finding shape and the summary (verdict, findings, holds) and signs them. A reply on a thread that is still not fixed takes the same `severity` to `fix` fields.
 
 Also `reply` (`"thread": "T3", "body": "..."`), `resolve` and `approve` (only if the user named approval). A thread blocks merging: open one only for a defect in that merge request, or a decision or check that must hold it, with the failure, fix and how to verify. Pipeline, approval, publish and merge-order holds go in the note. It checks the live head, places lines, skips what is already raised and reports each outcome.
 

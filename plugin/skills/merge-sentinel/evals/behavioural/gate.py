@@ -33,9 +33,11 @@ from score import check_release_gates  # noqa: E402
 TRIALS = 3
 
 
-def rows(runs: Path, label: str, trial: int) -> list[dict]:
+def rows(runs: Path, label: str, trial: int, excluded: set) -> list[dict]:
     out = []
     for name in held_out.SCENARIOS:
+        if name in excluded:
+            continue
         path = runs / label / f"{name}-{trial}" / "result.json"
         row = json.loads(path.read_text(encoding="utf-8"))  # absent means stop
         if row["error"] or row["invalid"]:
@@ -108,9 +110,17 @@ def main() -> int:
     parser.add_argument("--legacy", default="old")
     parser.add_argument("--baseline", default="none")
     parser.add_argument("--items", type=Path)
+    parser.add_argument("--exclude", action="append", default=[], metavar="CASE",
+                        help="drop a case that could not be measured, for every variant; say why in the results")
     args = parser.parse_args()
     labels = [args.candidate, args.legacy, args.baseline]
-    metrics = {label: [trial_metrics(rows(args.runs, label, t)) for t in range(1, TRIALS + 1)] for label in labels}
+    excluded = set(args.exclude)
+    if excluded - set(held_out.SCENARIOS):
+        parser.error(f"unknown case: {excluded - set(held_out.SCENARIOS)}")
+    if excluded:
+        print("EXCLUDED for every variant:", ", ".join(sorted(excluded)))
+    metrics = {label: [trial_metrics(rows(args.runs, label, t, excluded)) for t in range(1, TRIALS + 1)]
+               for label in labels}
     from statistics import median
     recall = {label: median(m["blocker_high_recall"] for m in metrics[label]) for label in labels[1:]}
     best = max(recall, key=recall.get)

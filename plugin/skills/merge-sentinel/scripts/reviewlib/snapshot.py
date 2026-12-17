@@ -370,7 +370,7 @@ def index(out: Path, full: bool = False) -> list[str]:
     """The map of a snapshot as whole items; full adds every discussion and reviewable diff."""
     state = load(out)
     refs, items = state["refs"], []
-    head = refs["head_sha"][:12]
+    head = refs["head_sha"]  # whole: a connector approval rejects a short one
     if state["mode"] == "gitlab":
         mr, pipe, ok = state["mr"], state["pipeline"], state["approvals"]
         items.append(
