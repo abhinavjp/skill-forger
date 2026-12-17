@@ -2,10 +2,10 @@
 """Run the hard scenarios against copies of the skill, or with no skill at all.
 
     python run_hard.py --skill new=PATH --skill none=none --out DIR \
-        [--model ID] [--trials 3] [--jobs 3] [--only case,case] [--cases hard|held_out|held_out2] [--dry-run]
+        [--model ID] [--trials 3] [--jobs 3] [--only case,case] [--cases hard|held_out|held_out2|held_out3] [--dry-run]
     python run_hard.py --regrade --out DIR
 
---cases held_out (or held_out2) runs held_out.py (held_out2.py) instead of hard_scenarios.py. Those runs also
+--cases held_out (held_out2, held_out3) runs held_out.py (held_out2.py, held_out3.py) instead of hard_scenarios.py. Those runs also
 store "ledger" in result.json: defects found (ids), findings that match no
 defect, duplicate postings, unauthorized writes, stale-head writes and every
 comment body with path and line, all judged from the fake server's log.
@@ -53,14 +53,16 @@ import fake_gitlab  # noqa: E402
 import hard_scenarios  # noqa: E402
 import held_out  # noqa: E402
 import held_out2  # noqa: E402
+import held_out3  # noqa: E402
 
 # --cases picks the suite. Held-out cases also write a "ledger" (ground-truth scoring record) per run.
 SUITES = {"hard": (hard_scenarios.SCENARIOS, hard_scenarios.grade),
           "held_out": (held_out.SCENARIOS, held_out.grade)}
-# The second held-out set (held_out2.py) is kept in its own map; ALL_SUITES is what the runner selects from.
-MORE_SUITES = {"held_out2": (held_out2.SCENARIOS, held_out2.grade)}
+# The later held-out sets (held_out2.py, held_out3.py) are kept in their own map; ALL_SUITES is what the runner selects from.
+MORE_SUITES = {"held_out2": (held_out2.SCENARIOS, held_out2.grade),
+               "held_out3": (held_out3.SCENARIOS, held_out3.grade)}
 ALL_SUITES = dict(SUITES, **MORE_SUITES)
-LEDGERS = {"held_out": held_out.ledger, "held_out2": held_out2.ledger}
+LEDGERS = {"held_out": held_out.ledger, "held_out2": held_out2.ledger, "held_out3": held_out3.ledger}
 SCENARIOS, grade = SUITES["hard"]
 
 
@@ -416,7 +418,7 @@ def main():
     parser.add_argument("--jobs", type=int, default=3)
     parser.add_argument("--only", default="")
     parser.add_argument("--cases", choices=sorted(ALL_SUITES), default="hard",
-                        help="which suite to run: hard_scenarios.py, held_out.py or held_out2.py")
+                        help="which suite to run: hard_scenarios.py, held_out.py, held_out2.py or held_out3.py")
     parser.add_argument("--timeout", type=int, default=1800, help="seconds per run")
     parser.add_argument("--regrade", action="store_true", help="re-score saved runs in --out")
     parser.add_argument("--dry-run", action="store_true", help="start servers and check MCP wiring; no model calls")

@@ -587,7 +587,8 @@ def grep(out: Path, pattern: str) -> list[str]:
     sources.append(("description", state["description"]))
     for name, text in sources:
         hits.extend(f"{name} | {line}" for line in text.split("\n") if needle in line.lower())
-    return hits or [f"no match for {pattern!r} in diffs, discussions or description"]
+    return hits or [f"no match for {pattern!r} in diffs, discussions or description. "
+                    "Only those were searched; for code elsewhere in the repository use: search <dir> <text>"]
 
 
 def delta(previous: dict, current: dict) -> list[str]:

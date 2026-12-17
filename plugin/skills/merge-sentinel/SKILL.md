@@ -18,7 +18,7 @@ python <skill>/scripts/snapshot.py take --local --base main
 
 It prints state, files, every discussion, every reviewable diff, where changed names are used elsewhere, and failed job logs, so do not fetch these again. Check those uses against the change. Output is paged: never cut it with `head`; request all unread pages together.
 
-Then ask only what is still open, several items per command: `file <dir> <path>...` and `search <dir> <text>...` (both take `--ref base|TAG` and `--project other/repo`), `grep <dir> <text>...`, `find <dir> <name>` (another project, such as a dependency's repository). Run each command alone, as written: no shell variables, `cd`, `;`, pipes or heredocs. For a local diff of a few files, read it with git instead. No script, or not GitLab: `references/evidence.md`.
+Then ask only what is still open, several items per command: `file <dir> <path>...` and `search <dir> <text>...` (both take `--ref base|TAG` and `--project other/repo`), `grep <dir> <text>...` (diffs and discussions only, not the repository), `find <dir> <name>` (another project, such as a dependency's repository). Run each command alone, as written: no shell variables, `cd`, `;`, pipes or heredocs. For a local diff of a few files, read it with git instead. No script, or not GitLab: `references/evidence.md`.
 
 ## Judge
 

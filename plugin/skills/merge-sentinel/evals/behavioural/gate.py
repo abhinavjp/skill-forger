@@ -1,6 +1,6 @@
 """Turn three trials of the held-out suite into the release gate's metrics.
 
-    gate.py RUNS_DIR [--candidate cand] [--legacy old] [--baseline none] [--items ITEMS.jsonl] [--suite held_out2]
+    gate.py RUNS_DIR [--candidate cand] [--legacy old] [--baseline none] [--items ITEMS.jsonl] [--suite held_out2|held_out3]
 
 One gate "run" is one trial across every held-out case. Every case of every
 trial must be present, without error and valid: a missing value stops the
@@ -29,10 +29,11 @@ sys.path.insert(0, str(HERE.parent))
 
 import held_out  # noqa: E402
 import held_out2  # noqa: E402
+import held_out3  # noqa: E402
 from score import check_release_gates  # noqa: E402
 
 TRIALS = 3
-SUITES = {"held_out": held_out, "held_out2": held_out2}
+SUITES = {"held_out": held_out, "held_out2": held_out2, "held_out3": held_out3}
 suite = held_out  # the held-out module being scored; --suite changes it
 
 
