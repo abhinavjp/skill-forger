@@ -117,6 +117,15 @@ def summary_body(summary: object, batch: dict, head: str) -> str:
     return "\n\n".join(out)
 
 
+def summary_identity(summary: object, batch: dict) -> str:
+    """What the reviewer judged. Provider facts change on their own; they must not repost the note."""
+    result, extra = batch["_result"], summary if isinstance(summary, dict) else {}
+    return json.dumps([result["code_verdict"],
+                       sorted([str(i.get(k, "")) for k in ("type", "severity", "title", "mr", "path")]
+                              for i in batch.get("items") or []),
+                       extra.get("fixed"), extra.get("notes"), batch.get("unread")], sort_keys=True)
+
+
 def _title_of(body: str) -> str:
     found = re.match(r"\s*\*\*\w+: (.+?)\*\*", body)
     return _text(found.group(1)).lower() if found else ""
@@ -249,12 +258,17 @@ def plan(out: Path, state: dict, batch: dict) -> list[dict]:
             request["position"] = _position(out, state, item)
         anchor = request["thread"] or item.get("path", "")
         words = " ".join(request["body"].split()).lower()
+        if kind == "top-level-note" and "summary" in item:
+            words = summary_identity(item["summary"], batch)
         given = str(item.get("finding_fingerprint") or "")
         if given and not re.fullmatch(r"[0-9a-f]{8,64}", given):
             given = _digest(given)  # the marker read back from the remote is hex
         request["fingerprint"] = given or (_digest(anchor, words) if request["body"] else "")
         request["key"] = _digest(state["project"], state["iid"], state["refs"]["head_sha"], kind, anchor,
                                  request["fingerprint"])
+        opposite = {"resolve": "reopen", "reopen": "resolve"}.get(kind)
+        request["undoes"] = opposite and _digest(state["project"], state["iid"], state["refs"]["head_sha"],
+                                                 opposite, anchor, "")
         request["label"] = kind + (f" {item.get('path')}:{item.get('line', item.get('old_line'))}"
                                    if kind == "inline-discussion" else f" {item.get('thread', '')}".rstrip())
         planned.append(request)
@@ -283,13 +297,16 @@ def _write(transport, base: str, request: dict, head: str) -> str:
     return "approval"
 
 
-def _record(ledger_path: Path, key: str, state: str, remote_id: str = "", error: str = "") -> None:
+def _record(ledger_path: Path, key: str, state: str, remote_id: str = "", error: str = "",
+            undoes: str | None = None) -> None:
     result = {"idempotency_key": key, "state": state, "last_error": error}
     if remote_id:
         result["remote_object_id"] = remote_id
     with file_lock(ledger_path):
         ledger = guard._load_ledger(ledger_path)
         guard.record({"schema_version": 1, "results": [result]}, ledger)
+        if state == "confirmed" and undoes:
+            ledger["operations"].pop(undoes, None)  # so the same resolve can be sent again later
         atomic_write_json(ledger_path, ledger)
 
 
@@ -327,6 +344,8 @@ def _settle(transport, base: str, ledger: dict, planned: list, found: dict) -> N
             result = {"idempotency_key": request["key"], "state": "confirmed" if seen else "failed",
                       "remote_object_id": seen}
             guard.record({"schema_version": 1, "results": [result]}, ledger)
+            if seen and request.get("undoes"):
+                ledger["operations"].pop(request["undoes"], None)
 
 
 def _grant(state: dict, given: dict, ledger: dict) -> None:
@@ -461,7 +480,7 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock) -> tuple[lis
                 lines.append("Run the same command again: it reads the remote before retrying anything.")
                 break
             continue
-        _record(ledger_path, request["key"], "confirmed", remote_id)
+        _record(ledger_path, request["key"], "confirmed", remote_id, undoes=request["undoes"])
         lines.append(f"confirmed {request['label']} -> {remote_id}")
     return lines, status
 

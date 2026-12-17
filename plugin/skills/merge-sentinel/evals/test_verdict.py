@@ -293,6 +293,27 @@ class PublishEnforces(Base):
             self.send({"kind": "approve"}, items=[DEFECT], code_verdict="approve")
         self.assertEqual(self.fake.writes, [])
 
+    def test_new_provider_facts_alone_do_not_post_a_second_summary(self):
+        self.grant("top-level-note")
+        note = {"kind": "top-level-note", "summary": True}
+        self.send(note, items=[DEFECT])
+        self.fake.discussions.append({"id": "other", "notes": [
+            {"id": 1, "body": "please rename", "resolvable": True, "resolved": False}]})
+        self.take(self.fake)
+        lines, status = self.send(note, items=[DEFECT])
+        self.assertEqual((status, len(self.fake.writes)), (0, 1))
+
+    def test_a_resolve_is_sent_again_after_a_reopen(self):
+        self.grant("resolve", "reopen")
+        self.fake.discussions.append({"id": "t1", "notes": [
+            {"id": 1, "body": "x", "resolvable": True, "resolved": False}]})
+        self.take(self.fake)
+        for kind in ("resolve", "reopen", "resolve"):
+            self.assertEqual(self.send({"kind": kind, "thread": "T1"}, items=[])[1], 0)
+        self.assertEqual([path.rsplit("=", 1)[1] for path, _ in self.fake.writes], ["true", "false", "true"])
+        self.send({"kind": "resolve", "thread": "T1"}, items=[])
+        self.assertEqual(len(self.fake.writes), 3)
+
     def test_threads_raise_items_and_the_note_is_computed(self):
         self.grant("inline-discussion", "top-level-note")
         dependency = {"type": "dependency", "mr": "group/lib!7", "why": "calls lib's parse()"}
