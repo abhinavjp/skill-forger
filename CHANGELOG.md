@@ -16,6 +16,15 @@
 - **Validators**: `grant`, `revoke`, batch `validate`, `record`, `status`;
   already-raised findings are skipped; abandoned locks expire; fingerprints are
   now actually issued; `reconcile` keeps conclusions until a dependency changes.
+- **The script computes the result.** Items are typed, `verdict.py` and
+  `publish.py` derive the verdict, holds and approval permission, and a
+  suggestion that would hold the change is refused.
+- **Publisher fixes** found on a real GitLab: no second summary when only
+  provider facts change, resolve works again after a reopen, and merge facts are
+  read again after an approval.
+- **Known limit:** non-Claude models under Cursor can approve a change that
+  depends on an undecided or unknown fact. Do not give them approval authority.
+  See `docs/testing/merge-sentinel/RESULTS.md`.
 - **Behavioural evals** with a mock provider, under
   `plugin/skills/merge-sentinel/evals/behavioural/`. They cost model usage and
   are run by hand; `run_local_checks.py` now runs the free Merge Sentinel tests.

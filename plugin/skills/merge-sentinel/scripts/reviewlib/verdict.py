@@ -402,7 +402,20 @@ def _dropped(out: Path, items: list) -> list:
             '"override" states the fact that settles it.' for title in before if title not in present]
 
 
-def evaluate(rounds: list, connect) -> tuple:
+def _reread(state: dict, transport) -> dict:
+    """The merge facts as GitLab has them now: this review's own approval changes them."""
+    base = f"projects/{urllib.parse.quote(state['project'], safe='')}/merge_requests/{state['iid']}"
+    info, approvals = transport.get_json(base), transport.get_json(base + "/approvals")
+    problems = list(state.get("problems") or [])
+    if (info.get("diff_refs") or {}).get("head_sha") != state["refs"]["head_sha"]:
+        problems.append("the head moved after the review")
+    mr = dict(state.get("mr") or {}, **{name: info.get(name) for name in (
+        "state", "draft", "has_conflicts", "detailed_merge_status", "blocking_discussions_resolved")})
+    return dict(state, problems=problems, mr=mr,
+                approvals=dict(state.get("approvals") or {}, left=approvals.get("approvals_left")))
+
+
+def evaluate(rounds: list, connect, reread: bool = False) -> tuple:
     """Lint, gather and decide every round. Returns (results, problems); nothing is decided if any problem."""
     loaded, problems = [], []
     for batch in rounds:
@@ -426,6 +439,8 @@ def evaluate(rounds: list, connect) -> tuple:
         return [], problems
     results = []
     for out, state, batch, _ in loaded:
+        if reread and state["mode"] == "gitlab":
+            state = _reread(state, connect(state))
         needs = any(i.get("type") == "dependency" for i in batch["items"]) or (
             state["mode"] == "gitlab" and any(i.get("type") == "question" for i in batch["items"]))
         transport = None

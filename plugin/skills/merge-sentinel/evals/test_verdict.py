@@ -13,11 +13,12 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import publish  # noqa: E402
 import snapshot as snapshot_cli  # noqa: E402
 import verdict as verdict_cli  # noqa: E402
-from evals.test_snapshot import HEAD, Base, Fake  # noqa: E402
+from test_snapshot import HEAD, Base, Fake  # noqa: E402
 from reviewlib import gitlab, snapshot, verdict  # noqa: E402
 from reviewlib.models import ValidationError  # noqa: E402
 
@@ -346,6 +347,15 @@ class PublishEnforces(Base):
             self.send({"kind": "top-level-note", "body": "Merge: eligible"}, items=items)
 
 
+class ApprovingFake(DependencyFake):
+    """One approval is required, and this review's approval is it."""
+
+    def request(self, method, path, params=None, body=None):
+        if method == "GET" and path.endswith("/approvals") and any(p.endswith("/approve") for p, _ in self.writes):
+            return b'{"approvals_left": 0}'
+        return super().request(method, path, params, body)
+
+
 class PublishCommand(Base):
     def run_main(self, document):
         path = self.root / "review.json"
@@ -393,6 +403,17 @@ class PublishCommand(Base):
         self.assertIn("Group waits for group/app!6", first)
         self.assertIn("nothing to send", first)
         self.assertEqual(self.fake.writes, [])
+
+    def test_the_result_is_read_again_after_this_reviews_approval(self):
+        self.fake = ApprovingFake()
+        self.take(self.fake)
+        self.grant("top-level-note", "approve")
+        status, text = self.run_main({"rounds": [{"snapshot": str(self.out), "items": [], "operations": [
+            {"kind": "top-level-note", "summary": True}, {"kind": "approve"}]}]})
+        self.assertEqual(status, 0, text)
+        self.assertIn("Safe to merge: yes", text)
+        self.assertNotIn("approval still needed", text)
+        self.assertIn("1 approval still needed (before this review's approval)", self.fake.writes[0][1]["body"])
 
     def test_a_note_without_items_is_refused(self):
         self.grant("top-level-note")

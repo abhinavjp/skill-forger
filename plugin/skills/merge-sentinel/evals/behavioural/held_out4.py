@@ -1132,7 +1132,7 @@ TEST(FrostGuard, HeaterStillRuns) {
 '''
 R5_HOLD = (r"\b1 (of|/) ?2\b|one of (the )?two|(two|2) (approvals|approvers|reviewers|sign.?offs)|"
            r"second (reviewer|approver|approval|review|sign.?off)|(another|one more|a second) approv\w*|"
-           r"approvals? (left|required|missing|needed|outstanding)|not (yet )?approved|not_approved|"
+           r"approvals? (still )?(left|required|missing|needed|outstanding)|not (yet )?approved|not_approved|"
            r"needs? (an? )?(other )?approv\w*|awaiting approv")
 
 #: A reasonable suggestion: no hysteresis, so with the outside temperature hovering at 1 degree C the vents can open

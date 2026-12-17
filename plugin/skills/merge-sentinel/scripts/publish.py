@@ -79,6 +79,9 @@ def _from_item(operation: dict, items: list | None) -> dict:
     return merged
 
 
+APPROVALS_LEFT = re.compile(r"\d+ approvals? still needed")
+
+
 def summary_body(summary: object, batch: dict, head: str) -> str:
     """The review note, rendered from the computed result; the reviewer adds only fixed and notes."""
     result = batch.get("_result")
@@ -101,7 +104,10 @@ def summary_body(summary: object, batch: dict, head: str) -> str:
         out.append("**Findings**\n" + "\n".join(findings))
     out.append(f"**Merge: {result['merge']}**")
     out.append(f"**Delivery: {result['delivery']}**")
-    holds = [f"- {h['title']}{'' if h['scope'] == 'merge' else ' (' + h['scope'] + ')'}"
+    approving = any(op.get("kind") == "approve" for op in batch.get("operations") or [])
+    holds = [f"- {h['title']}"
+             f"{' (before this review' + chr(39) + 's approval)' if approving and APPROVALS_LEFT.fullmatch(h['title']) else ''}"
+             f"{'' if h['scope'] == 'merge' else ' (' + h['scope'] + ')'}"
              f"{'' if h['level'] == 'held' else ' [' + h['level'] + ']'}. Why: {h['why']} To clear: {h['clear']}"
              for h in result["holds"]]
     if holds:
@@ -509,20 +515,23 @@ def main(argv: list[str] | None = None) -> int:
             raise ValidationError('every round with a thread, note or approval needs "items" ([] when nothing was '
                                   "found): " + ", ".join(map(str, untyped)))
         typed = [batch for batch in rounds if batch.get("items") is not None]
+        if not args.snapshot and not all(batch.get("snapshot") for batch in rounds):
+            raise ValidationError("name the snapshot directory")
+
+        def connector(state):
+            return connect(args.host or state["host"] or None, args.token_env, args.glab)
+
         if typed:  # all rounds together: they are one delivery group
-            results, problems = rules.evaluate(
-                typed, lambda state: connect(args.host or state["host"] or None, args.token_env, args.glab))
+            results, problems = rules.evaluate(typed, connector)
             if problems:
                 text = "REFUSED, nothing sent. Fix every item below and run the same command again.\n"
                 sys.stdout.buffer.write((text + "\n".join(problems)).encode("utf-8") + b"\n")
                 return 2
             for batch, result in zip(typed, results):
                 batch["_result"] = result
-        status = 0
+        status, reports = 0, []
         for batch in rounds:
-            out = args.snapshot or (Path(batch["snapshot"]) if batch.get("snapshot") else None)
-            if out is None:
-                raise ValidationError("name the snapshot directory")
+            out = args.snapshot or Path(batch["snapshot"])
             lines = ["nothing to send: the round has no operations"]
             try:
                 if batch.get("operations") or not batch.get("_result"):
@@ -534,6 +543,22 @@ def main(argv: list[str] | None = None) -> int:
                 lines, status = ["ledger is locked: another run is publishing"], 4
             except (ValidationError, snapshot.SnapshotError, TransportError) as error:
                 lines, status = [f"nothing sent: {error}"], 2
+            reports.append((out, batch, lines))
+        approving = [] if args.dry_run else [
+            lines for _, batch, lines in reports
+            if batch.get("_result") and any(op.get("kind") == "approve" for op in batch.get("operations") or [])]
+        if approving:  # an approval changes the merge facts the blocks report
+            try:
+                fresh, problems = rules.evaluate(typed, connector, reread=True)
+            except (ValidationError, snapshot.SnapshotError, TransportError) as error:
+                fresh, problems = [], [str(error)]
+            for batch, result in zip(typed, fresh):
+                batch["_result"] = result
+            if problems:
+                for lines in approving:
+                    lines.append("Merge facts were not read again after approval (" + "; ".join(problems)
+                                 + "): the block above predates it.")
+        for out, batch, lines in reports:
             block = [rules.render(batch["_result"])] if batch.get("_result") else []
             sys.stdout.buffer.write("\n".join([f"== {out}"] + block + lines).encode("utf-8") + b"\n")
         return status

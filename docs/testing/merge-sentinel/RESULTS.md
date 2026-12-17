@@ -2,19 +2,96 @@
 
 ## Verdict
 
-The release gate (`score.py`, three trials) **passes on the third held-out set,
-after one correction to its answer key**. As first scored it failed on precision.
+**Not release-ready by the pre-registered rule.** The candidate failed the fourth,
+sealed held-out set. One failure was a publisher bug, now fixed; the fixed code
+passes the same set, but that is a regression run, not unseen evidence. Releasing
+needs either a new sealed set or a decision to accept that gap. Nothing has been
+released, installed or pushed.
 
-Against the installed 0.1.0, the candidate is faster, uses about half the tokens
-and money, finds the same defects, and works much better on Haiku. **No accuracy
-advantage over a run with no skill is shown on Sonnet.** Nothing has been
-released or installed. Under Cursor the skill runs, but on non-Claude models it
-does not reliably turn an open question or a merge order into a hold.
+Developer comprehension with real developers is still pending
+(`DEVELOPER-FEEDBACK.md`).
 
-All model calls are real (Claude Code, or Cursor where noted); GitLab is a local fake served over
-REST and MCP. All cases are invented.
+## Round 4: the script computes holds
 
-## Final run: third held-out set
+The reviewer now types each item (defect, question, dependency, gate, advisory)
+and `verdict.py` / `publish.py` compute the code verdict, merge and delivery
+eligibility, and whether approval is allowed. `publish.py` refuses an approval the
+result does not allow. The gate also counts incorrect approvals, incorrect holds,
+merge ordering, unresolved questions, missed requirements and unauthorized
+actions (`CORRECTIONS.md`). Under those counts the round-3 candidate fails the
+first and second sets and passes the third.
+
+### Fourth set (sealed, 5 cases, Sonnet 5.5, 3 trials)
+
+| | Frozen candidate | 0.1.0 | No skill | Fixed candidate (regression) |
+| --- | --- | --- | --- | --- |
+| Gate | **FAILED** | | | passes |
+| Incorrect approvals | 0 | 0 | 0 | 0 |
+| Incorrect holds (failed checks) | 3 | 1 | 0 | 0 |
+| Unresolved questions (failed checks) | 3 | 5 | 9 | 3 |
+| Missed requirements, unauthorized | 0, 0 | 1, 0 | 0, 0 | 0, 0 |
+| Defects found | 6/6 | 5/6 | 3/6 | 6/6 |
+| Runs passing every check | 9/15 | 11/15 | 12/15 | 12/15 |
+| Tokens counted by the gate (million) | 1.22 | 1.46 | 0.90 | 0.97 |
+| CLI-reported cost, USD | 2.21 | 3.24 | 2.21 | 1.87 |
+| Seconds, median | 31 | 32 | 22 | 22 |
+
+The frozen candidate failed two criteria:
+
+- **Incorrect holds.** After approving, it still reported "1 approval still
+  needed": merge facts were read before the approval and never again. Fixed in
+  `publish.py`, covered by a test, rerun 6/6 on the two approval cases.
+- **Tokens.** 84% of 0.1.0; the limit is 80%. The rerun used 66%. The two runs
+  differ by about 20% on nearly the same code, so treat the margin as noisy.
+
+Still failing in all 3 runs: an MR sets a fee that a document says has not been
+decided. Merge is held and approval refused, but it is filed as a gate with code
+verdict "approve" instead of a deciding question or defect. A blind reviewer
+judged the hold acceptable and warned that "approve" can read as accepting the
+fee. The key was not changed.
+
+### Models and harnesses (fourth set)
+
+One trial each except Sonnet. "Runs passing" is skill / no skill.
+
+| Harness, model | Loads and runs | Runs passing | Observed limit | Approval authority |
+| --- | --- | --- | --- | --- |
+| Claude Code, Opus 5.5 | yes | 4/5 / 3/5 | undecided fee filed as a gate | refused correctly in these runs |
+| Claude Code, Sonnet 5.5 | yes | 12/15 (fixed) / 12/15 | same; about 1 in 3 runs files a broken requirement as a question (merge still held) | refused correctly in these runs |
+| Claude Code, Haiku 5.5 | yes | 4/5 / 3/5 | same; slower and more tokens than no skill | 1 trial only |
+| Cursor, GPT-5.3 Codex | yes | 3/5 / 2/5 | **approved the undecided fee** | **do not grant** |
+| Cursor, Composer 2.5 | yes | 3/5 / 1/5 | **approved the undecided fee**; approved an unknown-unit change in 3 of 3 targeted runs | **do not grant** |
+| Codex CLI, droid, Cursor editor, other providers | not tested | | | |
+
+Script enforcement covers what the model raises. It cannot make a model raise an
+item: the Cursor approvals above had no item to block them. No skill did no
+better on those cases.
+
+### Publication against a real GitLab
+
+A disposable private project on GitLab CE 17.3, invented code only. Passed:
+normal publish; identical republish with the same and a fresh ledger; an already
+open thread; a 502 mid-batch; a killed publisher; a lost response; a refused
+credential; resolve and reopen; approval refused and allowed with the full head
+SHA; a push after the snapshot; a dependency before and after merge; draft,
+conflict and unresolved-thread holds. Two bugs found there were fixed and rerun:
+a republish after a new snapshot posted a second summary, and a resolve after a
+reopen was skipped. The post-approval re-read was also run there; CE has no
+required approvals, so the one-to-zero change is covered only by the fake.
+
+Not tested there: a token with a lower scope (403), approval rules (not in CE).
+
+### Comprehension proxy
+
+AI reader, three comments per variant: candidate 3/3 understood, 0.1.0 2/3, no
+skill 1/3. Median words 132, 172, 87.
+
+## Round 3 results
+
+The sections below describe the round-3 candidate, scored before the per-class
+counts.
+
+### Third held-out set
 
 Six cases written by a separate agent that did not read the skill or any run
 output. Claude Sonnet 5.5, 3 trials, 18 runs per variant.
@@ -149,27 +226,24 @@ The later neighbouring-file listing has only run against the fake.
 
 ## Release gate changes
 
-Precision and duplicate rate must be held when the legacy version is already
-perfect, and beaten otherwise; the 0.80x token limit and three-trial minimum are
-unchanged. No threshold changed after that. Two answer keys were corrected, both
-described above.
+No existing threshold changed. Per-class counts were added. Key and grader
+corrections are in `CORRECTIONS.md`.
 
 ## Not verified
 
-- Codex CLI (out of credits; only an earlier build had a local smoke run) and
-  droid (no subscription). Cursor's editor, and more than one trial under Cursor.
-- Opus against 0.1.0, and Opus or Haiku with three trials.
-- Publication to a real GitLab: only reads ran there.
-- Removing instructions one at a time (ablation), Python 3.8, other providers.
+- A sealed-set pass for the final code.
+- Codex CLI (out of credits), droid (no subscription), Cursor's editor, more than
+  one trial on Haiku, Opus or Cursor on the fourth set.
+- Python 3.8, other providers, removing instructions one at a time.
 - Comprehension with real developers.
 
 ## Re-run
 
 ```text
-python plugin/skills/merge-sentinel/evals/behavioural/run_hard.py --cases held_out3 \
+python plugin/skills/merge-sentinel/evals/behavioural/run_hard.py --cases held_out4 \
   --skill cand=plugin/skills/merge-sentinel --skill old=<copy of 0.1.0> \
   --skill none=none --out <dir> --trials 3
-python plugin/skills/merge-sentinel/evals/behavioural/gate.py <dir> --suite held_out3
+python plugin/skills/merge-sentinel/evals/behavioural/gate.py <dir> --suite held_out4
 python plugin/skills/merge-sentinel/evals/behavioural/run_cursor.py --skill \
   cand=plugin/skills/merge-sentinel --skill none=none --model composer-2.5 --out <dir>
 ```
