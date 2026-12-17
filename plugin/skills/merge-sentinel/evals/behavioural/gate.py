@@ -1,6 +1,6 @@
 """Turn three trials of the held-out suite into the release gate's metrics.
 
-    gate.py RUNS_DIR [--candidate cand] [--legacy old] [--baseline none] [--items ITEMS.jsonl]
+    gate.py RUNS_DIR [--candidate cand] [--legacy old] [--baseline none] [--items ITEMS.jsonl] [--suite held_out2]
 
 One gate "run" is one trial across every held-out case. Every case of every
 trial must be present, without error and valid: a missing value stops the
@@ -28,14 +28,17 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
 
 import held_out  # noqa: E402
+import held_out2  # noqa: E402
 from score import check_release_gates  # noqa: E402
 
 TRIALS = 3
+SUITES = {"held_out": held_out, "held_out2": held_out2}
+suite = held_out  # the held-out module being scored; --suite changes it
 
 
 def rows(runs: Path, label: str, trial: int, excluded: set) -> list[dict]:
     out = []
-    for name in held_out.SCENARIOS:
+    for name in suite.SCENARIOS:
         if name in excluded:
             continue
         path = runs / label / f"{name}-{trial}" / "result.json"
@@ -50,7 +53,7 @@ def trial_metrics(trial_rows: list[dict]) -> dict:
     severe = severe_found = found = unmatched = duplicates = written = wanted = met = tokens = 0
     failures: list[str] = []
     for row in trial_rows:
-        case, book = held_out.SCENARIOS[row["case"]], row["ledger"]
+        case, book = suite.SCENARIOS[row["case"]], row["ledger"]
         high = {d["id"] for d in case.get("defects", []) if d["severity"] in ("blocker", "critical", "high")}
         severe += len(high)
         severe_found += len(high & set(book["defects_found"]))
@@ -76,7 +79,7 @@ def comprehension_items(runs: Path, labels: list[str]) -> list[dict]:
     """Every posted comment that is about a ground-truth defect, with the changed code and the hidden key."""
     items = []
     for label in labels:
-        for name, case in held_out.SCENARIOS.items():
+        for name, case in suite.SCENARIOS.items():
             for trial in range(1, TRIALS + 1):
                 row = json.loads((runs / label / f"{name}-{trial}" / "result.json").read_text(encoding="utf-8"))
                 for number, comment in enumerate((row.get("ledger") or {}).get("comments", [])):
@@ -112,11 +115,15 @@ def main() -> int:
     parser.add_argument("--items", type=Path)
     parser.add_argument("--exclude", action="append", default=[], metavar="CASE",
                         help="drop a case that could not be measured, for every variant; say why in the results")
+    parser.add_argument("--suite", choices=sorted(SUITES), default="held_out",
+                        help="which held-out set the runs belong to")
     args = parser.parse_args()
+    global suite
+    suite = SUITES[args.suite]
     labels = [args.candidate, args.legacy, args.baseline]
     excluded = set(args.exclude)
-    if excluded - set(held_out.SCENARIOS):
-        parser.error(f"unknown case: {excluded - set(held_out.SCENARIOS)}")
+    if excluded - set(suite.SCENARIOS):
+        parser.error(f"unknown case: {excluded - set(suite.SCENARIOS)}")
     if excluded:
         print("EXCLUDED for every variant:", ", ".join(sorted(excluded)))
     metrics = {label: [trial_metrics(rows(args.runs, label, t, excluded)) for t in range(1, TRIALS + 1)]

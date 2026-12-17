@@ -901,7 +901,10 @@ def load_case(scenario):
     if scenario in SCENARIOS:
         return SCENARIOS[scenario]
     from held_out import SCENARIOS as HELD_OUT
-    return HELD_OUT[scenario]
+    if scenario in HELD_OUT:
+        return HELD_OUT[scenario]
+    from held_out2 import SCENARIOS as HELD_OUT_2
+    return HELD_OUT_2[scenario]
 
 
 def start(scenario, log_path, port=0):
