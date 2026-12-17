@@ -86,10 +86,10 @@ class SkillAssetTests(unittest.TestCase):
         self.assertIn("`blocker`", content)
 
     def test_findings_have_one_plain_shape(self) -> None:
-        content = (SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8")
+        content = (ROOT / "SKILL.md").read_text(encoding="utf-8")
         for phrase in ("**Issue:**", "**Why:**", "**Fix:**", "plain English", "ask for the fact"):
             self.assertIn(phrase, content)
-        patterns = (SKILL_ROOT / "references" / "review-patterns.md").read_text(encoding="utf-8")
+        patterns = self.read_reference("review-patterns.md")
         self.assertIn("shape in `SKILL.md`", patterns)
 
     def test_every_reference_is_routed_and_the_core_stays_small(self) -> None:

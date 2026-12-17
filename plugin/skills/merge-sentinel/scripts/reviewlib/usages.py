@@ -31,7 +31,10 @@ def _declared(line: str) -> str:
 
 
 def changed_names(diff: str) -> tuple[list[str], list[str]]:
-    """Names whose declaration line changed, then names whose body changed."""
+    """Names whose declaration line changed or went, then names whose body changed.
+
+    A name that only appears on added lines is new: nothing depended on it before.
+    """
     declared: list[str] = []
     enclosing: list[str] = []
     current = ""
@@ -46,7 +49,10 @@ def changed_names(diff: str) -> tuple[list[str], list[str]]:
             current = name
         if line[0] != " " and line[1:].strip() and current:
             (declared if name else enclosing).append(current)
-    keep = lambda names: [n for n in dict.fromkeys(names) if len(n) > 3 and n.lower() not in COMMON]
+    old = {_declared(l[1:]) for l in diff.split("\n") if l.startswith((" ", "-"))}
+    old |= {_declared(l.split("@@", 2)[-1].strip()) for l in diff.split("\n") if l.startswith("@@")}
+    keep = lambda names: [n for n in dict.fromkeys(names)
+                          if n in old and len(n) > 3 and n.lower() not in COMMON]
     return keep(declared), [n for n in keep(enclosing) if n not in declared]
 
 
@@ -83,18 +89,18 @@ def collect(out: Path, transport: Transport | None) -> None:
     target = out / "usages.txt"
     target.unlink(missing_ok=True)
     state = snapshot.load(out)
-    declared: list[str] = []
-    enclosing: list[str] = []
+    ranked: list[tuple[int, int, str]] = []  # names in file, signature before body, name
     changed: dict[str, set[str]] = {}
     for entry in state["files"]:
-        if entry["generated"] or not CODE.search(entry["path"]):
+        if entry["generated"] or entry["kind"] == "added" or not CODE.search(entry["path"]):
             continue
         diff = snapshot.diff_text(out, entry)
         first, second = changed_names(diff)
-        declared += first
-        enclosing += second
+        # A file that changes one or two names was edited by hand; dozens are usually a sweep.
+        ranked += [(len(first) + len(second), rank, name)
+                   for rank, names_ in enumerate((first, second)) for name in names_]
         changed[entry["path"]] = {l[1:].strip() for l in diff.split("\n") if l.startswith("+")}
-    names = list(dict.fromkeys(declared + enclosing))
+    names = list(dict.fromkeys(name for _, _, name in sorted(ranked, key=lambda r: r[:2])))
     lines, unused, failed = [], [], []
     for name in names[:MAX_NAMES]:
         try:
@@ -106,6 +112,7 @@ def collect(out: Path, transport: Transport | None) -> None:
         if not hits:
             unused.append(name)
             continue
+        hits.sort(key=lambda h: (h[0] in changed, "test" in h[0].lower()))  # outside the change, not tests, first
         for path, number, text in hits[:MAX_HITS]:
             lines.append(f"{name} @ {path}:{number}{' [changed file]' if path in changed else ''}: {text}")
         if more or len(hits) > MAX_HITS:
@@ -114,7 +121,9 @@ def collect(out: Path, transport: Transport | None) -> None:
         lines.append("No other use found (text search): " + ", ".join(unused))
     skipped = names[MAX_NAMES:]
     if skipped or failed:
-        lines.append("NOT searched: " + ", ".join(skipped + failed))
+        shown = ", ".join((failed + skipped)[:12])
+        more_names = len(failed) + len(skipped) - 12
+        lines.append(f"NOT searched: {shown}" + (f" and {more_names} more changed names" if more_names > 0 else ""))
     if lines:
         snapshot._write(target, "\n".join(
             ["Uses of changed names outside the changed lines (may still expect the old behaviour):"] + lines))
