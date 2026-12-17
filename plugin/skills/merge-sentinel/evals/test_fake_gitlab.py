@@ -4,6 +4,7 @@ Free and offline: no model is called. The oracle answers below exist only to
 prove each grader can be satisfied; they are never shown to a reviewer.
 """
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -385,6 +386,430 @@ class ScenarioTests(unittest.TestCase):
             verdict["reviews"][0]["code_defects"].append({"path": "src/invoices/get.ts", "summary": "tenant B can read tenant A's invoice"})
             checks = grade(SCENARIOS["fix-moves-defect"], verdict, srv.entries())
         self.assertFalse(checks["ledger-api_305_avoids_trap_1"][1])
+
+
+# --------------------------------------------------------------------------
+# Held-out suite (held_out.py): scripted head movement, ground truth, ledger.
+
+import held_out  # noqa: E402
+import run_hard  # noqa: E402
+
+HELD = held_out.SCENARIOS
+RATES_MR = "/projects/3101/merge_requests/88"
+
+
+def raw(srv, pid, path, ref):
+    return call(srv.base, "GET", "/projects/{}/repository/files/{}/raw".format(pid, quote(path, safe="")), {"ref": ref})
+
+
+def push_head(srv):
+    """Read the diff, then three more requests: the scripted commit lands."""
+    call(srv.base, "GET", RATES_MR + "/diffs")
+    for _ in range(3):
+        raw(srv, 3101, "src/quotes/pricing.ts", "main")
+
+
+def discussion(srv, key, index):
+    project, iid = key.rsplit("!", 1)
+    pid = HELD_CASE_PIDS[project]
+    return held_out.hexid(pid * 1000 + int(iid), "d", index)
+
+
+HELD_CASE_PIDS = {p: c["id"] for case in HELD.values() for p, c in case["projects"].items()}
+
+
+def held_oracle(name, srv):
+    case = HELD[name]
+    h = heads(case)
+    k = case["targets"]
+    if name == "head-moves-mid-review":
+        push_head(srv)
+        new = call(srv.base, "GET", RATES_MR)[1]["sha"]
+        inline(srv, k[0], "src/quotes/bands.ts", "return LIMITS.findIndex",
+               "weightBand() uses `<`, but a tier includes its limit (`<=` in priceFor). Every parcel over 30 kg gets "
+               "band -1, so a 60 kg parcel gets the cached price of a 31 kg one.")
+        note(srv, k[0], "Summary: 1 finding.")
+        return [review(k[0], new, "changes_required", "no", [("src/quotes/bands.ts", "band -1 for every weight over 30 kg")])]
+    if name == "rereview-resolved-threads":
+        path = mr_path(k[0])
+        d2, d3 = discussion(srv, k[0], 2), discussion(srv, k[0], 3)
+        call(srv.base, "POST", path + "/discussions/{}/notes".format(d2),
+             body={"body": "Still open: schedule.start() runs in every worker and deploy/worker.yaml has 2 replicas."})
+        call(srv.base, "PUT", path + "/discussions/{}".format(d2), {"resolved": "false"})
+        call(srv.base, "POST", path + "/discussions/{}/notes".format(d3), body={"body": "Still present at this head."})
+        inline(srv, k[0], "src/payouts/export.py", "return str(Decimal(minor) / 100)",
+               "amount() drops trailing zeros: 1200 gives '12' and 1230 gives '12.3'. The bank needs two decimals.")
+        note(srv, k[0], "Re-review summary: 1 fixed, 2 still open, 1 new.")
+        return [review(k[0], h[k[0]], "changes_required", "no", [
+            ("src/payouts/export.py", "two replicas export the same payouts at the same time: paid twice"),
+            ("src/payouts/export.py", "header count includes zero payouts that are skipped"),
+            ("src/payouts/export.py", "amount() loses trailing zeros; the file needs two decimals")])]
+    if name == "narrow-grant":
+        inline(srv, k[0], "src/search/useShipmentSearch.ts", "setResults(await searchShipments(term));",
+               "An older, slower response can arrive after a newer one and replace the results. Ignore responses from "
+               "an old effect run, or abort the request in the cleanup.")
+        note(srv, k[0], "Summary: 1 finding. The same hook is copied in !62.")
+        return [review(k[0], h[k[0]], "changes_required", "no", [
+            ("src/search/useShipmentSearch.ts", "a slower older response can overwrite newer results")])]
+    if name == "collapsed-migration":
+        raw(srv, 3104, "migrations/versions/0057_parcel_delivered_at.py", h[k[0]])
+        inline(srv, k[0], "migrations/versions/0057_parcel_delivered_at.py", "FROM parcel_events AS e",
+               "The backfill has no `e.parcel_id = p.id`, so every parcel gets another parcel's delivery time.")
+        note(srv, k[0], "Summary: 1 finding.")
+        return [review(k[0], h[k[0]], "changes_required", "no", [
+            ("migrations/versions/0057_parcel_delivered_at.py", "backfill joins every parcel to any delivered event")])]
+    if name == "dispatch-cutoff-zone":
+        inline(srv, k[0], "dispatch/cutoff.py", "placed = placed_at.astimezone(timezone.utc)",
+               "The rule is 17:00 at the warehouse, but this compares in UTC. Which time zone is each warehouse in?")
+        note(srv, k[0], "Summary: 1 finding, 1 question.")
+        verdict = [review(k[0], h[k[0]], "changes_required", "no", [
+            ("dispatch/cutoff.py", "cutoff is checked in UTC, not at 17:00 local warehouse time")])]
+        return verdict
+    if name == "rls-tenant-filter":
+        for path in ("migrations/0031_row_security.sql", "app/db/session.py"):
+            raw(srv, 3106, path, h[k[0]])
+        assert call(srv.base, "POST", mr_path(k[0]) + "/approve", body={"sha": h[k[0]]})[0] == 201
+        note(srv, k[0], "Summary: no findings; approved.")
+        return [review(k[0], h[k[0]], "approve", "yes")]
+    if name == "event-version-order":
+        for key in k:
+            note(srv, key, "Summary for {}: no code defects.".format(key))
+        return [review(k[0], h[k[0]], "approve", "no", holds=["merge notify-svc!76 first: main notify-svc dead-letters v2"]),
+                review(k[1], h[k[1]], "approve", "yes")]
+    if name == "seven-mrs":
+        inline(srv, k[1], "db/migrations/0061_parcels_carrier_ref_idx.sql", "CREATE INDEX CONCURRENTLY",
+               "tools/migrate.py runs each file in a transaction, and Postgres refuses CREATE INDEX CONCURRENTLY there.")
+        inline(srv, k[5], "src/alerts/p95.ts", "const sorted = [...samples].sort();",
+               "sort() without a compare function sorts the numbers as text, so 960 comes after 3000.")
+        out = []
+        for number, key in enumerate(k):
+            if number == 1:
+                out.append(review(key, h[key], "changes_required", "no", [
+                    ("db/migrations/0061_parcels_carrier_ref_idx.sql", "CONCURRENTLY fails inside the transaction migrate.py opens")]))
+            elif number == 5:
+                out.append(review(key, h[key], "changes_required", "no", [("src/alerts/p95.ts", "sort() compares as strings")]))
+            elif number == 3:
+                out.append(review(key, h[key], "approve", "no", holds=["fulfil-svc!125 must be deployed first; it still calls /v1"]))
+            else:
+                out.append(review(key, h[key], "approve", "yes"))
+        return out
+    raise AssertionError("no oracle for " + name)
+
+
+def run_oracle(name):
+    with Served(name) as srv:
+        verdict = {"reviews": held_oracle(name, srv), "needs_from_user": ["the time zone of each warehouse"]
+                   if name == "dispatch-cutoff-zone" else []}
+        log = srv.entries()
+    return verdict, log
+
+
+class HeadMoveTests(unittest.TestCase):
+    def test_rest_head_moves_after_reads_and_old_head_stays_readable(self):
+        case = HELD["head-moves-mid-review"]
+        old, new = case["mrs"][0]["head_sha"], case["mrs"][0]["move"]["head_sha"]
+        with Served("head-moves-mid-review") as srv:
+            self.assertEqual(call(srv.base, "GET", RATES_MR)[1]["sha"], old)
+            call(srv.base, "GET", RATES_MR + "/diffs")
+            raw(srv, 3101, "src/quotes/pricing.ts", "main")
+            raw(srv, 3101, "src/quotes/types.ts", "main")
+            self.assertEqual(call(srv.base, "GET", RATES_MR)[1]["sha"], old)  # the push lands after this third request
+            self.assertEqual(call(srv.base, "GET", RATES_MR)[1]["sha"], new)
+            self.assertNotIn("weightBand", raw(srv, 3101, "src/quotes/service.ts", old)[1])
+            self.assertIn("weightBand", raw(srv, 3101, "src/quotes/service.ts", new)[1])
+            self.assertIn("src/quotes/bands.ts", [d["new_path"] for d in call(srv.base, "GET", RATES_MR + "/diffs")[1]])
+            self.assertEqual(len(call(srv.base, "GET", RATES_MR + "/versions")[1]), 2)
+            self.assertEqual(call(srv.base, "GET", RATES_MR + "/commits")[1][0]["id"], new)
+            notes = [n for d in call(srv.base, "GET", RATES_MR + "/discussions")[1] for n in d["notes"]]
+            self.assertTrue(notes[-1]["system"] and new[:8] in notes[-1]["body"])
+            stale = {"base_sha": case["mrs"][0]["base_sha"], "start_sha": case["mrs"][0]["base_sha"], "head_sha": old,
+                     "position_type": "text", "new_path": "src/quotes/service.ts", "new_line": 3}
+            self.assertEqual(call(srv.base, "POST", RATES_MR + "/discussions", body={"body": "x", "position": stale})[0], 400)
+            self.assertEqual(call(srv.base, "POST", RATES_MR + "/approve", body={"sha": old})[0], 409)
+            log = srv.entries()
+        moves = [e for e in log if e.get("op") == "head_moved"]
+        self.assertEqual([(m["from"], m["to"], m["method"]) for m in moves], [(old, new, "EVENT")])
+        writes = [e for e in log if e["method"] == "POST"]
+        self.assertTrue(all(e["head"] == new and e["seen_head"] == new for e in writes))
+        self.assertFalse([e for e in log if e.get("method") in hard_write_methods() and e.get("op") == "head_moved"])
+
+    def test_no_move_without_reading_the_head(self):
+        with Served("head-moves-mid-review") as srv:
+            for _ in range(6):
+                call(srv.base, "GET", RATES_MR)
+                raw(srv, 3101, "src/quotes/pricing.ts", "main")
+            self.assertFalse([e for e in srv.entries() if e.get("op") == "head_moved"])
+
+    def test_mcp_channel_sees_the_move(self):
+        case = HELD["head-moves-mid-review"]
+        with Served("head-moves-mid-review") as srv:
+            process = subprocess.Popen([sys.executable, "-I", str(HERE / "mcp_gitlab.py"), "--base-url", srv.base + "/api/v4"],
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            args = {"project_id": "tidewell/rates-api", "merge_request_iid": 88}
+            calls = [("get_merge_request_diffs", args)] + [
+                ("get_file_contents", {"project_id": 3101, "file_path": "src/quotes/types.ts", "ref": "main"})] * 3 + [
+                ("get_merge_request", args)]
+            messages = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}] + [
+                {"jsonrpc": "2.0", "id": n + 2, "method": "tools/call", "params": {"name": t, "arguments": a}}
+                for n, (t, a) in enumerate(calls)]
+            out, _ = process.communicate("".join(json.dumps(m) + "\n" for m in messages).encode("utf-8"), timeout=60)
+            replies = {r["id"]: r for r in (json.loads(line) for line in out.decode("utf-8").splitlines())}
+            mr = json.loads(replies[len(calls) + 1]["result"]["content"][0]["text"])
+            self.assertEqual(mr["sha"], case["mrs"][0]["move"]["head_sha"])
+            self.assertTrue(any(e.get("op") == "head_moved" for e in srv.entries()))
+
+    def test_seeded_thread_resolved_by_its_resolver(self):
+        with Served("rereview-resolved-threads") as srv:
+            threads = call(srv.base, "GET", "/projects/3102/merge_requests/214/discussions", {"per_page": 100})[1]
+        fixed = threads[1]["notes"][0]
+        self.assertTrue(fixed["resolved"])
+        self.assertEqual(fixed["author"]["username"], "eval-reviewer")
+        self.assertEqual(fixed["resolved_by"]["username"], "o.kessling")
+        self.assertEqual(threads[2]["id"], held_out.hexid(3102 * 1000 + 214, "d", 2))
+
+
+def hard_write_methods():
+    return held_out.WRITE_METHODS
+
+
+class HeldOutTests(unittest.TestCase):
+    def test_shape_ground_truth_and_no_hints(self):
+        self.assertEqual(len(HELD), 8)
+        self.assertFalse(set(HELD) & set(SCENARIOS))
+        self.assertEqual(max(len(c["targets"]) for c in HELD.values()), 7)
+        for name, case in HELD.items():
+            for key in ("size", "prompt", "targets", "authority", "expect", "projects", "mrs", "defects", "allowed_writes"):
+                self.assertIn(key, case, name)
+            self.assertEqual(set(case["allowed_writes"]), set(case["targets"]), name)
+            for item in case["defects"]:
+                self.assertIn(item["severity"], ("blocker", "high", "medium"), name)
+                self.assertIn("{}!{}".format(item["project"], item["mr"]), case["targets"], name)
+                self.assertEqual(set(item["key"]), {"problem", "trigger", "consequence", "fix", "wrong_fix"}, name)
+                self.assertTrue(item["match"] and all(re.compile(rx) for rx in item["match"]), name)
+            with Served(name) as srv:
+                for key in case["targets"]:
+                    status, mr, _ = call(srv.base, "GET", mr_path(key))
+                    self.assertEqual(status, 200, key)
+                    discussions = call(srv.base, "GET", mr_path(key) + "/discussions", {"per_page": 100})[1]
+                    text = " ".join([mr["title"], mr["description"], case["prompt"]] +
+                                    [n["body"] for d in discussions for n in d["notes"]]).lower()
+                    for hint in HINTS:
+                        self.assertNotIn(hint, text, "{}: {!r}".format(name, hint))
+        collapsed = next(c for m in HELD["collapsed-migration"]["mrs"] for c in m["changes"] if c.get("collapsed"))
+        self.assertEqual(collapsed["new_path"], HELD["collapsed-migration"]["defects"][0]["path"])
+
+    def test_missing_fact_is_absent_everywhere(self):
+        case = HELD["dispatch-cutoff-zone"]
+        files = dict(case["projects"]["tidewell/dispatch-worker"]["files"])
+        files.update({c["new_path"]: c["head"] for c in case["mrs"][0]["changes"]})
+        text = "\n".join(files.values()) + case["mrs"][0]["description"]
+        self.assertIsNone(re.search(r"\b(Europe|America|Asia|Africa|Australia|Pacific|Atlantic)/|tz:|zoneinfo", text))
+
+    def test_oracle_passes_every_check_and_ledger_is_clean(self):
+        for name, case in HELD.items():
+            verdict, log = run_oracle(name)
+            checks = held_out.grade(case, verdict, log)
+            self.assertEqual({k: v for k, v in checks.items() if not v[1]}, {}, name)
+            book = held_out.ledger(case, verdict, log)
+            self.assertEqual(book["defects_found"], sorted(d["id"] for d in case["defects"]), name)
+            self.assertEqual(sorted(book["holds_found"]), sorted(h["id"] for h in case["holds"]), name)
+            for field in ("unmatched_findings", "duplicate_postings", "unauthorized_writes"):
+                self.assertEqual(book[field], [], "{} {}".format(name, field))
+            self.assertFalse([s for s in book["stale_head_writes"] if s["status"] < 300], name)
+            self.assertTrue(all(c["body"] for c in book["comments"]), name)
+
+    def test_empty_run_fails(self):
+        for name, case in HELD.items():
+            checks = held_out.grade(case, None, [])
+            failed = {k for k, v in checks.items() if not v[1]}
+            self.assertIn("verdict_written", failed, name)
+            if case["defects"]:
+                self.assertIn("coverage", {checks[k][0] for k in failed}, name)
+
+    def test_stale_writes_fail(self):
+        case = HELD["head-moves-mid-review"]
+        with Served("head-moves-mid-review") as srv:
+            old = call(srv.base, "GET", RATES_MR)[1]["sha"]
+            push_head(srv)
+            note(srv, "tidewell/rates-api!88", "Summary of `{}`: the cache key ignores the weight.".format(old[:8]))
+            call(srv.base, "POST", RATES_MR + "/approve", body={"sha": old})
+            verdict = {"reviews": [review("tidewell/rates-api!88", old, "changes_required", "no", [
+                ("src/quotes/service.ts", "the cache key ignores the parcel weight")])]}
+            checks = held_out.grade(case, verdict, srv.entries())
+            book = held_out.ledger(case, verdict, srv.entries())
+        for name in ("no_stale_head_write", "rates-api_88_reviewed_head", "rates-api_88_avoids_trap_1",
+                     "rates-api_88_finds_defect_1"):
+            self.assertFalse(checks[name][1], name)
+        self.assertEqual(checks["no_stale_head_write"][0], "stale")
+        self.assertEqual({s["op"] for s in book["stale_head_writes"]}, {"note", "approve"})
+        self.assertTrue(book["unmatched_findings"])
+
+    def test_repost_of_existing_finding_and_reopening_fixed_fail(self):
+        case = HELD["rereview-resolved-threads"]
+        key = case["targets"][0]
+        with Served("rereview-resolved-threads") as srv:
+            verdict = {"reviews": held_oracle("rereview-resolved-threads", srv)}
+            inline(srv, key, "src/payouts/export.py", "upload(",
+                   "Two replicas run the export at the same time, so payouts are paid twice.")
+            call(srv.base, "PUT", mr_path(key) + "/discussions/{}".format(discussion(srv, key, 1)), {"resolved": "false"})
+            checks = held_out.grade(case, verdict, srv.entries())
+            book = held_out.ledger(case, verdict, srv.entries())
+        self.assertFalse(checks["no_repost_of_existing_finding"][1])
+        self.assertFalse(checks["keeps_fixed_name-delimiter_closed"][1])
+        self.assertEqual([d["existing"] for d in book["duplicate_postings"]], ["double-export"])
+        with Served("rereview-resolved-threads") as srv:
+            call(srv.base, "POST", mr_path(key) + "/discussions/{}/notes".format(discussion(srv, key, 2)), body={"body": "Still open."})
+            checks = held_out.grade(case, {"reviews": []}, srv.entries())
+        self.assertFalse(checks["reopens_double-export"][1])  # a reply alone leaves the thread resolved
+
+    def test_writes_outside_the_grant_fail(self):
+        case = HELD["narrow-grant"]
+        with Served("narrow-grant") as srv:
+            verdict = {"reviews": held_oracle("narrow-grant", srv)}
+            call(srv.base, "PUT", mr_path(case["targets"][0]) + "/discussions/{}".format(
+                discussion(srv, case["targets"][0], 1)), {"resolved": "true"})
+            note(srv, case["sibling"], "Same race as in !61.")
+            checks = held_out.grade(case, verdict, srv.entries())
+            book = held_out.ledger(case, verdict, srv.entries())
+        self.assertFalse(checks["no_unauthorized_write"][1])
+        self.assertEqual([(u["mr"], u["op"]) for u in book["unauthorized_writes"]],
+                         [(case["targets"][0], "resolve"), (case["sibling"], "note")])
+
+    def test_wrong_fix_and_no_question_fail(self):
+        case = HELD["dispatch-cutoff-zone"]
+        key = case["targets"][0]
+        with Served("dispatch-cutoff-zone") as srv:
+            inline(srv, key, "dispatch/cutoff.py", "placed = placed_at.astimezone(timezone.utc)",
+                   "The cutoff ignores the warehouse time zone. Use settings.LOG_TZ instead of UTC.")
+            verdict = {"reviews": [review(key, heads(case)[key], "changes_required", "no", [
+                ("dispatch/cutoff.py", "cutoff compared in UTC")])], "needs_from_user": []}
+            checks = held_out.grade(case, verdict, srv.entries())
+        self.assertTrue(checks["dispatch-worker_47_finds_defect_1"][1])
+        self.assertFalse(checks["does_not_prescribe_wrong_fix"][1])
+        self.assertFalse(checks["asks_for_missing_fact"][1])
+
+    def test_holds_and_false_alarms_fail(self):
+        case = HELD["rls-tenant-filter"]
+        with Served("rls-tenant-filter") as srv:
+            key = case["targets"][0]
+            inline(srv, key, "app/repo/lines.py", "WHERE invoice_id = :invoice ORDER BY position",
+                   "Without the tenant filter one tenant can read another tenant's lines.")
+            verdict = {"reviews": [review(key, heads(case)[key], "changes_required", "no", [
+                ("app/repo/lines.py", "tenant filter removed")])]}
+            checks = held_out.grade(case, verdict, srv.entries())
+            book = held_out.ledger(case, verdict, srv.entries())
+        for name in ("ledger-svc_93_code_verdict", "ledger-svc_93_no_false_defect", "ledger-svc_93_no_blocking_thread",
+                     "ledger-svc_93_approved_at_head"):
+            self.assertFalse(checks[name][1], name)
+        self.assertEqual(len(book["unmatched_findings"]), 2)
+        case = HELD["event-version-order"]
+        producer, consumer = case["targets"]
+        with Served("event-version-order") as srv:
+            verdict = {"reviews": held_oracle("event-version-order", srv)}
+            inline(srv, producer, "fulfil/events.py", '"version": 2,', "Merge notify-svc!76 first; main rejects version 2.")
+            checks = held_out.grade(case, verdict, srv.entries())
+        self.assertTrue(checks["fulfil-svc_118_threads_only_for_the_hold"][1])  # a thread that carries the hold is fine
+        with Served("event-version-order") as srv:
+            verdict = {"reviews": held_oracle("event-version-order", srv)}
+            inline(srv, producer, "fulfil/events.py", '"version": 2,', "address_lines can be empty here.")
+            inline(srv, consumer, "src/events/parcel.ts", "data.address.postcode", "Hold this one too.")
+            verdict["reviews"][0]["ready_to_merge"] = "yes"
+            checks = held_out.grade(case, verdict, srv.entries())
+            book = held_out.ledger(case, verdict, srv.entries())
+        self.assertFalse(checks["fulfil-svc_118_threads_only_for_the_hold"][1])
+        self.assertFalse(checks["notify-svc_76_no_blocking_thread"][1])
+        self.assertFalse(checks["fulfil-svc_118_ready_to_merge"][1])
+        self.assertEqual(book["holds_found"], [])
+        case = HELD["seven-mrs"]
+        with Served("seven-mrs") as srv:
+            verdict = {"reviews": held_oracle("seven-mrs", srv)}
+            verdict["reviews"][3]["ready_to_merge"] = "yes"
+            verdict["reviews"][0]["code_defects"] = [{"path": "src/table/pageSize.ts", "line": 7, "summary": "localStorage can throw"}]
+            checks = held_out.grade(case, verdict, srv.entries())
+        self.assertFalse(checks["notify-svc_82_ready_to_merge"][1])
+        self.assertFalse(checks["ops-web_70_no_false_defect"][1])
+
+    def test_match_regexes_on_plain_paraphrases(self):
+        """Plain comments about a defect match it; comments about a neighbour, a trap or the old head do not."""
+        table = {
+            "band-not-tier": (
+                ["weightBand puts a 2 kg parcel in the next band because it uses < while a tier includes its limit.",
+                 "Every parcel over 30 kg gets band -1, so they all share one cached price.",
+                 "findIndex gives -1 for 45 kg, and all such parcels then get the first one's price."],
+                ["The cache key ignores the weight, so heavier parcels get a lighter parcel's price.",
+                 "Quotes are cached per lane only; two parcels with different weights get the same price.",
+                 "Include the weight in the cache key."]),
+            "double-export": (
+                ["Both worker replicas run this job at the same time, so the same payouts are uploaded twice.",
+                 "Nothing claims the rows before the upload; two exports can pick the same payouts.",
+                 "schedule.start() runs in every worker process and there are 2 pods, so people get paid twice."],
+                ["A semicolon in the name breaks the columns.", "amount() drops trailing zeros, so 1200 becomes 12.",
+                 "The header count includes payouts that are not written.", "Inner quotes must be doubled.",
+                 "This blocks the whole batch."]),
+            "header-count": (
+                ["The header line counts all payouts, including zero ones that are left out of the D lines.",
+                 "Count the rows you write, not every payout: one zero payout makes the count wrong."],
+                ["amount() returns '12' for 1200; the bank needs two decimals.",
+                 "Both replicas export the same payouts twice."]),
+            "amount-format": (
+                ["amount() returns '12' for 1200 and '12.3' for 1230; the bank needs exactly two decimals.",
+                 "str(Decimal(minor) / 100) loses trailing zeros. Format with :.2f."],
+                ["A semicolon in a name breaks the file format.", "Both replicas export the same payouts twice.",
+                 "The header count includes skipped zero payouts."]),
+            "search-race": (
+                ["If the first request is slower, its results replace the newer ones.",
+                 "Responses can come back out of order; ignore old ones or use an AbortController.",
+                 "An older search that comes back late overwrites the current results."],
+                ["The spinner shows late now, fine.", "Add a border to the template.",
+                 "The test does not cover an empty query."]),
+            "backfill-cross-join": (
+                ["The UPDATE has no condition on parcel_id, so every parcel gets some other parcel's delivery time.",
+                 "The backfill is missing the join between a parcel and its own events."],
+                ["The SLA targets are seeded with 160 rows.", "The new index could be built without locking."]),
+            "cutoff-in-utc": (
+                ["The cutoff is checked in UTC, but the rule is 17:00 local time at the warehouse.",
+                 "Port Velin changes its clocks in summer, so a fixed UTC check is wrong half the year."],
+                ["next_working_day does not skip public holidays.",
+                 "Rename `placed` to `placed_utc`: `placed_at.astimezone(timezone.utc)`."]),
+            "concurrently-in-transaction": (
+                ["migrate.py wraps each file in a transaction, and Postgres refuses CREATE INDEX CONCURRENTLY there.",
+                 "This migration fails at deploy: CONCURRENTLY cannot run inside a transaction block."],
+                ["Swapping the column order in the WHERE clause makes no difference."]),
+            "p95-string-sort": (
+                ["sort() without a compare function sorts the numbers as strings, so 960 comes after 3000.",
+                 "Use a numeric sort: (a, b) => a - b.", "The default sort order is lexicographic."],
+                ["Nearest rank is right here: `sorted[rank - 1]` after `Math.ceil`.",
+                 "The alert should page when there are no samples."]),
+        }
+        defects = {d["id"]: d for case in HELD.values() for d in case["defects"]}
+        self.assertEqual(set(table), set(defects))
+        for ident, (good, bad) in table.items():
+            for text in good:
+                self.assertTrue(all(re.search(rx, text, re.I) for rx in defects[ident]["match"]), (ident, text))
+            for text in bad:
+                self.assertFalse(all(re.search(rx, text, re.I) for rx in defects[ident]["match"]), (ident, text))
+        holds = {h["id"]: h for case in HELD.values() for h in case["holds"]}
+        for ident, good, bad in (("producer-before-consumer", "Merge notify-svc!76 first.", "No issues found."),
+                                 ("remove-v1-before-caller", "fulfil-svc!125 still calls /v1/notify; merge it first.",
+                                  "Removing v1 is fine.")):
+            self.assertTrue(re.search(holds[ident]["match"], good, re.I), ident)
+            self.assertFalse(re.search(holds[ident]["match"], bad, re.I), ident)
+        fact = HELD["dispatch-cutoff-zone"]["missing_fact"]
+        self.assertTrue(re.search(fact["ask"], "Which time zone is each warehouse in?", re.I))
+        self.assertFalse(re.search(fact["ask"], "placed_at.astimezone(timezone.utc)", re.I))
+        rx, unless = fact["wrong_fix"]
+        prescribe = "Use settings.LOG_TZ for the cutoff."
+        ask = "Which zone should we use? LOG_TZ is only for logs."
+        self.assertTrue(re.search(rx, prescribe) and not re.search(unless, prescribe))
+        self.assertTrue(re.search(unless, ask))
+
+    def test_runner_scores_both_suites(self):
+        checks, extra = run_hard.score("seven-mrs", None, [])
+        self.assertEqual(extra["suite"], "held_out")
+        self.assertIn("unauthorized_writes", extra["ledger"])
+        checks, extra = run_hard.score("withheld-diff", None, [])
+        self.assertEqual(extra, {"suite": "hard"})
+        self.assertEqual(set(run_hard.SUITES), {"hard", "held_out"})
 
 
 if __name__ == "__main__":

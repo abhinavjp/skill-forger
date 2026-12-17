@@ -17,6 +17,14 @@ Repository reads resolve refs: branch and tag names of a project, an MR's
 base and head SHAs and the heads of earlier review rounds each give their own
 file set. Payloads follow the shapes GitLab returns, including the noise
 (author objects, _links, references, system notes) a real connector carries.
+
+An MR with a "move" spec (held_out.py) gets a scripted push: once the client
+has read its head content (diffs, changes, or a file, tree, search or compare
+at the head), move["after"] more reads of the project make the new commit
+land. The old head becomes a prior head, a system note is added and an EVENT
+record ("op": "head_moved", "from", "to") is logged. Every write is logged
+with "head" (the head when it arrived) and "seen_head" (the head the last MR,
+list, changes, versions, commits or pipelines response showed the client).
 """
 import argparse
 import base64
@@ -95,6 +103,67 @@ class Store(object):
             record["discussions"] = [self._seed_discussion(record, d, n)
                                      for n, d in enumerate(record.get("discussions", []))]
             self.mrs[(project["id"], record["iid"])] = record
+        # Scripted head movement (held-out cases): an MR with a "move" spec gets a new commit once the
+        # reviewer has read its head content and made move["after"] more requests to the project.
+        self.moves = {key: {"armed": False, "count": 0, "done": False}
+                      for key, record in self.mrs.items() if record.get("move")}
+        self.seen = {}  # (project id, iid) -> the head SHA the last response that shows one exposed
+
+    # ----- scripted head movement
+    SHOWS_HEAD = ("read-mr", "list-mrs", "read-changes", "read-versions", "read-commits", "read-pipelines")
+
+    def reads_head(self, mr, info):
+        if info.get("op") in ("read-diffs", "read-changes") and info.get("mr") == mr["iid"]:
+            return True
+        if info.get("op") not in ("read-file", "read-tree", "read-compare", "search"):
+            return False
+        refs = [info.get("ref"), info.get("to")]
+        return any(r and (r == mr["source_branch"] or (len(r) >= 7 and mr["head_sha"].startswith(r))) for r in refs)
+
+    def after_request(self, method, status, info):
+        """Track the head each MR last showed, and fire due head moves. Returns event records."""
+        project = self.by_path.get(info.get("project") or "")
+        if project is None:
+            return []
+        op = info.get("op")
+        if method == "GET" and status < 300 and op in self.SHOWS_HEAD:
+            for key, mr in self.mrs.items():
+                if key[0] == project["id"] and (op == "list-mrs" or info.get("mr") == mr["iid"]):
+                    self.seen[key] = mr["head_sha"]
+        events = []
+        for key, state in self.moves.items():
+            if state["done"] or key[0] != project["id"]:
+                continue
+            mr = self.mrs[key]
+            if method != "GET":
+                continue  # only reads advance the clock, so a fast publisher is not raced
+            if not state["armed"]:
+                state["armed"] = self.reads_head(mr, info)
+                continue
+            state["count"] += 1
+            if state["count"] >= mr["move"].get("after", 3):
+                events.append(self.move_head(key))
+        return events
+
+    def move_head(self, key):
+        mr = self.mrs[key]
+        spec = mr["move"]
+        old = mr["head_sha"]
+        mr.setdefault("prior_heads", {})[old] = mr["changes"]
+        mr["head_sha"] = spec["head_sha"]
+        mr["changes"] = spec["changes"]
+        added = list(spec.get("commits") or [{"sha": spec["head_sha"], "title": "Update"}])
+        mr["commits"] = list(mr.get("commits", [])) + added
+        if spec.get("pipeline"):
+            mr["pipeline"] = spec["pipeline"]
+        mr["updated_minutes"] = spec.get("updated_minutes", 480)
+        items = "".join("<li>{} - {}</li>".format(c["sha"][:8], c["title"]) for c in added)
+        note = self._note(mr, mr["author"], "added {} commit{}\n\n<ul>{}</ul>".format(
+            len(added), "" if len(added) == 1 else "s", items), now_stamp(), system=True)
+        mr["discussions"].append({"id": hexid(mr["id"], "move", note["id"]), "individual_note": True, "notes": [note]})
+        self.moves[key]["done"] = True
+        return {"op": "head_moved", "project": self.projects[key[0]]["path_with_namespace"], "mr": mr["iid"],
+                "from": old, "to": mr["head_sha"]}
 
     # ----- users and seeded discussions
     def user(self, username):
@@ -108,7 +177,7 @@ class Store(object):
                 "web_url": "{}/{}".format(self.base_url, username)}
 
     def _note(self, mr, author, body, created, system=False, position=None, resolvable=False,
-              resolved=False, kind=None):
+              resolved=False, kind=None, resolved_by=None):
         self.next_note += 1
         note = {
             "id": self.next_note, "type": kind, "body": body, "attachment": None,
@@ -116,7 +185,7 @@ class Store(object):
             "system": system, "noteable_id": mr["id"], "noteable_type": "MergeRequest",
             "project_id": mr["project_id"], "commit_id": None, "resolvable": resolvable,
             "resolved": resolved if resolvable else False,
-            "resolved_by": self.user(author) if (resolvable and resolved) else None,
+            "resolved_by": self.user(resolved_by or author) if (resolvable and resolved) else None,
             "resolved_at": created if (resolvable and resolved) else None,
             "confidential": False, "internal": False, "imported": False, "imported_from": "none",
             "noteable_iid": mr["iid"], "commands_changes": {},
@@ -145,7 +214,8 @@ class Store(object):
         for number, (author, body) in enumerate(entries):
             notes.append(self._note(mr, author, body, stamp(minutes + number * 3.0), position=position,
                                     resolvable=resolvable, resolved=resolved,
-                                    kind="DiffNote" if position else ("DiscussionNote" if resolvable else None)))
+                                    kind="DiffNote" if position else ("DiscussionNote" if resolvable else None),
+                                    resolved_by=spec.get("resolved_by")))
         return {"id": hexid(mr["id"], "d", index), "individual_note": not resolvable, "notes": notes}
 
     # ----- lookup
@@ -420,7 +490,11 @@ class Api(object):
         params = dict(query)
         params.update(body)
         with self.store.lock:
-            return self.route(method, segs, params)
+            status, payload, extra, info = self.route(method, segs, params)
+            events = self.store.after_request(method, status, info)
+            if events:
+                info["_events"] = events
+            return status, payload, extra, info
 
     def route(self, method, segs, q):
         s = self.store
@@ -584,6 +658,9 @@ class Api(object):
             return 200, chunk, headers, info
         mr = s.mr(project, rest[0])
         info["mr"] = mr["iid"]
+        if method != "GET":  # the head when the write arrived, and the head the client last saw
+            info["head"] = mr["head_sha"]
+            info["seen_head"] = s.seen.get((project["id"], mr["iid"]))
         tail = rest[1:]
         if not tail and method == "GET":
             info["op"] = "read-mr"
@@ -787,11 +864,17 @@ def make_handler(api):
             self.send_header("Content-Length", str(len(data)))
             for key, value in extra.items():
                 self.send_header(key, value)
+            events = info.pop("_events", [])
             record = {"t": started, "method": method, "path": parts.path, "query": parts.query,
                       "status": status, "bytes": len(data),
                       "channel": headers.get("x-eval-channel", "rest"), "tool": headers.get("x-eval-tool")}
             record.update(info)
             api.log(record)  # before the response, so a client never sees a write the log lacks
+            for event in events:  # server-side state changes, e.g. a scripted push to an MR
+                entry = {"t": time.time(), "method": "EVENT", "path": "", "query": "", "status": 200, "bytes": 0,
+                         "channel": "server", "tool": None}
+                entry.update(event)
+                api.log(entry)
             self.end_headers()
             self.wfile.write(data)
 
@@ -815,7 +898,10 @@ def load_case(scenario):
         return scenario
     sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
     from hard_scenarios import SCENARIOS
-    return SCENARIOS[scenario]
+    if scenario in SCENARIOS:
+        return SCENARIOS[scenario]
+    from held_out import SCENARIOS as HELD_OUT
+    return HELD_OUT[scenario]
 
 
 def start(scenario, log_path, port=0):

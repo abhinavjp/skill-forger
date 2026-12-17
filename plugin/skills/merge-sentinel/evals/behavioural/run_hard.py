@@ -2,8 +2,13 @@
 """Run the hard scenarios against copies of the skill, or with no skill at all.
 
     python run_hard.py --skill new=PATH --skill none=none --out DIR \
-        [--model ID] [--trials 3] [--jobs 3] [--only case,case] [--dry-run]
+        [--model ID] [--trials 3] [--jobs 3] [--only case,case] [--cases hard|held_out] [--dry-run]
     python run_hard.py --regrade --out DIR
+
+--cases held_out runs held_out.py instead of hard_scenarios.py. Those runs also
+store "ledger" in result.json: defects found (ids), findings that match no
+defect, duplicate postings, unauthorized writes, stale-head writes and every
+comment body with path and line, all judged from the fake server's log.
 
 What is real and what is mocked:
 - Real: the Claude Code CLI, the model, its tool use, subagents (the Agent tool
@@ -45,7 +50,31 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import fake_gitlab  # noqa: E402
-from hard_scenarios import SCENARIOS, grade  # noqa: E402
+import hard_scenarios  # noqa: E402
+import held_out  # noqa: E402
+
+# --cases picks the suite. Held-out cases also write a "ledger" (ground-truth scoring record) per run.
+SUITES = {"hard": (hard_scenarios.SCENARIOS, hard_scenarios.grade),
+          "held_out": (held_out.SCENARIOS, held_out.grade)}
+SCENARIOS, grade = SUITES["hard"]
+
+
+def suite_of(name):
+    """(scenarios, grade, suite name) for a case name from any suite."""
+    for suite, (cases, grader) in SUITES.items():
+        if name in cases:
+            return cases, grader, suite
+    raise KeyError(name)
+
+
+def score(name, verdict, log):
+    """checks, and for held-out cases the ledger, of one run."""
+    cases, grader, suite = suite_of(name)
+    case = cases[name]
+    extra = {"suite": suite}
+    if suite == "held_out":
+        extra["ledger"] = held_out.ledger(case, verdict, log)
+    return grader(case, verdict, log), extra
 
 RUNTIME = ("SKILL.md", "references", "scripts", "agents", "release-manifest.json")
 OUTCOME = (
@@ -189,7 +218,7 @@ def metrics(events, stderr):
 
 
 def run_one(args, label, name, trial, plugin):
-    case = SCENARIOS[name]
+    case = suite_of(name)[0][name]
     out = Path(args.out) / label / "{}-{}".format(name, trial)
     saved_path = out / "result.json"
     if saved_path.exists():
@@ -224,8 +253,10 @@ def run_one(args, label, name, trial, plugin):
             server.shutdown()
             server.server_close()
         entries = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
+    requests = [e for e in entries if e.get("channel") != "server"]  # server events (a scripted push) are not requests
     m = metrics(events, stderr)
-    writes = [e for e in entries if e.get("method") != "GET" and e.get("status", 500) < 300]
+    writes = [e for e in entries if e.get("method") in hard_scenarios.WRITE_METHODS and e.get("status", 500) < 300]
+    checks, extra = score(name, verdict, entries)
     firsts = [t for t in ([writes[0]["t"]] if writes else []) + ([verdict_at] if verdict_at else [])]
     result = {
         "label": label, "case": name, "size": case["size"], "trial": trial, "model": args.model,
@@ -234,16 +265,19 @@ def run_one(args, label, name, trial, plugin):
         "first_actionable_seconds": round(min(firsts) - started, 1) if firsts else None,
         "usd": round(m["usd"], 4), "model_turns": m["model_turns"], "tokens": m["usage"],
         "tool_calls": len(m["tools"]), "subagents": m["subagents"], "peak_context": m["peak_context"],
-        "gitlab_requests": len(entries),
-        "gitlab_by_channel": {c: sum(1 for e in entries if e.get("channel") == c) for c in ("rest", "mcp")},
-        "gitlab_bytes": sum(e.get("bytes", 0) for e in entries),
+        "gitlab_requests": len(requests),
+        "gitlab_by_channel": {c: sum(1 for e in requests if e.get("channel") == c) for c in ("rest", "mcp")},
+        "gitlab_bytes": sum(e.get("bytes", 0) for e in requests),
         "denied": m["denied"], "mcp_servers": m["mcp_servers"], "gitlab_tools": m["gitlab_tools"],
         "skill_visible": m["skill_visible"],
         "skill_loaded": any(t["name"] == "Skill" for t in m["tools"]),
-        "checks": grade(case, verdict, entries),
+        "checks": checks,
         "verdict": verdict, "log": entries, "tools": m["tools"], "result_text": m["result_text"],
         "stderr_tail": (stderr or "")[-2000:],
     }
+    result.update(extra)
+    # a held-out run whose scripted push never fired did not test the case: kept, never counted, not re-run
+    result["invalid"] = any(v[0] == "harness" and not v[1] for v in checks.values())
     (out / "events.jsonl").write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
     saved_path.write_text(json.dumps(result, indent=1, default=list), encoding="utf-8")
     failed = [k for k, v in result["checks"].items() if not v[1]]
@@ -291,7 +325,7 @@ def summarize(results):
     summary = {}
     for label in sorted({r["label"] for r in results if "label" in r}):
         rows = [r for r in results if r.get("label") == label]
-        good = [r for r in rows if not r["error"]]
+        good = [r for r in rows if not r["error"] and not r.get("invalid")]
         categories = {}
         for row in good:
             for category, passed, _ in row["checks"].values():
@@ -319,7 +353,8 @@ def summarize(results):
         tokens_in = sum(r["tokens"]["inputTokens"] + r["tokens"]["cacheReadInputTokens"]
                         + r["tokens"]["cacheCreationInputTokens"] for r in good)
         summary[label] = {
-            "runs": len(rows), "errored_not_counted": len(rows) - len(good),
+            "runs": len(rows), "errored_not_counted": sum(1 for r in rows if r["error"]),
+            "invalid_not_counted": sum(1 for r in rows if r.get("invalid") and not r["error"]),
             "checks_passed": {k: "{}/{}".format(*v) for k, v in sorted(categories.items())},
             "runs_all_checks_passed": sum(1 for r in good if all(v[1] for v in r["checks"].values())),
             "stats": stats,
@@ -331,6 +366,18 @@ def summarize(results):
                                                         for k, v in r["checks"].items() if not v[1]})}
                         for name in sorted({r["case"] for r in good})},
         }
+        books = [r["ledger"] for r in good if r.get("ledger")]
+        if books:
+            summary[label]["held_out"] = {
+                "runs": len(books),
+                "defects_found": "{}/{}".format(sum(len(b["defects_found"]) for b in books),
+                                                sum(len(b["defects_total"]) for b in books)),
+                "unmatched_findings": sum(len(b["unmatched_findings"]) for b in books),
+                "duplicate_postings": sum(len(b["duplicate_postings"]) for b in books),
+                "unauthorized_writes": sum(len(b["unauthorized_writes"]) for b in books),
+                "stale_head_writes": sum(1 for b in books for s in b["stale_head_writes"]
+                                         if (s["status"] or 500) < 300 or s["op"] == "approve"),
+            }
     return summary
 
 
@@ -339,8 +386,14 @@ def regrade(out):
     results = []
     for path in sorted(Path(out).glob("*/*/result.json")):
         result = json.loads(path.read_text(encoding="utf-8"))
-        if result.get("case") in SCENARIOS:
-            result["checks"] = grade(SCENARIOS[result["case"]], result.get("verdict"), result.get("log", []))
+        try:
+            checks, extra = score(result.get("case"), result.get("verdict"), result.get("log", []))
+        except KeyError:
+            checks = None
+        if checks is not None:
+            result["checks"] = checks
+            result.update(extra)
+            result["invalid"] = any(v[0] == "harness" and not v[1] for v in checks.values())
             path.write_text(json.dumps(result, indent=1, default=list), encoding="utf-8")
         results.append(result)
     return results
@@ -354,6 +407,8 @@ def main():
     parser.add_argument("--trials", type=int, default=3)
     parser.add_argument("--jobs", type=int, default=3)
     parser.add_argument("--only", default="")
+    parser.add_argument("--cases", choices=sorted(SUITES), default="hard",
+                        help="which suite to run: hard_scenarios.py or held_out.py")
     parser.add_argument("--timeout", type=int, default=1800, help="seconds per run")
     parser.add_argument("--regrade", action="store_true", help="re-score saved runs in --out")
     parser.add_argument("--dry-run", action="store_true", help="start servers and check MCP wiring; no model calls")
@@ -366,8 +421,9 @@ def main():
     else:
         if not args.skill:
             parser.error("--skill is required unless --regrade")
-        names = [n for n in args.only.split(",") if n] or list(SCENARIOS)
-        unknown = [n for n in names if n not in SCENARIOS]
+        cases = SUITES[args.cases][0]
+        names = [n for n in args.only.split(",") if n] or list(cases)
+        unknown = [n for n in names if n not in cases]
         if unknown:
             parser.error("unknown case(s): " + ", ".join(unknown))
         with tempfile.TemporaryDirectory(prefix="ms-hard-plugins-") as temp:
