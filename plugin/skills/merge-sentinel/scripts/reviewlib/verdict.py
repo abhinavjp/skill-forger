@@ -380,6 +380,28 @@ def render(result: dict) -> str:
     return "\n".join(out)
 
 
+def _dropped(out: Path, items: list) -> list:
+    """An item refused as possibly blocking must come back retyped or justified, never just disappear."""
+    path = Path(out) / "refused.json"
+    try:
+        before = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+    except (OSError, ValueError):
+        before = []
+    items = [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
+    present = {_text(i.get("title")) for i in items}
+    now = [_text(i.get("title")) for i in items
+           if i.get("type") in ("advisory", "note", "question") and i.get("decides") is not True
+           and _text(i.get("title")) and _may_block("", i)]
+    if now:
+        try:
+            path.write_text(json.dumps(sorted(set(before) | set(now))), encoding="utf-8")
+        except OSError:
+            pass
+    return [f'"{title}" was refused as possibly blocking, and removing it does not settle it. Keep that title and '
+            "file it as a question with decides: true, a dependency or a gate, or as an advisory whose "
+            '"override" states the fact that settles it.' for title in before if title not in present]
+
+
 def evaluate(rounds: list, connect) -> tuple:
     """Lint, gather and decide every round. Returns (results, problems); nothing is decided if any problem."""
     loaded, problems = [], []
@@ -391,6 +413,7 @@ def evaluate(rounds: list, connect) -> tuple:
             problems.append(f"{out}: {error}")
             continue
         found = lint(batch.get("items"), state)
+        found += _dropped(out, batch.get("items"))
         problems.extend(f"{out}: {p}" for p in found)
         loaded.append((out, state, batch, not found))
     if not problems and len(loaded) > 1 and not any(

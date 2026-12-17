@@ -371,6 +371,15 @@ class PublishCommand(Base):
         rounds[0]["order"] = "Neither uses anything the other adds."
         self.assertEqual(self.run_main({"rounds": rounds})[0], 0)
 
+    def test_a_refused_item_cannot_simply_be_removed(self):
+        waiting = dict(ADVISORY, title="Basis", not_blocking_because="Revisit when the bank publishes section 4.")
+        self.assertEqual(self.run_main({"rounds": [{"snapshot": str(self.out), "items": [waiting]}]})[0], 2)
+        status, text = self.run_main({"rounds": [{"snapshot": str(self.out), "items": []}]})
+        self.assertEqual(status, 2)
+        self.assertIn("removing it does not settle it", text)
+        settled = dict(waiting, override="docs/bank.md section 4 already fixes the basis.")
+        self.assertEqual(self.run_main({"rounds": [{"snapshot": str(self.out), "items": [settled]}]})[0], 0)
+
     def test_rounds_are_one_group_and_the_block_comes_first(self):
         other = self.root / "other"
         snapshot.fetch(self.fake, "group/app!6", other)
