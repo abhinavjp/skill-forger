@@ -311,6 +311,16 @@ class PublishEnforces(Base):
         lines, status = self.send(note, items=[DEFECT])
         self.assertEqual((status, len(self.fake.writes)), (0, 1))
 
+    def test_a_write_that_keeps_failing_stops_after_three_attempts(self):
+        self.grant("top-level-note")
+        note = {"kind": "top-level-note", "summary": True}
+        for _ in range(3):
+            self.fake.fail = gitlab.TransportError("down", 502)
+            self.assertEqual(self.send(note, items=[])[1], 5)
+        with self.assertRaisesRegex(ValidationError, "failed 3 times"):
+            self.send(note, items=[])
+        self.assertEqual(self.fake.writes, [])
+
     def test_a_resolve_is_sent_again_after_a_reopen(self):
         self.grant("resolve", "reopen")
         self.fake.discussions.append({"id": "t1", "notes": [

@@ -29,6 +29,7 @@ from reviewlib.models import (
 
 
 OPERATIONS = {"top-level-note", "reply", "inline-discussion", "resolve", "reopen", "approve"}
+MAX_ATTEMPTS = 3  # the same write may fail this many times before a person looks
 STATES = {"intended", "attempted", "confirmed", "failed", "uncertain"}
 TRANSITIONS = {
     "intended": {"attempted", "confirmed", "failed", "uncertain"},
@@ -211,6 +212,7 @@ def validate(document: dict[str, object], ledger: dict[str, object]) -> tuple[di
     operations = ledger["operations"]
     assert isinstance(operations, dict)
     prior = operations.get(key)
+    attempts = 1
     if prior is not None:
         entry = _validate_entry(prior)
         if (
@@ -224,12 +226,16 @@ def validate(document: dict[str, object], ledger: dict[str, object]) -> tuple[di
         if entry["state"] != "failed":
             _fail("an earlier attempt of this operation is {}: read the remote state, then "
                   "record it confirmed or failed".format(entry["state"]))
+        attempts = int(entry.get("attempts") or 1) + 1
+        if attempts > MAX_ATTEMPTS:
+            _fail(f"this operation has failed {MAX_ATTEMPTS} times (last error: {entry['last_error'][:120]}): "
+                  "stop retrying, read the remote state, and tell the user")
     existing = _mapping(document, "remote").get("existing_fingerprints", [])
     fingerprint = document.get("finding_fingerprint")
     if fingerprint and fingerprint in existing:
         return answer("skip", "none", ["already-raised"], False)
     operations[key] = {"operation_id": operation_id, "idempotency_key": key, "operation": operation,
-                       "state": "intended", "remote_object_id": "", "last_error": ""}
+                       "state": "intended", "remote_object_id": "", "last_error": "", "attempts": attempts}
     if target:
         operations[key]["target"] = target
     ledger["revision"] = ledger["revision"] + 1
