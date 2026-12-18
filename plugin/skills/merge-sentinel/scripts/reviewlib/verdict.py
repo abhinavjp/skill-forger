@@ -18,7 +18,7 @@ import re
 import urllib.parse
 from pathlib import Path
 
-from . import snapshot
+from . import capability, snapshot, sources
 from .gitlab import TransportError
 
 SEVERITIES = ("Blocker", "Critical", "High", "Medium", "Low")
@@ -168,7 +168,7 @@ def remember_search(out: Path, term: str, hits: int) -> None:
 
 def gather(out: Path, state: dict, items: list, transport) -> dict:
     """The facts that need the provider or the repository: dependency states and search hits."""
-    facts = {"deps": {}, "search": {}, "seen": searched(out)}
+    facts = {"deps": {}, "search": {}, "seen": searched(out), "unread": sources.unread(out)}
     for item in items:
         if item.get("type") == "dependency":
             name = _mr(item["mr"], state)
@@ -302,6 +302,7 @@ def decide(state: dict, batch: dict, facts: dict) -> dict:
                            "Fix the defects and answer the questions, then review again."))
     unread = [_text(u) for u in batch.get("unread") or [] if _text(u)]
     gaps = list(state.get("problems") or []) + unread
+    gaps += [f"{path} (cited as a requirement, not read)" for path in facts.get("unread") or []]
     if gaps:
         holds.append(_hold("merge", "unknown", "Review incomplete", "Not reviewed: " + "; ".join(gaps) + ".",
                            "Review what is missing."))
@@ -380,6 +381,46 @@ def render(result: dict) -> str:
     return "\n".join(out)
 
 
+def _fact_problems(out: Path, batch: dict) -> list[str]:
+    """Every open line in a cited document needs an answer: the item that raises it, or why it does not matter."""
+    given = batch.get("facts") or {}
+    items = [i for i in batch.get("items") or [] if isinstance(i, dict)]
+    if not isinstance(given, dict):
+        return ['"facts" maps each open fact id to "item N" or "not relevant: <why>"']
+    problems = []
+    for source in sources.load(out):
+        for fact in source["facts"]:
+            answer = _text(given.get(fact["id"]))
+            where = f"{fact['id']} {source['path']}:{fact['line']} \"{fact['text'][:100]}\""
+            number = re.fullmatch(r"item (\d+)", answer, re.I)
+            if number:
+                item = items[int(number[1]) - 1] if 1 <= int(number[1]) <= len(items) else {}
+                good = item.get("type") in ("defect", "dependency") or (
+                    item.get("type") == "question" and item.get("decides") is True)
+                if not good:
+                    problems.append(f"{where}: item {number[1]} must be a defect, or a deciding question when the "
+                                    "open fact decides whether this code is right, or a dependency when another "
+                                    "merge request must go first. A gate is for a written rule, not for a fact "
+                                    "this code depends on.")
+            elif not (answer.lower().startswith("not relevant:") and len(answer) >= 28):
+                problems.append(f"{where}: the document says this is still open. Does it change what this merge "
+                                f'request should do? Add to the round "facts": {{"{fact["id"]}": "item N"}} for the '
+                                'item that raises it, or "not relevant: <why, in one sentence>".')
+    for ref in sources.references(out):
+        answer = _text(given.get(ref["id"]))
+        number = re.fullmatch(r"item (\d+)", answer, re.I)
+        where = f"{ref['id']} {ref['mr']} (open): \"{ref['title']}\""
+        if number:
+            item = items[int(number[1]) - 1] if 1 <= int(number[1]) <= len(items) else {}
+            if item.get("type") != "dependency":
+                problems.append(f"{where}: item {number[1]} must be a dependency item.")
+        elif not (answer.lower().startswith("not relevant:") and len(answer) >= 28):
+            problems.append(f"{where}: the description names it and it is not merged. Does this change need it merged "
+                            f'first? Add a dependency item and "facts": {{"{ref["id"]}": "item N"}}, or '
+                            f'"not relevant: <why, in one sentence>".')
+    return problems
+
+
 def _dropped(out: Path, items: list) -> list:
     """An item refused as possibly blocking must come back retyped or justified, never just disappear."""
     path = Path(out) / "refused.json"
@@ -427,6 +468,7 @@ def evaluate(rounds: list, connect, reread: bool = False) -> tuple:
             continue
         found = lint(batch.get("items"), state)
         found += _dropped(out, batch.get("items"))
+        found += _fact_problems(out, batch)
         problems.extend(f"{out}: {p}" for p in found)
         loaded.append((out, state, batch, not found))
     if not problems and len(loaded) > 1 and not any(
@@ -458,6 +500,10 @@ def evaluate(rounds: list, connect, reread: bool = False) -> tuple:
             problems.extend(f"{out}: {p}" for p in found)
             continue
         result = decide(state, batch, facts)
+        reason = capability.review_only_reason()
+        if reason:
+            result["approve_allowed"] = False
+            result["approve_blockers"] = result["approve_blockers"] + [reason]
         for term, error in (facts.get("search_errors") or {}).items():
             result["coverage"] += f"; search {term!r} unavailable ({error})"
         results.append(result)

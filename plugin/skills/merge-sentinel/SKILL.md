@@ -29,7 +29,7 @@ Then ask only what is still open, several items per command: `file <dir> <path>.
 
 ## The result: one more command, every review
 
-Write every raised item into one file with your file tool, then run `python <skill>/scripts/verdict.py --input review.json`. One round per merge request; rounds in one file are one delivery group. Use `[]` for no items.
+Write every raised item into one file with your file tool, then run `python <skill>/scripts/verdict.py --input review.json`. One round per merge request; rounds in one file are one delivery group. Use `[]` for no items. When you will publish, run `publish.py` (below) instead: it prints the same result first.
 
 ```json
 {"rounds": [{"snapshot": "<dir>", "unread": [], "items": [
@@ -40,7 +40,7 @@ Write every raised item into one file with your file tool, then run `python <ski
   {"type": "advisory", "title": "...", "not_blocking_because": "..."}]}]}
 ```
 
-`decides` is true when the answer decides whether the changed code is right. A `dependency` goes in the round of the merge request that waits. A `gate` needs a written rule that requires it (policy, issue, description or user); good practice you would prefer is an advisory. The script computes the code verdict, merge and delivery eligibility, holds and whether approval is allowed, from the items and the provider's state; it refuses items that are mistyped and questions the repository may already answer. Fix what it lists and run it again. Report its block as written, then each finding, file coverage and the reviewed head. A later round supersedes an earlier summary.
+`decides` is true when the answer decides whether the changed code is right. A `dependency` goes in the round of the merge request that waits. A `gate` needs a written rule that requires it (policy, issue, description or user); good practice you would prefer is an advisory. The script computes the code verdict, merge and delivery eligibility, holds and whether approval is allowed, from the items and the provider's state. If it lists problems, fix them and run it again. Report its block as written, then each finding, file coverage and the reviewed head. A later round supersedes an earlier summary.
 
 ## Write for the developer
 
@@ -57,7 +57,7 @@ One problem per finding. Use plain English for a reader whose first language is 
 
 Without permission, the review is read-only. When the script read the merge request, write and approve only with `publish.py`: connector writes skip its head, duplicate and authority checks. A grant covers the repository, merge requests, operations and conditions the user named; it stays in force on follow-ups and never extends. Publish after all findings are collected: add to the same file, per round, `"grant": {"operations": [...], "source": "<the user's words>"}` and `"operations"`, then run `python <skill>/scripts/publish.py --input review.json`. It prints the same result first.
 
-Operations: `{"kind": "inline-discussion", "item": 1}` (a defect or question), `{"kind": "top-level-note", "summary": true}` (rendered from the result; may be `{"fixed": [...], "notes": [...]}`), `reply` (`"thread": "T3"` with `"body"`, or `"item"` for a finding still not fixed), `resolve`, `reopen` (a resolved thread whose defect is still there: reopen it, then reply) and `approve` (only if the user named approval; refused unless the result allows it). It checks the live head, places lines, skips what is already raised and reports each outcome.
+Operations: `{"kind": "inline-discussion", "item": 1}` (a defect or question), `{"kind": "top-level-note", "summary": true}` (rendered from the result; may be `{"fixed": [...], "notes": [...]}`), `reply` (`"thread": "T3"` with `"body"`, or `"item"` for a finding still not fixed), `resolve`, `reopen` (a resolved thread whose defect is still there: reopen it, then reply) and `approve` (only if the user named approval; refused unless the result allows it).
 
 ## Only when needed
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -82,6 +83,9 @@ def note(ident, body, resolved=True, path="src/f0.py"):
 
 class Base(unittest.TestCase):
     def setUp(self):
+        approval = mock.patch.dict(os.environ, {"MERGE_SENTINEL_APPROVAL": "allow"})  # any host may approve in tests
+        approval.start()
+        self.addCleanup(approval.stop)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)

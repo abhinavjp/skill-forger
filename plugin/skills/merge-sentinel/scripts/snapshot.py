@@ -24,7 +24,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from reviewlib import snapshot, usages, verdict
+from reviewlib import snapshot, sources, usages, verdict
 from reviewlib.gitlab import TransportError, connect
 
 
@@ -93,6 +93,7 @@ def main(argv: list[str] | None = None) -> int:
                     targets.append((out, snapshot.fetch(transport, mr, out)))
             for out, _ in targets:
                 usages.collect(out, None if args.local else transport)
+                sources.collect(out, None if args.local else transport)
             items = []
             for out, previous in targets:
                 items.append(f"===== snapshot {out}")

@@ -405,6 +405,8 @@ def index(out: Path, full: bool = False) -> list[str]:
     status = "complete" if state["complete"] else "INCOMPLETE: " + "; ".join(state["problems"])
     items.append(f"Changed files: {len(state['files'])}, evidence {status}")
     items.extend(_file_line(f) for f in state["files"])
+    from . import sources
+    items.extend(sources.index_items(out))
     if state["policy"]:
         items.append("Project review policy exists on the target branch -> show --policy")
     human = [t for t in state["threads"] if not t["system"]]
@@ -524,9 +526,13 @@ def _revision(state: dict, ref: str) -> str:
     return ref
 
 
-def file_text(out: Path, path: str, ref: str, transport: Transport | None, project: str | None = None) -> str:
+def file_text(out: Path, path: str, ref: str, transport: Transport | None, project: str | None = None,
+              mark: bool = True) -> str:
     """A whole file at base or head. Committed revisions are cached in the snapshot."""
     state = load(out)
+    if mark and not project:
+        from . import sources
+        sources.mark_read(out, path)
     if project and ref in ("base", "head"):
         raise SnapshotError("another project needs its own --ref: a tag, branch or commit id")
     sha = _revision(state, ref)
