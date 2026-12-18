@@ -64,6 +64,26 @@ class Sources(Base):
             _, problems = self.evaluate(ADVISORY, facts={"S1.1": answer})
             self.assertTrue(problems, answer)
 
+    def test_an_open_decision_the_review_rests_on_is_put_to_the_owner(self):
+        results, _ = self.evaluate(DEFECT, facts={"S1.1": "item 1"})
+        self.assertEqual(len(results[0]["asks"]), 1)
+        self.assertIn("Ask the owner", verdict.render(results[0]))
+        results, _ = self.evaluate(ADVISORY, facts={"S1.1": "not relevant: this change only renames a variable"})
+        self.assertEqual(results[0]["asks"], [])
+
+    def test_a_git_lfs_pointer_is_not_review_evidence(self):
+        pointer = ("version https://git-lfs.github.com/spec/v1\noid sha256:" + "a" * 64 + "\nsize 4096\n")
+        fake = Fake()
+        fake.diffs = [{"old_path": "data/t.bin", "new_path": "data/t.bin",
+                       "diff": "@@ -0,0 +1,3 @@\n+" + pointer.replace("\n", "\n+").rstrip("+")}]
+        state = self.take(fake)
+        sources.collect(self.out, fake)
+        self.assertFalse(state["complete"])
+        self.assertIn("Git LFS pointer", state["problems"][0])
+        results, problems = verdict.evaluate([{"snapshot": str(self.out), "items": []}], lambda s: fake)
+        self.assertEqual(problems, [])
+        self.assertFalse(results[0]["approve_allowed"])
+
     def test_a_merge_gate_does_not_answer_a_fact_about_the_code(self):
         gate = {"type": "gate", "scope": "merge", "title": "Wait for cabinet", "basis": "docs/fees.md",
                 "clear": "Get the decision."}

@@ -24,6 +24,7 @@ GENERATED = re.compile(
     r"(^|/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|packages\.lock\.json|Cargo\.lock|poetry\.lock|"
     r"composer\.lock|Gemfile\.lock|go\.sum)$|\.(min\.js|min\.css|map|snap|designer\.cs|g\.cs|pb\.go)$|"
     r"_pb2\.py$|(^|/)(dist|vendor|node_modules|__generated__)/", re.I)
+POINTER = re.compile(r"git-lfs\.github\.com/spec/v\d[\s\S]{0,160}?oid sha256:[0-9a-f]{16,}")  # a stub, not the file
 REFERENCE = re.compile(r"(?:[\w.-]+(?:/[\w.-]+)+)?![0-9]+\b|\b[A-Z][A-Z0-9]{1,9}-[0-9]+\b")
 
 
@@ -172,6 +173,9 @@ def fetch(transport: Transport, mr: str, out: Path) -> dict:
         entry["id"] = len(files) + 1
         files.append(entry)
         diffs.append(diff)
+        if POINTER.search(diff):
+            problems.append(f"{entry['path']} is a Git LFS pointer: the real content is not in the repository, "
+                            "so it was not reviewed")
         if entry["source"] == "unavailable":
             problems.append(f"no diff for {entry['path']} (binary or unreadable)")
     expected = str(info.get("changes_count") or "")

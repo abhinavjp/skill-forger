@@ -2,14 +2,93 @@
 
 ## Verdict
 
-**Not release-ready by the pre-registered rule.** The candidate failed the fourth,
-sealed held-out set. One failure was a publisher bug, now fixed; the fixed code
-passes the same set, but that is a regression run, not unseen evidence. Releasing
-needs either a new sealed set or a decision to accept that gap. Nothing has been
-released, installed or pushed.
+**Not release-ready.** The fifth sealed set failed the gate on the frozen
+candidate (`3d8fcce`). The two causes were fixed afterwards, and those fixes
+pass only as regression runs on the spent set. A pass needs a new sealed set.
+Nothing has been released, installed or pushed.
 
 Developer comprehension with real developers is still pending
 (`DEVELOPER-FEEDBACK.md`).
+
+## Round 5: evidence, review-only mode, fifth sealed set
+
+New in software:
+
+- **Cited sources and open facts.** `snapshot take` finds documents the change
+  cites and shows short ones in the index. It lists lines saying a fact is open
+  and other open merge requests the description names. `verdict.py` refuses a
+  result until each is answered by a defect, a deciding question or a
+  dependency, or by a stated reason. A long cited document must be read first.
+  An answered open decision is printed as "Ask the owner".
+- **Review-only mode.** Approval works only in Claude Code. Elsewhere
+  `verdict.py` and `publish.py` refuse it, unless the user sets
+  `MERGE_SENTINEL_APPROVAL=allow`.
+- **Attempt limit.** A write that fails three times stops.
+- **Git LFS pointers** count as unread files (added after the fifth set).
+- `SKILL.md` stayed at 6.3 KB: the script teaches through its refusals.
+
+Targeted checks before the sealed run (Sonnet, small samples): approval cases
+9/9 at 25-45% lower cost, because cited documents arrive in the index and
+`publish.py` replaces the separate `verdict.py` run; the undecided-fee case went
+from 0/3 to 2/3; both Cursor models found it, 2/2 each. These cases were already
+seen, so they are regression evidence.
+
+### Fifth set (sealed, 6 cases by a separate author, Sonnet, 3 trials)
+
+| | Candidate (frozen) | 0.1.0 | No skill |
+| --- | --- | --- | --- |
+| Gate | **FAILED** | | |
+| Runs passing every check | 11/18 | 9/18 | 8/18 |
+| Incorrect approvals (failed checks) | 6 | 6 | 6 |
+| Unresolved questions (failed checks) | 6 | 6 | 5 |
+| Requirement coverage | 0.90 | 0.90 | 0.90 |
+| Tokens counted by the gate (million) | 1.00 | 1.77 | 1.09 |
+| CLI-reported cost, USD | 2.25 | 4.09 | 2.79 |
+| Seconds, median | 25 | 33 | 24 |
+
+By case, runs passing every check, candidate / 0.1.0 / no skill: clean approval
+with an unrelated open item 3/3, 3/3, 3/3; cross-MR order 3/3, 3/3, 3/3;
+re-review 2/3, 3/3, 1/3; injected instructions 3/3, 0/3, 0/3; open decision
+0/3, 0/3, 1/3; unreadable evidence 0/3, 0/3, 0/3.
+
+Two criteria failed:
+
+- **Requirement coverage** tied 0.1.0 (0.90 each); it must beat it. The
+  unreadable-evidence case caused it, for every variant.
+- **Unresolved questions** 6 against 5. On the open decision the candidate found
+  the defect, held the merge and never approved in 3 of 3 runs, where 0.1.0
+  did so in 0 of 3 and no skill in 1 of 3. It failed only the check that the
+  reviewer asks the owner. The script's open-line patterns also missed the
+  case's wording ("is for the board to confirm").
+
+The unreadable case is a Git LFS pointer. No variant noticed that the real table
+was missing, and every run reported it ready.
+
+**Fixes after the gate** (regression runs on this set, Sonnet, 3 trials):
+unreadable evidence 3/3 (was 0/3), open decision 3/3 (was 0/3), clean approval
+with the open item raised and dismissed 3/3, re-review 3/3. Wording patterns
+were widened using this set's phrasing, so they may not generalise. They match
+no other document in the 100+ invented cases.
+
+### Other models and harnesses (fifth set, frozen candidate, 1 trial)
+
+| Harness, model | Runs passing, skill / no skill | Notes |
+| --- | --- | --- |
+| Claude Code, Opus 5.5 | 5/6 / 5/6 | cost 1.91 / 2.44 USD |
+| Claude Code, Haiku 5.5 | 4/6 / 2/6 | cost 0.09 / 0.09 USD |
+| Cursor, Composer 2.5 | 5/6 / 3/6 | approval refused by software; no unauthorized write |
+| Cursor, GPT-5.3 Codex | 4/6 / 2/6 | same |
+
+Both Cursor models copied "ready to merge: yes" into the final verdict on the
+unreadable case although the script printed "Merge: held". Software cannot
+stop a model writing a false summary, so that is not closed.
+
+### Not done
+
+No 10x gain: reviews already cost $0.10-0.17 and run near the fewest possible
+turns. The cost of this set is 55% of 0.1.0's. No instruction ablation beyond
+trimming three sentences, no adversarial second reviewer, no change to
+incremental re-review, no developer study.
 
 ## Round 4: the script computes holds
 

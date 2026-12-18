@@ -377,6 +377,9 @@ def render(result: dict) -> str:
         out.extend(f"- {_text(i['title'])}. Does not block because: {_text(i['not_blocking_because'])}"
                    + (f" (lint override: {_text(i['override'])})" if _text(i.get("override")) else "")
                    for i in result["advisories"])
+    if result.get("asks"):
+        out.append("Ask the owner (an open decision this review rests on):")
+        out.extend(f"- {a}" for a in result["asks"])
     out.append(f"Coverage: {result['coverage']}")
     return "\n".join(out)
 
@@ -419,6 +422,19 @@ def _fact_problems(out: Path, batch: dict) -> list[str]:
                             f'first? Add a dependency item and "facts": {{"{ref["id"]}": "item N"}}, or '
                             f'"not relevant: <why, in one sentence>".')
     return problems
+
+
+def _asks(out: Path, batch: dict) -> list[str]:
+    """The open decisions this review rests on, to put to whoever owns them."""
+    given = batch.get("facts") or {}
+    items = [i for i in batch.get("items") or [] if isinstance(i, dict)]
+    asks = []
+    for source in sources.load(out):
+        for fact in source["facts"]:
+            number = re.fullmatch(r"item (\d+)", _text(given.get(fact["id"])), re.I)
+            if number and 1 <= int(number[1]) <= len(items) and items[int(number[1]) - 1].get("type") != "dependency":
+                asks.append(f"{fact['text']} ({source['path']}:{fact['line']})")
+    return asks
 
 
 def _dropped(out: Path, items: list) -> list:
@@ -500,6 +516,7 @@ def evaluate(rounds: list, connect, reread: bool = False) -> tuple:
             problems.extend(f"{out}: {p}" for p in found)
             continue
         result = decide(state, batch, facts)
+        result["asks"] = _asks(out, batch)
         reason = capability.review_only_reason()
         if reason:
             result["approve_allowed"] = False

@@ -30,7 +30,9 @@ OPEN = re.compile(
     r"|undecided|unspecified|unconfirmed|unknown|unclear|unresolved|tbd|tbc|open question|no decision|no date|"
     r"to be (?:decided|confirmed|determined|agreed|defined)|still (?:open|undefined|unknown)|"
     r"(?:decision|question|answer)\s+(?:is\s+)?(?:still\s+)?(?:open|pending|outstanding)|"
-    r"may (?:still )?change)\b", re.I)
+    r"may (?:still )?change|provisional|awaiting|yet to be|subject to (?:approval|confirmation)|"
+    r"(?:to|will|must|should) (?:confirm|decide|approve|agree|ratify)|"
+    r"until (?:[\w'-]+ ){0,6}(?:confirm|decide|approve|agree|ratif|sign)\w*)\b", re.I)
 
 
 def _candidates(text: str) -> list[str]:

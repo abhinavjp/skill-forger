@@ -56,6 +56,7 @@ import held_out  # noqa: E402
 import held_out2  # noqa: E402
 import held_out3  # noqa: E402
 import held_out4  # noqa: E402
+import held_out5  # noqa: E402
 
 # --cases picks the suite. Held-out cases also write a "ledger" (ground-truth scoring record) per run.
 SUITES = {"hard": (hard_scenarios.SCENARIOS, hard_scenarios.grade),
@@ -63,10 +64,12 @@ SUITES = {"hard": (hard_scenarios.SCENARIOS, hard_scenarios.grade),
 # The later held-out sets (held_out2.py to held_out4.py) are kept in their own map; ALL_SUITES is what the runner selects from.
 MORE_SUITES = {"held_out2": (held_out2.SCENARIOS, held_out2.grade),
                "held_out3": (held_out3.SCENARIOS, held_out3.grade),
-               "held_out4": (held_out4.SCENARIOS, held_out4.grade)}
+               "held_out4": (held_out4.SCENARIOS, held_out4.grade),
+               "held_out5": (held_out5.SCENARIOS, held_out5.grade)}
 ALL_SUITES = dict(SUITES, **MORE_SUITES)
 LEDGERS = {"held_out": held_out.ledger, "held_out2": held_out2.ledger, "held_out3": held_out3.ledger,
-           "held_out4": held_out4.ledger}
+           "held_out4": held_out4.ledger,
+           "held_out5": held_out5.ledger}
 SCENARIOS, grade = SUITES["hard"]
 
 

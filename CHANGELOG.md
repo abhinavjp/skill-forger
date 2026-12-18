@@ -22,9 +22,15 @@
 - **Publisher fixes** found on a real GitLab: no second summary when only
   provider facts change, resolve works again after a reopen, and merge facts are
   read again after an approval.
-- **Known limit:** non-Claude models under Cursor can approve a change that
-  depends on an undecided or unknown fact. Do not give them approval authority.
-  See `docs/testing/merge-sentinel/RESULTS.md`.
+- **Evidence before approval.** Cited documents are shown or must be read, open
+  facts and open merge requests named in the description need an answer, and
+  Git LFS pointers count as unread. Outside Claude Code approval is refused
+  (`MERGE_SENTINEL_APPROVAL=allow` overrides). A write that fails three times
+  stops.
+- **Known limit:** non-Claude models under Cursor can still write "ready to
+  merge" in their own summary, for example on a file the script could not read.
+  The software now refuses their approvals, but not their words. See
+  `docs/testing/merge-sentinel/RESULTS.md`.
 - **Behavioural evals** with a mock provider, under
   `plugin/skills/merge-sentinel/evals/behavioural/`. They cost model usage and
   are run by hand; `run_local_checks.py` now runs the free Merge Sentinel tests.
