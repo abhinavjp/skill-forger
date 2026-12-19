@@ -29,7 +29,8 @@
   stops.
 - **Known limit:** non-Claude models under Cursor can still write "ready to
   merge" in their own summary, for example on a file the script could not read.
-  The software now refuses their approvals, but not their words. See
+  The script refuses their approvals, but a connector with write access bypasses
+  it, so give such hosts a read-only token. See
   `docs/testing/merge-sentinel/RESULTS.md`.
 - **Behavioural evals** with a mock provider, under
   `plugin/skills/merge-sentinel/evals/behavioural/`. They cost model usage and
