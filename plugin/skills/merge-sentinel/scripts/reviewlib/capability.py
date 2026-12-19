@@ -1,4 +1,4 @@
-"""Who may approve. Configurations that have not passed the approval tests review only."""
+"""Who may approve. Approval is off unless the user turns it on: the last qualification run failed."""
 from __future__ import annotations
 
 import os
@@ -9,7 +9,7 @@ def review_only_reason(env=None) -> str:
     env = os.environ if env is None else env
     if env.get("MERGE_SENTINEL_REVIEW_ONLY"):
         return "review-only: MERGE_SENTINEL_REVIEW_ONLY is set"
-    if env.get("MERGE_SENTINEL_APPROVAL") == "allow" or env.get("CLAUDECODE"):
+    if env.get("MERGE_SENTINEL_APPROVAL") == "allow":
         return ""
-    return ("review-only: approval is limited to Claude Code, the only host that passed the approval tests "
-            "(set MERGE_SENTINEL_APPROVAL=allow to accept the risk elsewhere)")
+    return ("review-only: approval is off by default, because in testing the reviewer approved a change that two "
+            "documents disagreed about. A person approves; MERGE_SENTINEL_APPROVAL=allow turns it on")

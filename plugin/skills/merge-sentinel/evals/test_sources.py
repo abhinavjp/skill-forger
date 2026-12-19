@@ -141,8 +141,8 @@ class ReviewOnly(Base):
         self.assertIn("review-only", result["approve_blockers"][0])
         self.assertIn("review-only", verdict.render(result))
 
-    def test_claude_code_or_an_explicit_opt_in_may_approve(self):
-        self.assertTrue(self.result({"CLAUDECODE": "1"})["approve_allowed"])
+    def test_approval_is_off_on_every_host_until_the_user_turns_it_on(self):
+        self.assertFalse(self.result({"CLAUDECODE": "1"})["approve_allowed"])
         self.assertTrue(self.result({"MERGE_SENTINEL_APPROVAL": "allow"})["approve_allowed"])
 
     def test_the_user_can_force_review_only_anywhere(self):
@@ -154,7 +154,7 @@ class ReviewOnly(Base):
             with self.assertRaisesRegex(ValidationError, "approve refused.*review-only"):
                 self.send(self.fake, {"kind": "approve"}, items=[], relies_on=[])
         self.assertEqual(self.fake.writes, [])
-        self.assertEqual(capability.review_only_reason({"CLAUDECODE": "1"}), "")
+        self.assertTrue(capability.review_only_reason({"CLAUDECODE": "1"}))
 
 
 class Evidence(Base):
