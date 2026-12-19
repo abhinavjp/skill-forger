@@ -108,18 +108,18 @@ class Lint(unittest.TestCase):
 class Decide(unittest.TestCase):
     def test_severity_sets_the_code_verdict(self):
         self.assertEqual(decide([DEFECT])["code_verdict"], "do not approve")
-        self.assertEqual(decide([dict(DEFECT, severity="low")])["code_verdict"], "approve with mandatory changes")
+        self.assertEqual(decide([dict(DEFECT, severity="low")])["code_verdict"], "changes required")
         self.assertEqual(decide([ADVISORY])["code_verdict"], "approve")
 
     def test_a_deciding_question_is_never_a_clean_approve(self):
         result = decide([QUESTION])
         self.assertEqual((result["code_verdict"], result["merge"], result["approve_allowed"]),
-                         ("approve with mandatory changes", "held", False))
+                         ("changes required", "held", False))
         self.assertEqual(decide([dict(QUESTION, decides=False)])["code_verdict"], "approve")
 
-    def test_clean_review_is_safe_to_merge(self):
+    def test_clean_review_is_ready_to_merge(self):
         result = decide([])
-        self.assertEqual((result["merge"], result["delivery"], result["safe_to_merge"]), ("eligible", "eligible", True))
+        self.assertEqual((result["merge"], result["delivery"], result["ready_to_merge"]), ("eligible", "eligible", True))
 
     def test_provider_facts_hold_the_merge_not_the_code(self):
         facts = [({"draft": True}, "held"), ({"has_conflicts": True}, "held"),
@@ -146,12 +146,12 @@ class Decide(unittest.TestCase):
     def test_unread_files_and_incomplete_snapshots_block_a_clean_result(self):
         for result in (decide([], unread=["big.sql: too large"]),
                        decide([], dict(STATE, problems=["provider reports 3 changed files, fetched 2"]))):
-            self.assertEqual((result["merge"], result["approve_allowed"], result["safe_to_merge"]),
+            self.assertEqual((result["merge"], result["approve_allowed"], result["ready_to_merge"]),
                              ("unknown", False, False))
 
-    def test_local_diff_is_never_safe_to_merge(self):
+    def test_local_diff_is_never_ready_to_merge(self):
         result = decide([], {"mode": "local", "repo": "/r", "refs": {"head_sha": "a"}, "files": []})
-        self.assertEqual((result["code_verdict"], result["merge"], result["safe_to_merge"]), ("approve", "unknown", False))
+        self.assertEqual((result["code_verdict"], result["merge"], result["ready_to_merge"]), ("approve", "unknown", False))
 
 
 class Dependencies(unittest.TestCase):
@@ -206,7 +206,7 @@ class SearchBeforeAsking(Base):
         snapshot.fetch_local(str(self.repo), "base", "HEAD", self.out)
 
     def evaluate(self, *items):
-        return verdict.evaluate([{"snapshot": str(self.out), "items": list(items)}], lambda state: None)
+        return verdict.evaluate([{"snapshot": str(self.out), "relies_on": [], "items": list(items)}], lambda state: None)
 
     def test_a_question_the_code_answers_is_refused_with_the_hits(self):
         question = dict(QUESTION, search=["AMOUNT_UNIT"])
@@ -215,7 +215,7 @@ class SearchBeforeAsking(Base):
         self.assertIn("units.py:1", problems[0])
         self.assertIn("hits_checked", problems[0])
         results, problems = self.evaluate(dict(question, hits_checked="It names the unit, not the vendor's."))
-        self.assertEqual((problems, results[0]["code_verdict"]), ([], "approve with mandatory changes"))
+        self.assertEqual((problems, results[0]["code_verdict"]), ([], "changes required"))
 
     def test_hits_checked_before_any_search_is_not_enough(self):
         _, problems = self.evaluate(dict(QUESTION, search=["AMOUNT_UNIT"], hits_checked="none"))
@@ -233,16 +233,16 @@ class SearchBeforeAsking(Base):
 
     def test_the_command_prints_the_block_for_a_read_only_review(self):
         review = self.root / "review.json"
-        review.write_text(json.dumps({"rounds": [{"snapshot": str(self.out), "items": [ADVISORY]}]}),
+        review.write_text(json.dumps({"rounds": [{"snapshot": str(self.out), "relies_on": [], "items": [ADVISORY]}]}),
                           encoding="utf-8")
         buffer = io.BytesIO()
         with mock.patch.object(sys, "stdout", mock.Mock(buffer=buffer)):
             self.assertEqual(verdict_cli.main(["--input", str(review)]), 0)
         text = buffer.getvalue().decode("utf-8")
         self.assertIn("Code verdict: approve\n", text)
-        self.assertIn("Safe to merge: no", text)
+        self.assertIn("Ready to merge: no", text)
         self.assertIn("Not blocking:\n- Name is vague", text)
-        review.write_text(json.dumps({"rounds": [{"snapshot": str(self.out), "items": [{"type": "x"}]}]}),
+        review.write_text(json.dumps({"rounds": [{"snapshot": str(self.out), "relies_on": [], "items": [{"type": "x"}]}]}),
                           encoding="utf-8")
         buffer.seek(0)
         buffer.truncate()
@@ -273,7 +273,7 @@ class PublishEnforces(Base):
         self.take(self.fake)
 
     def send(self, *operations, **extra):
-        return publish.publish(self.fake, self.out, self.ledger, dict({"operations": list(operations)}, **extra))
+        return publish.publish(self.fake, self.out, self.ledger, dict({"operations": list(operations), "relies_on": []}, **extra))
 
     def test_approve_is_allowed_by_a_clean_result_even_with_approvals_left(self):
         self.grant("approve")
@@ -384,7 +384,7 @@ class PublishCommand(Base):
     def test_several_merge_requests_need_a_stated_merge_order(self):
         other = self.root / "other"
         snapshot.fetch(self.fake, "group/app!6", other)
-        rounds = [{"snapshot": str(self.out), "items": []}, {"snapshot": str(other), "items": []}]
+        rounds = [{"snapshot": str(self.out), "relies_on": [], "items": []}, {"snapshot": str(other), "relies_on": [], "items": []}]
         status, text = self.run_main({"rounds": rounds})
         self.assertEqual(status, 2)
         self.assertIn("no merge order", text)
@@ -393,20 +393,20 @@ class PublishCommand(Base):
 
     def test_a_refused_item_cannot_simply_be_removed(self):
         waiting = dict(ADVISORY, title="Basis", not_blocking_because="Revisit when the bank publishes section 4.")
-        self.assertEqual(self.run_main({"rounds": [{"snapshot": str(self.out), "items": [waiting]}]})[0], 2)
-        status, text = self.run_main({"rounds": [{"snapshot": str(self.out), "items": []}]})
+        self.assertEqual(self.run_main({"rounds": [{"snapshot": str(self.out), "relies_on": [], "items": [waiting]}]})[0], 2)
+        status, text = self.run_main({"rounds": [{"snapshot": str(self.out), "relies_on": [], "items": []}]})
         self.assertEqual(status, 2)
         self.assertIn("removing it does not settle it", text)
         settled = dict(waiting, override="docs/bank.md section 4 already fixes the basis.")
-        self.assertEqual(self.run_main({"rounds": [{"snapshot": str(self.out), "items": [settled]}]})[0], 0)
+        self.assertEqual(self.run_main({"rounds": [{"snapshot": str(self.out), "relies_on": [], "items": [settled]}]})[0], 0)
 
     def test_rounds_are_one_group_and_the_block_comes_first(self):
         other = self.root / "other"
         snapshot.fetch(self.fake, "group/app!6", other)
         dependency = {"type": "dependency", "mr": "group/lib!7", "why": "calls lib's parse()"}
         status, text = self.run_main({"rounds": [
-            {"snapshot": str(self.out), "items": []},
-            {"snapshot": str(other), "items": [dependency]}]})
+            {"snapshot": str(self.out), "relies_on": [], "items": []},
+            {"snapshot": str(other), "relies_on": [], "items": [dependency]}]})
         self.assertEqual(status, 0)
         first = text.split("== ")[1]
         self.assertIn("Code verdict: approve", first)
@@ -418,10 +418,10 @@ class PublishCommand(Base):
         self.fake = ApprovingFake()
         self.take(self.fake)
         self.grant("top-level-note", "approve")
-        status, text = self.run_main({"rounds": [{"snapshot": str(self.out), "items": [], "operations": [
+        status, text = self.run_main({"rounds": [{"snapshot": str(self.out), "relies_on": [], "items": [], "operations": [
             {"kind": "top-level-note", "summary": True}, {"kind": "approve"}]}]})
         self.assertEqual(status, 0, text)
-        self.assertIn("Safe to merge: yes", text)
+        self.assertIn("Ready to merge: yes", text)
         self.assertNotIn("approval still needed", text)
         self.assertIn("1 approval still needed (before this review's approval)", self.fake.writes[0][1]["body"])
 

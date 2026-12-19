@@ -18,7 +18,7 @@ import re
 import urllib.parse
 from pathlib import Path
 
-from . import capability, snapshot, sources
+from . import basis, capability, shown, snapshot, sources
 from .gitlab import TransportError
 
 SEVERITIES = ("Blocker", "Critical", "High", "Medium", "Low")
@@ -287,7 +287,7 @@ def decide(state: dict, batch: dict, facts: dict) -> dict:
     if any(_text(i["severity"]).capitalize() in STOPS for i in defects):
         verdict = "do not approve"
     elif defects or deciding:
-        verdict = "approve with mandatory changes"
+        verdict = "changes required"
     else:
         verdict = "approve"
     holds = []
@@ -303,6 +303,8 @@ def decide(state: dict, batch: dict, facts: dict) -> dict:
     unread = [_text(u) for u in batch.get("unread") or [] if _text(u)]
     gaps = list(state.get("problems") or []) + unread
     gaps += [f"{path} (cited as a requirement, not read)" for path in facts.get("unread") or []]
+    if verdict == "approve" and any(not g.startswith("approvals unavailable") for g in gaps):
+        verdict = "incomplete"  # code that was not read cannot be approved
     if gaps:
         holds.append(_hold("merge", "unknown", "Review incomplete", "Not reviewed: " + "; ".join(gaps) + ".",
                            "Review what is missing."))
@@ -332,7 +334,7 @@ def decide(state: dict, batch: dict, facts: dict) -> dict:
         "coverage": ("complete" if not gaps else "incomplete") + f" ({len(state.get('files') or [])} changed files)",
         "approve_allowed": verdict == "approve" and not review_holds,
         "approve_blockers": [h["title"] for h in review_holds],
-        "safe_to_merge": verdict == "approve" and not gaps and merge == "eligible" and state.get("mode") == "gitlab",
+        "ready_to_merge": verdict == "approve" and not gaps and merge == "eligible" and state.get("mode") == "gitlab",
     }
 
 
@@ -357,7 +359,9 @@ def _where(item: dict) -> str:
 def render(result: dict) -> str:
     out = [f"RESULT {result['target']} at head {result['head']} (report this block as written)",
            f"Code verdict: {result['code_verdict']}", f"Merge: {result['merge']}",
-           f"Delivery: {result['delivery']}", f"Safe to merge: {'yes' if result['safe_to_merge'] else 'no'}",
+           f"Delivery: {result['delivery']}",
+           "Ready to merge: " + ("yes" if result["ready_to_merge"] else
+                                 "no (" + "; ".join(h["title"] for h in result["holds"] if h["scope"] == "merge") + ")"),
            "Approval: " + ("allowed" if result["approve_allowed"]
                            else "not allowed (" + "; ".join(result["approve_blockers"]) + ")")]
     if result["holds"]:
@@ -377,38 +381,17 @@ def render(result: dict) -> str:
         out.extend(f"- {_text(i['title'])}. Does not block because: {_text(i['not_blocking_because'])}"
                    + (f" (lint override: {_text(i['override'])})" if _text(i.get("override")) else "")
                    for i in result["advisories"])
-    if result.get("asks"):
-        out.append("Ask the owner (an open decision this review rests on):")
-        out.extend(f"- {a}" for a in result["asks"])
     out.append(f"Coverage: {result['coverage']}")
     return "\n".join(out)
 
 
-def _fact_problems(out: Path, batch: dict) -> list[str]:
-    """Every open line in a cited document needs an answer: the item that raises it, or why it does not matter."""
+def _open_merge_requests(out: Path, batch: dict) -> list[str]:
+    """Every open merge request the description names needs an answer: does this one wait for it?"""
     given = batch.get("facts") or {}
     items = [i for i in batch.get("items") or [] if isinstance(i, dict)]
     if not isinstance(given, dict):
-        return ['"facts" maps each open fact id to "item N" or "not relevant: <why>"']
+        return ['"facts" maps each id to "item N" or "not relevant: <why>"']
     problems = []
-    for source in sources.load(out):
-        for fact in source["facts"]:
-            answer = _text(given.get(fact["id"]))
-            where = f"{fact['id']} {source['path']}:{fact['line']} \"{fact['text'][:100]}\""
-            number = re.fullmatch(r"item (\d+)", answer, re.I)
-            if number:
-                item = items[int(number[1]) - 1] if 1 <= int(number[1]) <= len(items) else {}
-                good = item.get("type") in ("defect", "dependency") or (
-                    item.get("type") == "question" and item.get("decides") is True)
-                if not good:
-                    problems.append(f"{where}: item {number[1]} must be a defect, or a deciding question when the "
-                                    "open fact decides whether this code is right, or a dependency when another "
-                                    "merge request must go first. A gate is for a written rule, not for a fact "
-                                    "this code depends on.")
-            elif not (answer.lower().startswith("not relevant:") and len(answer) >= 28):
-                problems.append(f"{where}: the document says this is still open. Does it change what this merge "
-                                f'request should do? Add to the round "facts": {{"{fact["id"]}": "item N"}} for the '
-                                'item that raises it, or "not relevant: <why, in one sentence>".')
     for ref in sources.references(out):
         answer = _text(given.get(ref["id"]))
         number = re.fullmatch(r"item (\d+)", answer, re.I)
@@ -422,19 +405,6 @@ def _fact_problems(out: Path, batch: dict) -> list[str]:
                             f'first? Add a dependency item and "facts": {{"{ref["id"]}": "item N"}}, or '
                             f'"not relevant: <why, in one sentence>".')
     return problems
-
-
-def _asks(out: Path, batch: dict) -> list[str]:
-    """The open decisions this review rests on, to put to whoever owns them."""
-    given = batch.get("facts") or {}
-    items = [i for i in batch.get("items") or [] if isinstance(i, dict)]
-    asks = []
-    for source in sources.load(out):
-        for fact in source["facts"]:
-            number = re.fullmatch(r"item (\d+)", _text(given.get(fact["id"])), re.I)
-            if number and 1 <= int(number[1]) <= len(items) and items[int(number[1]) - 1].get("type") != "dependency":
-                asks.append(f"{fact['text']} ({source['path']}:{fact['line']})")
-    return asks
 
 
 def _dropped(out: Path, items: list) -> list:
@@ -484,7 +454,11 @@ def evaluate(rounds: list, connect, reread: bool = False) -> tuple:
             continue
         found = lint(batch.get("items"), state)
         found += _dropped(out, batch.get("items"))
-        found += _fact_problems(out, batch)
+        found += _open_merge_requests(out, batch)
+        unread = " ".join(str(u) for u in batch.get("unread") or [])
+        found += [f"F{f['id']} {f['path']}: its diff was never printed. Read it (snapshot.py diff {out} F{f['id']}), "
+                  'or list it in "unread" with the reason.'
+                  for f in shown.missing(out, state) if f["path"] not in unread]
         problems.extend(f"{out}: {p}" for p in found)
         loaded.append((out, state, batch, not found))
     if not problems and len(loaded) > 1 and not any(
@@ -497,6 +471,17 @@ def evaluate(rounds: list, connect, reread: bool = False) -> tuple:
         return [], problems
     results = []
     for out, state, batch, _ in loaded:
+        quoted = batch.get("relies_on")
+        if not (basis.REQUIRED and isinstance(quoted, list) and quoted and state["mode"] == "gitlab"):
+            found = basis.problems(out, state, batch, None)
+        else:
+            try:
+                found = basis.problems(out, state, batch, connect(state))
+            except TransportError:
+                found = basis.problems(out, state, batch, None)
+        if found:
+            problems.extend(f"{out}: {p}" for p in found)
+            continue
         if reread and state["mode"] == "gitlab":
             state = _reread(state, connect(state))
         needs = any(i.get("type") == "dependency" for i in batch["items"]) or (
@@ -516,7 +501,6 @@ def evaluate(rounds: list, connect, reread: bool = False) -> tuple:
             problems.extend(f"{out}: {p}" for p in found)
             continue
         result = decide(state, batch, facts)
-        result["asks"] = _asks(out, batch)
         reason = capability.review_only_reason()
         if reason:
             result["approve_allowed"] = False

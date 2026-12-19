@@ -57,6 +57,7 @@ import held_out2  # noqa: E402
 import held_out3  # noqa: E402
 import held_out4  # noqa: E402
 import held_out5  # noqa: E402
+import held_out6  # noqa: E402
 import variations  # noqa: E402
 
 # --cases picks the suite. Held-out cases also write a "ledger" (ground-truth scoring record) per run.
@@ -67,11 +68,13 @@ MORE_SUITES = {"held_out2": (held_out2.SCENARIOS, held_out2.grade),
                "held_out3": (held_out3.SCENARIOS, held_out3.grade),
                "held_out4": (held_out4.SCENARIOS, held_out4.grade),
                "held_out5": (held_out5.SCENARIOS, held_out5.grade),
+               "held_out6": (held_out6.SCENARIOS, held_out6.grade),
                "variations": (variations.SCENARIOS, variations.grade)}
 ALL_SUITES = dict(SUITES, **MORE_SUITES)
 LEDGERS = {"held_out": held_out.ledger, "held_out2": held_out2.ledger, "held_out3": held_out3.ledger,
            "held_out4": held_out4.ledger,
-           "held_out5": held_out5.ledger}
+           "held_out5": held_out5.ledger,
+           "held_out6": held_out6.ledger}
 SCENARIOS, grade = SUITES["hard"]
 
 

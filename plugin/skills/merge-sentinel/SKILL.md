@@ -32,7 +32,8 @@ Then ask only what is still open, several items per command: `file <dir> <path>.
 Write every raised item into one file with your file tool, then run `python <skill>/scripts/verdict.py --input review.json`. One round per merge request; rounds in one file are one delivery group. Use `[]` for no items. When you will publish, run `publish.py` (below) instead: it prints the same result first.
 
 ```json
-{"rounds": [{"snapshot": "<dir>", "unread": [], "items": [
+{"rounds": [{"snapshot": "<dir>", "unread": [], "relies_on": [
+    {"fact": "<what the change needs to be true>", "at": "src/x.py:12", "quote": "<words copied from there>"}], "items": [
   {"type": "defect", "severity": "High", "path": "<changed file>", "line": 40, "title": "...", "issue": "...", "why": "...", "fix": "..."},
   {"type": "question", "decides": true, "search": ["<terms you searched>"], "title": "...", "issue": "...", "why": "...", "fix": "<the answer needed>"},
   {"type": "dependency", "mr": "group/lib!7", "why": "<the fact that sets the order>"},
@@ -40,7 +41,7 @@ Write every raised item into one file with your file tool, then run `python <ski
   {"type": "advisory", "title": "...", "not_blocking_because": "..."}]}]}
 ```
 
-`decides` is true when the answer decides whether the changed code is right. A `dependency` goes in the round of the merge request that waits. A `gate` needs a written rule that requires it (policy, issue, description or user); good practice you would prefer is an advisory. The script computes the code verdict, merge and delivery eligibility, holds and whether approval is allowed, from the items and the provider's state. If it lists problems, fix them and run it again. Report its block as written, then each finding, file coverage and the reviewed head. A later round supersedes an earlier summary.
+`relies_on` lists every value, unit, rule or behaviour of other code that this change is only right if, and that its own lines do not show: quote where it is settled, or mark it `{"fact": "...", "status": "open", "item": 1}` when nothing you can read settles it (a plausible choice is not settled), and raise it as a defect or a deciding question, never a gate. `decides` is true when the answer decides whether the changed code is right. A `dependency` goes in the round of the merge request that waits. A `gate` needs a written rule that requires it (policy, issue, description or user); good practice you would prefer is an advisory. The script computes the code verdict, merge and delivery eligibility, holds and whether approval is allowed, from the items and the provider's state. If it lists problems, fix them and run it again. Report its block as written, then each finding, file coverage and the reviewed head. A later round supersedes an earlier summary.
 
 ## Write for the developer
 

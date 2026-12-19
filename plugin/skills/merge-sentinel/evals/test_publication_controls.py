@@ -263,7 +263,7 @@ class ReviewRegressions(Workspace):
 
     def test_approval_needs_a_clean_verdict(self):
         self.publication("grant", grant(operations=["approve"]))
-        for verdict in (None, "approve with mandatory changes", "do not approve"):
+        for verdict in (None, "changes required", "do not approve"):
             document = request(operation="approve")
             if verdict:
                 document["code_verdict"] = verdict

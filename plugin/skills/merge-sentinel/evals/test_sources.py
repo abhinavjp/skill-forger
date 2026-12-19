@@ -1,4 +1,4 @@
-"""Cited requirement sources, open facts, unread sources and review-only mode."""
+"""Cited requirement sources, evidence completeness, approval basis and review-only mode."""
 from __future__ import annotations
 
 import json
@@ -14,7 +14,7 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import publish  # noqa: E402
-from reviewlib import capability, snapshot, sources, verdict  # noqa: E402
+from reviewlib import capability, shown, snapshot, sources, verdict  # noqa: E402
 from reviewlib.models import ValidationError  # noqa: E402
 from test_snapshot import HEAD, Base, Fake  # noqa: E402
 
@@ -45,31 +45,12 @@ class Sources(Base):
         sources.collect(self.out, self.fake)
 
     def evaluate(self, *items, **batch):
-        return verdict.evaluate([dict(batch, snapshot=str(self.out), items=list(items))], lambda state: self.fake)
+        return verdict.evaluate([dict({"relies_on": []}, **dict(batch, snapshot=str(self.out), items=list(items)))], lambda state: self.fake)
 
-    def test_a_document_the_description_cites_is_shown_with_its_open_line(self):
-        found = sources.load(self.out)
-        self.assertEqual([(s["path"], s["inline"], [f["id"] for f in s["facts"]]) for s in found],
-                         [("docs/fees.md", True, ["S1.1"])])
-        text = "\n".join(snapshot.index(self.out))
-        self.assertIn("The fee is 64.", text)
-        self.assertIn("S1.1 docs/fees.md:4:", text)
+    def test_a_document_the_description_cites_is_shown(self):
+        self.assertEqual([(s["path"], s["inline"]) for s in sources.load(self.out)], [("docs/fees.md", True)])
+        self.assertIn("The fee is 64.", "\n".join(snapshot.index(self.out)))
         self.assertEqual(sources.unread(self.out), [])
-
-    def test_an_open_line_needs_an_answer_before_any_result(self):
-        results, problems = self.evaluate(ADVISORY)
-        self.assertEqual(results, [])
-        self.assertIn("S1.1 docs/fees.md:4", problems[0])
-        for answer in ("not relevant", "item 1", "item 9"):
-            _, problems = self.evaluate(ADVISORY, facts={"S1.1": answer})
-            self.assertTrue(problems, answer)
-
-    def test_an_open_decision_the_review_rests_on_is_put_to_the_owner(self):
-        results, _ = self.evaluate(DEFECT, facts={"S1.1": "item 1"})
-        self.assertEqual(len(results[0]["asks"]), 1)
-        self.assertIn("Ask the owner", verdict.render(results[0]))
-        results, _ = self.evaluate(ADVISORY, facts={"S1.1": "not relevant: this change only renames a variable"})
-        self.assertEqual(results[0]["asks"], [])
 
     def test_a_git_lfs_pointer_is_not_review_evidence(self):
         pointer = ("version https://git-lfs.github.com/spec/v1\noid sha256:" + "a" * 64 + "\nsize 4096\n")
@@ -80,35 +61,19 @@ class Sources(Base):
         sources.collect(self.out, fake)
         self.assertFalse(state["complete"])
         self.assertIn("Git LFS pointer", state["problems"][0])
-        results, problems = verdict.evaluate([{"snapshot": str(self.out), "items": []}], lambda s: fake)
+        results, problems = verdict.evaluate([{"snapshot": str(self.out), "relies_on": [], "items": []}], lambda s: fake)
         self.assertEqual(problems, [])
         self.assertFalse(results[0]["approve_allowed"])
-
-    def test_a_merge_gate_does_not_answer_a_fact_about_the_code(self):
-        gate = {"type": "gate", "scope": "merge", "title": "Wait for cabinet", "basis": "docs/fees.md",
-                "clear": "Get the decision."}
-        _, problems = self.evaluate(gate, facts={"S1.1": "item 1"})
-        self.assertIn("deciding question", problems[0])
-        _, problems = self.evaluate(dict(gate, scope="delivery"), facts={"S1.1": "item 1"})
-        self.assertIn("deciding question", problems[0])
-
-    def test_a_defect_or_a_reason_answers_it(self):
-        results, problems = self.evaluate(DEFECT, facts={"S1.1": "item 1"})
-        self.assertEqual((problems, results[0]["code_verdict"]), ([], "do not approve"))
-        results, problems = self.evaluate(
-            ADVISORY, facts={"S1.1": "not relevant: this change only renames a variable"})
-        self.assertEqual((problems, results[0]["approve_allowed"]), ([], True))
 
     def test_a_long_cited_document_must_be_read_before_approval(self):
         self.fake.raw[("docs/fees.md", HEAD)] = (DOC + "x" * 4000).encode()
         shutil.rmtree(self.out / "files")  # the short copy was cached
         sources.collect(self.out, self.fake)
-        facts = {"S1.1": "not relevant: this change only renames a variable"}
-        results, _ = self.evaluate(ADVISORY, facts=facts)
-        self.assertFalse(results[0]["approve_allowed"])
+        results, _ = self.evaluate(ADVISORY)
+        self.assertEqual((results[0]["approve_allowed"], results[0]["code_verdict"]), (False, "incomplete"))
         self.assertIn("docs/fees.md (cited as a requirement, not read)", results[0]["holds"][0]["why"])
         snapshot.file_text(self.out, "docs/fees.md", "head", self.fake)
-        results, _ = self.evaluate(ADVISORY, facts=facts)
+        results, _ = self.evaluate(ADVISORY)
         self.assertTrue(results[0]["approve_allowed"])
 
     def test_readmes_are_skipped_unless_the_description_names_them(self):
@@ -127,7 +92,7 @@ class References(Base):
         self.take(self.fake)
 
     def evaluate(self, *items, **batch):
-        return verdict.evaluate([dict(batch, snapshot=str(self.out), items=list(items))], lambda state: self.fake)
+        return verdict.evaluate([dict({"relies_on": []}, **dict(batch, snapshot=str(self.out), items=list(items)))], lambda state: self.fake)
 
     def test_an_open_merge_request_the_description_names_needs_an_answer(self):
         class Opened(DocFake):
@@ -165,7 +130,7 @@ class ReviewOnly(Base):
     def result(self, env):
         with mock.patch.dict(os.environ, env, clear=True):
             results, problems = verdict.evaluate(
-                [{"snapshot": str(self.out), "items": []}], lambda state: self.fake)
+                [{"snapshot": str(self.out), "relies_on": [], "items": []}], lambda state: self.fake)
         self.assertEqual(problems, [])
         return results[0]
 
@@ -187,9 +152,57 @@ class ReviewOnly(Base):
         self.grant("approve")
         with mock.patch.dict(os.environ, {}, clear=True):
             with self.assertRaisesRegex(ValidationError, "approve refused.*review-only"):
-                self.send(self.fake, {"kind": "approve"}, items=[])
+                self.send(self.fake, {"kind": "approve"}, items=[], relies_on=[])
         self.assertEqual(self.fake.writes, [])
         self.assertEqual(capability.review_only_reason({"CLAUDECODE": "1"}), "")
+
+
+class Evidence(Base):
+    def rounds(self, items, **extra):
+        return [dict({"snapshot": str(self.out), "items": items}, **extra)]
+
+    def shows(self, fake, budget=20000):
+        items = snapshot.index(self.out, True)
+        for number in range(1, len(snapshot.paginate(items, budget)) + 1):
+            shown.record([self.out], snapshot.paginate(items, budget), number)
+
+    def test_a_result_needs_every_diff_printed_or_opened(self):
+        fake = Fake()
+        self.take(fake)
+        items = snapshot.index(self.out, False)
+        shown.record([self.out], snapshot.paginate(items, 20000), 1)  # the map only, no diffs
+        _, problems = verdict.evaluate(self.rounds([], relies_on=[]), lambda s: fake)
+        self.assertIn("diff was never printed", problems[0])
+        self.shows(fake)
+        results, problems = verdict.evaluate(self.rounds([], relies_on=[]), lambda s: fake)
+        self.assertEqual((problems, results[0]["code_verdict"]), ([], "approve"))
+
+    def test_an_approval_says_what_it_relies_on_and_the_quote_must_exist(self):
+        fake = DocFake(description="Timeouts are in seconds.")
+        self.take(fake)
+        evaluate = lambda **extra: verdict.evaluate(self.rounds([], **extra), lambda s: fake)
+        self.assertIn("relies_on", evaluate()[1][0])
+        good = [{"fact": "unit", "at": "description", "quote": "in seconds"}]
+        self.assertEqual(evaluate(relies_on=good)[1], [])
+        bad = [{"fact": "unit", "at": "description", "quote": "in milliseconds"}]
+        self.assertIn("does not contain that quote", evaluate(relies_on=bad)[1][0])
+        self.assertIn("it is open", evaluate(relies_on=[{"fact": "unit", "status": "open"}])[1][0])
+
+    def test_content_the_repository_does_not_hold_is_not_review_evidence(self):
+        for diff, mode in (("@@ -1 +1 @@\n-Subproject commit " + "a" * 40 + "\n+Subproject commit " + "b" * 40 + "\n", "160000"),
+                           ("@@ -0,0 +1 @@\n+target\n", "120000"),
+                           ("@@ -0,0 +1 @@\n+$ANSIBLE_VAULT;1.1;AES256\n", "100644")):
+            self.assertTrue(snapshot.opaque({"b_mode": mode}, diff), diff)
+        self.assertEqual(snapshot.opaque({"b_mode": "100644"}, "@@ -1 +1 @@\n-a\n+b\n"), "")
+
+    def test_published_words_cannot_say_more_than_the_result(self):
+        held = {"ready_to_merge": False}
+        for text in ("This is ready to merge.", "LGTM", "I approved this change."):
+            self.assertTrue(publish.contradiction(text, held), text)
+        for text in ("This is not ready to merge.", "Merge the producer before this can be merged.",
+                     "The approved list is read from config."):
+            self.assertEqual(publish.contradiction(text, held), "", text)
+        self.assertEqual(publish.contradiction("Ready to merge.", {"ready_to_merge": True}), "")
 
 
 if __name__ == "__main__":

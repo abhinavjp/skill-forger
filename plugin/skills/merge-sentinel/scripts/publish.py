@@ -82,6 +82,21 @@ def _from_item(operation: dict, items: list | None) -> dict:
 APPROVALS_LEFT = re.compile(r"\d+ approvals? still needed")
 
 
+CLAIM = re.compile(r"\b(?:(?:ready|safe|good|fine|ok) (?:to|for) merg\w*|can (?:now )?be merged|lgtm|"
+                   r"approv(?:ed|ing) (?:this|the (?:change|merge request|mr)))\b", re.I)
+
+
+def contradiction(text: str, result: dict) -> str:
+    """Words in free text that say more than the computed result does."""
+    if result.get("ready_to_merge"):
+        return ""
+    for found in CLAIM.finditer(text):
+        if not re.search(r"(?:\bnot|n't|\bnever|\bbefore|\bonce|\bafter|\bwhen|\buntil)\b[^.;\n]{0,30}$",
+                         text[:found.start()], re.I):
+            return found.group(0)
+    return ""
+
+
 def summary_body(summary: object, batch: dict, head: str) -> str:
     """The review note, rendered from the computed result; the reviewer adds only fixed and notes."""
     result = batch.get("_result")
@@ -115,6 +130,9 @@ def summary_body(summary: object, batch: dict, head: str) -> str:
     advisories = [f"- {_text(i['title'])}: {_text(i['not_blocking_because'])}" for i in result["advisories"]]
     if advisories:
         out.append("**Not blocking**\n" + "\n".join(advisories))
+    said = contradiction("\n".join(_text(v) for v in (extra.get("fixed") or []) + (extra.get("notes") or [])), result)
+    if said:
+        raise ValidationError(f'"{said}" contradicts the computed result (not ready to merge); remove it')
     lists = (("Fixed since last review", extra.get("fixed")), ("Not reviewed", batch.get("unread")),
              ("Notes", extra.get("notes")))
     for label, values in lists:
@@ -252,6 +270,9 @@ def plan(out: Path, state: dict, batch: dict) -> list[dict]:
             body = finding_body(item)
         elif kind == "top-level-note" and "summary" in item:
             body = summary_body(item["summary"], batch, state["refs"]["head_sha"])
+        said = result and "summary" not in item and contradiction(body, result)
+        if said:
+            raise ValidationError(f'"{said}" contradicts the computed result (not ready to merge); remove it')
         request = {"kind": kind, "body": body, "thread": "", "position": None,
                    "distinct": bool(item.get("distinct"))}
         if kind in ("reply", "resolve", "reopen"):

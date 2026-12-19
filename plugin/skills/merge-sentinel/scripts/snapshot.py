@@ -24,7 +24,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from reviewlib import snapshot, sources, usages, verdict
+from reviewlib import shown, snapshot, sources, usages, verdict
 from reviewlib.gitlab import TransportError, connect
 
 
@@ -151,6 +151,10 @@ def main(argv: list[str] | None = None) -> int:
                     numbered = "\n".join(f"{n}: {line}" for n, line in enumerate(snapshot.lines_of(text), 1))
                     items.append(f"### {term} at {args.ref}\n{numbered}")
         output = snapshot.page(items, args.page, args.budget, command.strip())
+        if args.command in ("take", "index", "diff"):
+            outs = [o for o, _ in targets] if args.command == "take" else (
+                args.dir if args.command == "index" else [args.dir])
+            shown.record(outs, snapshot.paginate(items, args.budget), args.page)
         sys.stdout.buffer.write(output.encode("utf-8") + b"\n")
         return 0
     except (snapshot.SnapshotError, TransportError) as error:

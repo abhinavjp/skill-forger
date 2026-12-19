@@ -282,7 +282,7 @@ class Publish(Base):
         for extra in ({}, {"code_verdict": "approve"}):
             with self.assertRaises(ValidationError):
                 self.send(self.fake, {"kind": "approve"}, **extra)
-        lines, status = self.send(self.fake, {"kind": "approve"}, items=[])
+        lines, status = self.send(self.fake, {"kind": "approve"}, items=[], relies_on=[])
         self.assertEqual(self.fake.writes[0][1], {"sha": HEAD})
 
 

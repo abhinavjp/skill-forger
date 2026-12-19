@@ -338,7 +338,7 @@ class Run:
         thread = next((d for d in self.discussions(self.a)
                        if self.f1["title"] in (d["notes"][0].get("body") or "")), None)
         position = (thread or {}).get("notes", [{}])[0].get("position") or {}
-        summary = self.count(self.a, "**Code review: approve with mandatory changes**")
+        summary = self.count(self.a, "**Code review: changes required**")
         ok = (code == 0 and len(writes) == 2 and thread is not None and position.get("new_line") == 14
               and position.get("new_path") == CODE and summary == 1)
         self.record("normal publish", ok, f"exit {code}, {len(writes)} writes; GitLab: inline thread on "

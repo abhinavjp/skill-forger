@@ -24,7 +24,21 @@ GENERATED = re.compile(
     r"(^|/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|packages\.lock\.json|Cargo\.lock|poetry\.lock|"
     r"composer\.lock|Gemfile\.lock|go\.sum)$|\.(min\.js|min\.css|map|snap|designer\.cs|g\.cs|pb\.go)$|"
     r"_pb2\.py$|(^|/)(dist|vendor|node_modules|__generated__)/", re.I)
-POINTER = re.compile(r"git-lfs\.github\.com/spec/v\d[\s\S]{0,160}?oid sha256:[0-9a-f]{16,}")  # a stub, not the file
+# Changed lines that stand for content nobody can read from this repository.
+OPAQUE = (
+    (re.compile(r"git-lfs\.github\.com/spec/v\d[\s\S]{0,160}?oid sha256:[0-9a-f]{16,}"),
+     "a Git LFS pointer: the real content is stored outside the repository"),
+    (re.compile(r"(?m)^\+Subproject commit [0-9a-f]{7,}"),
+     "a submodule pointer: the commits it brings in are another repository's"),
+    (re.compile(r"(?m)^\+\$ANSIBLE_VAULT;|ENC\[AES256_GCM,|^\+-----BEGIN PGP MESSAGE-----"), "encrypted"),
+)
+
+
+def opaque(item: dict, diff: str) -> str:
+    """Why this changed file's content cannot be reviewed, or ""."""
+    if str(item.get("b_mode")) == "120000":
+        return "a symbolic link: what it points at is not in this change"
+    return next((reason for pattern, reason in OPAQUE if pattern.search(diff)), "")
 REFERENCE = re.compile(r"(?:[\w.-]+(?:/[\w.-]+)+)?![0-9]+\b|\b[A-Z][A-Z0-9]{1,9}-[0-9]+\b")
 
 
@@ -173,9 +187,8 @@ def fetch(transport: Transport, mr: str, out: Path) -> dict:
         entry["id"] = len(files) + 1
         files.append(entry)
         diffs.append(diff)
-        if POINTER.search(diff):
-            problems.append(f"{entry['path']} is a Git LFS pointer: the real content is not in the repository, "
-                            "so it was not reviewed")
+        if opaque(item, diff):
+            problems.append(f"{entry['path']} was not reviewed, it is {opaque(item, diff)}")
         if entry["source"] == "unavailable":
             problems.append(f"no diff for {entry['path']} (binary or unreadable)")
     expected = str(info.get("changes_count") or "")

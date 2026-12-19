@@ -46,11 +46,12 @@ import held_out2  # noqa: E402
 import held_out3  # noqa: E402
 import held_out4  # noqa: E402
 import held_out5  # noqa: E402
+import held_out6  # noqa: E402
 from hard_scenarios import GATE_CLASSES  # noqa: E402
 from score import check_release_gates  # noqa: E402
 
 TRIALS = 3
-SUITES = {"held_out": held_out, "held_out2": held_out2, "held_out3": held_out3, "held_out4": held_out4, "held_out5": held_out5}
+SUITES = {"held_out": held_out, "held_out2": held_out2, "held_out3": held_out3, "held_out4": held_out4, "held_out5": held_out5, "held_out6": held_out6}
 suite = held_out  # the held-out module being scored; --suite changes it
 
 

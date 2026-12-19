@@ -1,8 +1,7 @@
-"""Requirement sources a change cites, and the lines in them that say a fact is still open.
+"""Requirement sources a change cites, and the open merge requests it names.
 
-Finding the documents and the open lines is predictable work, so the script does it. Judging whether an
-open line matters to this change is the reviewer's job. A cited document is shown in the index (or must be
-read) and each open line needs an answer in the review file before approval.
+Finding them is predictable work, so the script does it. A cited document is shown in the index or must
+be read before approval; judging what it settles is the reviewer's job (basis.py).
 """
 from __future__ import annotations
 
@@ -18,33 +17,13 @@ MAX_FILES = 15  # changed files whose own text is scanned for citations
 MAX_SOURCES = 8
 MAX_REFS = 5
 INLINE_EACH, INLINE_TOTAL = 3000, 8000  # characters shown in the index
-MAX_FACTS = 6
 MR_REF = re.compile(r"(?<![\w/.-])((?:[\w.-]+(?:/[\w.-]+)+)?)!(\d+)\b")
 DOC = re.compile(r"(?<![\w/.\\-])((?:\.{1,2}/)?(?:[\w.-]+/)*[\w.-]+\.(?:md|markdown|rst|adoc|txt))(?![\w/-])", re.I)
 SKIP = re.compile(r"(?:^|/)(?:readme|changelog|license|licence|contributing|code_of_conduct|notice)[^/]*$", re.I)
-OPEN = re.compile(
-    r"\b(?:(?:has|have|had|is|are|was|were|does|do|did)(?:n't|\s+not)\s+(?:yet\s+)?(?:been\s+)?"
-    r"(?:decided|agreed|approved|confirmed|settled|defined|specified|published|chosen|finali[sz]ed|stated|given|set)"
-    r"|not\s+(?:yet\s+)?(?:decided|agreed|approved|confirmed|settled|defined|specified|final|known|published|"
-    r"documented|stated)"
-    r"|undecided|unspecified|unconfirmed|unknown|unclear|unresolved|tbd|tbc|open question|no decision|no date|"
-    r"to be (?:decided|confirmed|determined|agreed|defined)|still (?:open|undefined|unknown)|"
-    r"(?:decision|question|answer)\s+(?:is\s+)?(?:still\s+)?(?:open|pending|outstanding)|"
-    r"may (?:still )?change|provisional|awaiting|yet to be|subject to (?:approval|confirmation)|"
-    r"(?:to|will|must|should) (?:confirm|decide|approve|agree|ratify)|"
-    r"until (?:[\w'-]+ ){0,6}(?:confirm|decide|approve|agree|ratif|sign)\w*)\b", re.I)
 
 
 def _candidates(text: str) -> list[str]:
     return [m.group(1) for m in DOC.finditer(text)]
-
-
-def _facts(text: str, number: int) -> list[dict]:
-    found = []
-    for line, content in enumerate(text.split("\n"), 1):
-        if OPEN.search(content):
-            found.append({"id": f"S{number}.{len(found) + 1}", "line": line, "text": " ".join(content.split())[:240]})
-    return found[:MAX_FACTS]
 
 
 def _head_text(out: Path, path: str, transport) -> str | None:
@@ -119,7 +98,7 @@ def collect(out: Path, transport) -> None:
         inline = len(text) <= INLINE_EACH and shown + len(text) <= INLINE_TOTAL
         shown += len(text) if inline else 0
         sources.append({"id": f"S{number}", "path": path, "cited_by": sorted(set(where))[:3], "chars": len(text),
-                        "inline": inline, "facts": _facts(text, number)})
+                        "inline": inline})
     try:
         (Path(out) / "sources.json").write_text(json.dumps({"sources": sources, "refs": refs}, indent=1),
                                                 encoding="utf-8")
@@ -185,8 +164,4 @@ def index_items(out: Path) -> list[str]:
         else:
             state = "read" if s["path"] in seen else f"not shown: read it with: snapshot.py file {out} {s['path']}"
             items.append(f"--- {label}: {state}")
-    facts = [f"{f['id']} {s['path']}:{f['line']}: {f['text']}" for s in sources for f in s["facts"]]
-    if facts:
-        items.append('Open facts in those sources. For each id, add to the round\'s "facts": "item N" (the item '
-                     'that raises it) or "not relevant: <why>":\n' + "\n".join(facts))
     return items
