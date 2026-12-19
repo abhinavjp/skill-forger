@@ -33,7 +33,7 @@ Write every raised item into one file with your file tool, then run `python <ski
 
 ```json
 {"rounds": [{"snapshot": "<dir>", "unread": [], "relies_on": [
-    {"fact": "<what the change needs to be true>", "at": "src/x.py:12", "quote": "<words copied from there>"}], "items": [
+    {"fact": "<what the change needs to be true>", "at": "<path>:12", "quote": "<words copied from there>"}], "items": [
   {"type": "defect", "severity": "High", "path": "<changed file>", "line": 40, "title": "...", "issue": "...", "why": "...", "fix": "..."},
   {"type": "question", "decides": true, "search": ["<terms you searched>"], "title": "...", "issue": "...", "why": "...", "fix": "<the answer needed>"},
   {"type": "dependency", "mr": "group/lib!7", "why": "<the fact that sets the order>"},

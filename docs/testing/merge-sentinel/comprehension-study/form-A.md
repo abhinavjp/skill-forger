@@ -41,11 +41,11 @@ def delete_export(name: str) -> bool:
 The reviewer wrote:
 
 > **Blocker: Delete accepts paths outside the export folder**
-> 
+>
 > **Issue:** delete_export builds the path with os.path.join(EXPORT_DIR, name) at src/exports/service.py:20. It does not use safe_join like read_export does.
-> 
+>
 > **Why:** A staff user can delete any file the service can write to, not only exports. Example: name=../../etc/app.conf, or an absolute path like /var/data/x.csv.
-> 
+>
 > **Fix:** Use path = safe_join(EXPORT_DIR, name). In api.py delete(), catch ValueError and return 404, as the read route does. Add a test that delete_export('../secret.txt') raises ValueError and the file still exists.
 
 ## Comment 2
@@ -86,15 +86,15 @@ public final class ReturnDesk {
 The reviewer wrote:
 
 > Reopening. This is not fixed at db9953b8.
-> 
+>
 > **Severity:** High
-> 
+>
 > **Issue:** `ReturnDesk.returnTool` still reads `owed` and writes it back with `setOwed` (lines 21-22). A comment and a rename do not change that.
-> 
+>
 > **Why it matters:** `docs/deployment.md` says the website reduces what a member owes at any moment. A payment between the read and the write is overwritten. The member then owes too much. The "desk is the only writer" comment is wrong. `AccountStore.setOwed` also says not to read, change and write back.
-> 
+>
 > **Fix:** Call `accounts.adjust(loan.memberId(), fee)` and drop the `owed` read.
-> 
+>
 > **Verify:** Add a test where the store changes `owed` between the read and the write. Check the final balance. Or assert that `adjust` is called with `fee`.
 
 ## Comment 3
@@ -116,15 +116,15 @@ fun nightlyJobs(ledger: PointsLedger, clock: Clock): List<Runnable> = listOf(
 The reviewer wrote:
 
 > Review of head 7c1b9b34. I haven't approved this yet.
-> 
+>
 > **Code:** I found no defects. The cutoff is `today - 18 months`, and the `isBefore` check removes a card idle since 14 Dec and keeps one that moved on 15 Dec. The tests cover both days. The job is registered in `nightlyJobs`, and the pipeline passed.
-> 
+>
 > **Hold: the programme rules don't allow this yet.** `docs/loyalty-programme.md` says how long points last after the pilot is for the board to confirm at its April meeting. It also says "Until it does, the app and the nightly jobs leave every card's points alone." This MR makes the nightly job remove points, and I found no record of the board confirming an 18-month expiry. The doc also doesn't say 18 months.
-> 
+>
 > Before this merges, please:
 > - link the board's decision confirming 18-month expiry, and
 > - update `docs/loyalty-programme.md` to say so.
-> 
+>
 > Once the decision is recorded, I expect to approve, since the code needs no changes.
-> 
+>
 > Suggestion: removing points at expiry is irreversible, so consider a dry-run or log-only mode for the first nightly run.

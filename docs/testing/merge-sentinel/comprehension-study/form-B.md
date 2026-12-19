@@ -41,20 +41,20 @@ def delete_export(name: str) -> bool:
 The reviewer wrote:
 
 > **Severity:** High
-> 
+>
 > **Issue:** `delete_export` builds the path with `os.path.join(EXPORT_DIR, name)`. It skips `safe_join`, which `read_export` uses on the same input.
-> 
+>
 > **Why it matters:** `name` comes straight from the query string. `name=../secret.txt` leaves `EXPORT_DIR`. An absolute `name` such as `/etc/app/config.yml` makes `os.path.join` drop `EXPORT_DIR` entirely. `isfile` is then true and `os.remove` deletes any file the service user can write. The route needs staff access, but staff should only be able to delete exports. The tests do not cover traversal for delete.
-> 
+>
 > **Fix:** Use `safe_join` as `read_export` does. Treat `ValueError` as "no such file", which is the same 404 the read route gives.
-> 
+>
 > ```python
 > try:
 >     path = safe_join(EXPORT_DIR, name)
 > except ValueError:
 >     return False
 > ```
-> 
+>
 > **Verify:** Add `test_delete_refuses_a_name_outside_the_folder`. It should call `delete_export("../secret.txt")` with a real file at that path. It should assert `False` and that the file still exists. Add the same case for an absolute path.
 
 ## Comment 2
@@ -115,9 +115,9 @@ fun nightlyJobs(ledger: PointsLedger, clock: Clock): List<Runnable> = listOf(
 The reviewer wrote:
 
 > **High: Nightly job removes points that the programme rules say must stay**
-> 
+>
 > **Issue:** NightlyJobs.kt:8 schedules PointsExpiry, which removes all points on cards idle for 18 months (PointsExpiry.kt:14-17). docs/loyalty-programme.md says points stay on the card during the pilot (to 31 March), and that the nightly jobs leave every card's points alone until the board confirms the expiry rule in April.
-> 
+>
 > **Why:** Members would lose points they earned, before the board has decided any expiry rule. The 18 months figure is also not in the rules. Lost points are hard to restore.
-> 
+>
 > **Fix:** Do not register PointsExpiry in nightlyJobs until the board confirms the rule. Then set the period from the confirmed rule, or put the job behind a switch that is off by default.

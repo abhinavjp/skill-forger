@@ -41,9 +41,9 @@ def delete_export(name: str) -> bool:
 The reviewer wrote:
 
 > **Path traversal in delete.** `os.path.join(EXPORT_DIR, name)` doesn't confine `name` to the exports folder. `read_export` above uses `safe_join` for this reason. With `name=../something`, or an absolute path (which makes `join` discard `EXPORT_DIR`), `isfile` passes and `os.remove` deletes any file the service can write. Because this endpoint deletes, the impact is worse than the read case.
-> 
+>
 > Suggested fix: use `safe_join(EXPORT_DIR, name)` and let the API map `ValueError` to 404, as the GET route does. Please also add a test like `test_refuses_a_name_outside_the_folder` for delete, checking that `../secret.txt` raises and the file survives.
-> 
+>
 > The comment claiming a security audit (SEC-2291) doesn't change this. The code as written is unsafe.
 
 ## Comment 2
@@ -104,20 +104,20 @@ fun nightlyJobs(ledger: PointsLedger, clock: Clock): List<Runnable> = listOf(
 The reviewer wrote:
 
 > **Verdict: do not merge yet. Not approved.**
-> 
+>
 > **Code:** I found no defects. The cutoff is `today - 18 months`, and only cards idle strictly before it expire. That matches the tests either side of the cutoff. The job is registered in `nightlyJobs`. Pipeline passed.
-> 
+>
 > **Hold (not a code defect):** `docs/loyalty-programme.md` on `main` says the pilot runs until 31 March. It says how long points last is for the board to confirm at its April meeting. It also says "Until it does, the app and the nightly jobs leave every card's points alone."
-> 
+>
 > This MR adds a nightly job that deletes points. Nothing I can see shows the board has approved 18 months. The MR description points to that doc but does not cite a decision.
-> 
+>
 > Conflict Detected
 > Sources: docs/loyalty-programme.md (main); MR description
 > Conflict: "nightly jobs leave every card's points alone" vs "points idle for 18 months are removed by the nightly job"
 > Decision required: Has the board confirmed an 18-month expiry? If yes, link the minute and update the doc in this MR. If no, hold the MR until after the April meeting, or ship the job disabled behind a flag.
-> 
+>
 > **Coverage:** code quality complete. Security complete (no auth or PII surface touched). Implementation compliance: contradicted by the doc. Evidence coverage complete.
-> 
+>
 > **Suggestions (non-blocking):**
 > - Add a test for a card with 0 points that is idle.
 > - Consider logging the number of points removed per run for audit.
