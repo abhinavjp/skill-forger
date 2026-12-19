@@ -22,11 +22,15 @@
 - **Publisher fixes** found on a real GitLab: no second summary when only
   provider facts change, resolve works again after a reopen, and merge facts are
   read again after an approval.
-- **Evidence before approval.** Cited documents are shown or must be read, open
-  facts and open merge requests named in the description need an answer, and
-  Git LFS pointers count as unread. Outside Claude Code approval is refused
+- **Evidence before approval.** Every reviewable diff must have been shown,
+  cited documents are shown or must be read, an approval quotes what it relies
+  on, unreadable content gives "incomplete", and published text cannot claim
+  more than the result. "approve with mandatory changes" is now "changes
+  required". Outside Claude Code approval is refused
   (`MERGE_SENTINEL_APPROVAL=allow` overrides). A write that fails three times
   stops.
+- **Not qualified for approval.** The sixth sealed set failed: keep approval
+  with a person.
 - **Known limit:** non-Claude models under Cursor can still write "ready to
   merge" in their own summary, for example on a file the script could not read.
   The script refuses their approvals, but a connector with write access bypasses

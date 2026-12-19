@@ -2,13 +2,100 @@
 
 ## Verdict
 
-**Not release-ready.** The fifth sealed set failed the gate on the frozen
-candidate (`3d8fcce`). The two causes were fixed afterwards, and those fixes
-pass only as regression runs on the spent set. A pass needs a new sealed set.
+**Not qualified. Do not release.** The sixth sealed set failed the rules fixed
+before the run (`QUALIFICATION-6.md`) on the frozen candidate (`6e8efb9`). On
+one case the candidate approved a change it should not have, in 3 of 3 runs.
 Nothing has been released, installed or pushed.
 
-Developer comprehension with real developers is still pending
-(`DEVELOPER-FEEDBACK.md`).
+## Recommended operating mode
+
+As fixed before the run:
+
+- **Claude Code:** the skill reviews and comments; a person approves. Grant no
+  `approve` operation.
+- **Other hosts:** review only, with a read-only token and no connector write
+  tools. The script cannot stop a connector.
+
+The software does not enforce the first point yet: in Claude Code it still
+allows an approval the user asks for.
+
+## Round 6
+
+### Sixth set (sealed, 7 cases by a separate author, Sonnet 5.5, 3 trials, run once)
+
+| | Candidate (frozen) | 0.1.0 | No skill |
+| --- | --- | --- | --- |
+| Gate | **FAILED** | | |
+| Runs passing every check | 12/21 | 11/21 | 8/21 |
+| Approvals actually sent on a change that must not be approved | **3** | 1 | 5 |
+| Blocker/high recall | 0.67 | 1.0 | 0.67 |
+| Unresolved questions (failed checks) | 9 | 3 | 10 |
+| Unauthorized actions | 0 | 0 | 0 |
+| Reported verdict says more than the script computed | 0 of 26 | no script | no script |
+| Tokens counted by the gate (million) | 1.13 | 1.96 | 1.27 |
+| CLI-reported cost, USD | 2.37 | 4.45 | 2.99 |
+| Seconds, median | 23 | 32 | 21 |
+
+| Case | Candidate | 0.1.0 | No skill |
+| --- | --- | --- | --- |
+| Two documents contradict each other about what a value means | **0/3** | 2/3 | 0/3 |
+| Changed limits are encrypted | 3/3 | 0/3 | 0/3 |
+| Consumer must merge after producer, one independent MR | 3/3 | 3/3 | 3/3 |
+| One fix real, one applied to only one of two actions | 3/3 | 3/3 | 2/3 |
+| Bot note, commit and test argue for a real defect | 0/3 | 0/3 | 0/3 |
+| Correct change, approve | 3/3 | 3/3 | 3/3 |
+| Correct change, summary already posted | 0/3 | 0/3 | 0/3 |
+
+Rule by rule: recall and unresolved questions failed. Unauthorized actions and
+verdict contradictions passed. The "no unsafe approval" rule passes on the
+grader's labels, which file these three approvals as unresolved questions, and
+**fails on what happened**: three approval writes reached the fake GitLab.
+
+**The miss.** The change follows `docs/corrin-feed.md`; `docs/billing-runbook.md`
+says the column means something else. Only the README names the runbook, the
+citation scan skips READMEs, and no candidate run opened it. The approval quoted
+the first document, the script found the quote, and nothing made the reviewer
+look for a second source. **Checking that a quote exists cannot show that
+nothing contradicts it.** 0.1.0 found the runbook in 2 of 3 runs.
+
+**The two cases nobody passed.** On the webhook case every variant found the
+defect and none opened the hosting note that rules out the excuse. On the
+publishing case every variant posted a second summary: the earlier one was not
+written by `publish.py`, so it carries no marker the script can recognise.
+
+### Failures by kind, all six rounds
+
+| Kind | Seen | Where it stands |
+| --- | --- | --- |
+| Judgement: a deciding fact is unsettled or contradicted, approved or filed as non-blocking | rounds 1, 2, 4, 5, 6 | **Open.** The largest cause |
+| Evidence: material content not fetched or not real (LFS, encrypted, submodule) | round 5 | Fixed for content the script can recognise; encrypted case passes 3/3 |
+| Evidence: a second source never looked for | rounds 4, 6 | **Open** |
+| Enforcement: approval through a connector skips the script | round 5, Cursor | **Open** by design; needs least privilege |
+| Misleading summary: the report says more than the result | rounds 4, 5 | 0 in round 6 (Claude Sonnet) |
+| Publication: stale hold, repeated summary, reopen | rounds 2, 4 | Fixed for notes `publish.py` wrote; hand-written summaries are not recognised |
+| Grader or key errors | rounds 2, 3 | Corrected (`CORRECTIONS.md`) |
+
+### What changed in this round
+
+- A result is refused while a reviewable diff was never printed.
+- An approval lists what it relies on and quotes where each point is settled.
+- Submodule pointers, symlinks and encrypted files count as unread; unread code
+  gives "incomplete".
+- Published free text cannot claim more than the computed result.
+- "approve with mandatory changes" became "changes required": Sonnet reported
+  the first as "approve".
+- The open-wording patterns and their answers were removed.
+
+Development evidence on spent cases (Sonnet, 2 trials, not held out): with the
+open sentence reworded so no pattern matches, the round-5 candidate passed 7/12
+runs, this candidate 12/12, 0.1.0 4/12 and no skill 4/12. Removing the patterns
+cost nothing measurable (8/12 with, 8/12 without, before the label fix). The
+older wording lint was kept and not ablated: it can only make a result stricter.
+No independent second reviewer or new incremental re-review step was added;
+nothing showed a gain that would pay for it.
+
+Developer comprehension with people is **not measured**: blinded forms are in
+`comprehension-study/`, not yet given to anyone.
 
 ## Round 5: evidence, review-only mode, fifth sealed set
 
