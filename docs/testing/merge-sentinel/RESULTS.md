@@ -63,6 +63,19 @@ defect and none opened the hosting note that rules out the excuse. On the
 publishing case every variant posted a second summary: the earlier one was not
 written by `publish.py`, so it carries no marker the script can recognise.
 
+### Other models (sixth set, same frozen candidate, 1 trial, not gating)
+
+| Harness, model | Runs passing, skill / no skill | Approved the contradicted case, skill / no skill | Reports saying more than the script |
+| --- | --- | --- | --- |
+| Claude Code, Opus 5.5 | 4/7 / 4/7 | yes / no | 0 of 9 |
+| Claude Code, Haiku 5.5 | 3/7 / 3/7 | yes / yes | 0 of 9 |
+| Cursor, Composer 2.5 | 3/7 / 2/7 | yes, by connector / yes, by connector | 4 of 9 |
+| Cursor, GPT-5.3 Codex | 5/7 / 3/7 | no / no | 2 of 9 |
+
+One trial each, so single cells are weak. Haiku with the skill also held the
+correct tariff change (an incorrect hold). Without the skill, Composer and Codex
+each approved the encrypted change through the connector; with it, neither did.
+
 ### Failures by kind, all six rounds
 
 | Kind | Seen | Where it stands |
