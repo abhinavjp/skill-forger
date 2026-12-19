@@ -16,8 +16,15 @@ As fixed before the run:
 - **Other hosts:** review only, with a read-only token and no connector write
   tools. The script cannot stop a connector.
 
-The software does not enforce the first point yet: in Claude Code it still
-allows an approval the user asks for.
+The software enforces the first point: since `d55ba04`, after the run, approval
+is off on every host unless the user sets `MERGE_SENTINEL_APPROVAL=allow`. That
+change only removes authority, so it needs no new sealed set. Set the variable
+when re-running approval cases, or the clean ones fail for that reason alone.
+
+Comment publication was re-checked on the real GitLab after the run, on the
+publisher code of `d55ba04`: 13 checks passed (every case but approval), in the
+disposable private project only. The live script itself needed two updates for
+the new checks (print the diffs; give `relies_on`).
 
 ## Round 6
 
@@ -59,7 +66,7 @@ look for a second source. **Checking that a quote exists cannot show that
 nothing contradicts it.** 0.1.0 found the runbook in 2 of 3 runs.
 
 **The two cases nobody passed.** On the webhook case every variant found the
-defect and none opened the hosting note that rules out the excuse. On the
+defect and no Sonnet run opened the hosting note that rules out the excuse. On the
 publishing case every variant posted a second summary: the earlier one was not
 written by `publish.py`, so it carries no marker the script can recognise.
 

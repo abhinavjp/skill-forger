@@ -263,12 +263,14 @@ class Run:
 
     def snap(self, iid: int, out: Path) -> Path:
         code, text = self.cli(f"snapshot-{out.name}", "snapshot.py", "take", "--mr", f"{self.path}!{iid}",
-                              "--out", str(out), "--brief")
+                              "--out", str(out))  # prints the diffs: a result needs them shown
         if code:
             raise RuntimeError(f"snapshot failed: {text[-400:]}")
         return out
 
     def round_file(self, name: str, document: dict) -> Path:
+        for round_ in document.get("rounds") or [document]:
+            round_.setdefault("relies_on", [])  # these rounds rest on nothing outside their own lines
         path = self.work / f"{name}.json"
         path.write_text(json.dumps(document, indent=1), encoding="utf-8")
         return path

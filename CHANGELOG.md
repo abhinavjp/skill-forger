@@ -26,8 +26,8 @@
   cited documents are shown or must be read, an approval quotes what it relies
   on, unreadable content gives "incomplete", and published text cannot claim
   more than the result. "approve with mandatory changes" is now "changes
-  required". Outside Claude Code approval is refused
-  (`MERGE_SENTINEL_APPROVAL=allow` overrides). A write that fails three times
+  required". Approval is off on every host unless
+  `MERGE_SENTINEL_APPROVAL=allow` is set. A write that fails three times
   stops.
 - **Not qualified for approval.** The sixth sealed set failed: keep approval
   with a person.
