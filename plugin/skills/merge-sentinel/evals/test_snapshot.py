@@ -1,6 +1,7 @@
 """Snapshot and publisher behaviour against an in-memory GitLab."""
 from __future__ import annotations
 
+import difflib
 import io
 import json
 import os
@@ -452,6 +453,53 @@ class Lifecycle(Base):
         lines, _ = self.round(fake, [moved], {"kind": "inline-discussion", "item": 1})
         self.assertIn("already raised in open thread t1", lines[0])
         self.assertEqual(fake.writes, [])
+
+    def test_a_line_too_costly_to_place_is_not_guessed(self):
+        other = ["top"] + self.CODE[:2] + ["x"] + self.CODE[2:] + ["end"]
+        self.assertEqual(publish._moved(self.CODE, other, 3), 5)
+        item = dict(self.FINDING, line=10, title="Loop is unbounded")
+        resolve = {"kind": "resolve", "thread": "T1", "reason": "gone"}
+        publish._blocks.cache_clear()
+        self.addCleanup(publish._blocks.cache_clear)
+        with mock.patch.object(publish, "MAX_PAIRS", 0):
+            self.assertIsNone(publish._moved(self.CODE, other, 3))
+            self.assertEqual(publish._moved(self.CODE, ["new"] + self.CODE, 3), 4)  # equal ends need no search
+            fake = self.pushed(self.CODE, other)
+            with self.assertRaisesRegex(ValidationError, "item 1 is this thread.s finding.*could not be placed"):
+                self.round(fake, [item], resolve)
+            self.assertEqual(fake.writes, [])
+            lines, status = self.round(fake, [dict(item, distinct=True)], resolve)
+            self.assertEqual(status, 0, lines)
+            fake = self.pushed(self.CODE, other)
+            fake.diffs[0]["diff"] = "@@ -0,0 +1,%d @@\n" % len(other) + "".join(f"+{line}\n" for line in other)
+            inline = {"kind": "inline-discussion", "item": 1}
+            lines, _ = self.round(fake, [dict(item, title="Another wording")], inline)
+            self.assertIn("already raised in open thread", lines[0])
+            self.assertIn("could not be placed", lines[0])
+            self.assertEqual(fake.writes, [])
+
+    def test_a_search_stops_once_it_has_cost_too_much(self):
+        before = [f"u{n}" if n % 2 else "" for n in range(400)]
+        after = [f"c{n}" if n % 4 == 0 else line for n, line in enumerate(before)]
+        publish._blocks.cache_clear()
+        self.addCleanup(publish._blocks.cache_clear)
+        searched = []
+        real = difflib.SequenceMatcher.find_longest_match
+        def search(matcher, *bounds):
+            searched.append(bounds)
+            return real(matcher, *bounds)
+        with mock.patch.object(publish, "MAX_PAIRS", 100_000), \
+                mock.patch.object(difflib.SequenceMatcher, "find_longest_match", search):
+            self.assertFalse(publish._blocks(tuple(before), tuple(after))[1])
+        self.assertLess(len(searched), 10)  # about 200 runs there, and each search looks at 40,000 pairs
+
+    def test_two_versions_are_compared_once_however_many_threads(self):
+        publish._blocks.cache_clear()
+        real = difflib.SequenceMatcher
+        with mock.patch.object(publish.difflib, "SequenceMatcher", side_effect=real) as compared:
+            for line in (3, 4, 5, 6):
+                publish._moved(self.CODE, ["a"] + self.CODE + ["b"], line)
+        self.assertEqual(compared.call_count, 1)
 
     def test_a_summary_does_not_count_a_thread_the_same_run_resolved(self):
         for blocking, said in ((None, "**Merge: eligible**"), (False, "GitLab has not rechecked"),

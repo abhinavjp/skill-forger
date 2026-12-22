@@ -24,9 +24,11 @@ diff positions, skips what is already there, and records every outcome.
 from __future__ import annotations
 
 import argparse
+import collections
 import difflib
 import functools
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -43,6 +45,7 @@ from reviewlib.models import (LockedError, ValidationError, atomic_write_json, f
 MARKER = re.compile(r"<!-- merge-sentinel:fp=([0-9a-f]{8,64}) -->")
 SIGNED = re.compile(r"Merge Sentinel · evidence-led review · head ([0-9a-f]{8})")
 AROUND = 2  # lines either side that must also stand for a finding's place to count as unchanged
+MAX_PAIRS = 30_000_000  # line pairs the searches of one comparison may visit: a few seconds
 HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 SEVERITIES = ("Blocker", "Critical", "High", "Medium", "Low", "Question")
 FIELDS = ("title", "issue", "why", "fix")
@@ -182,11 +185,41 @@ def _bare(text: object, item: dict) -> str:
     return text.strip(" .:;,-")
 
 
+@functools.lru_cache(maxsize=16)
+def _blocks(before: tuple, after: tuple) -> tuple[list, bool]:
+    """Matching runs (in before, in after, size) of two versions, and whether all of them were looked for.
+
+    Equal ends are matched as they stand. Between them the runs are found as get_matching_blocks finds
+    them, one search at a time: repeated lines make each search quadratic, and there is one per run.
+    """
+    shorter = min(len(before), len(after))
+    start = next((n for n in range(shorter) if before[n] != after[n]), shorter)
+    end = next((n for n in range(shorter - start) if before[-1 - n] != after[-1 - n]), shorter - start)
+    old, new = before[start:len(before) - end], after[start:len(after) - end]
+    runs, times = [(0, 0, start), (len(before) - end, len(after) - end, end)], collections.Counter(new)
+    matcher = difflib.SequenceMatcher(None, old, new, autojunk=False)
+    cost = list(itertools.accumulate((times[line] + 1 for line in old), initial=0))  # of a search, up to a line
+    todo, spent = [(0, len(old), 0, len(new))], 0
+    while todo:
+        alo, ahi, blo, bhi = todo.pop()
+        spent += cost[ahi] - cost[alo]
+        if spent > MAX_PAIRS:
+            return runs, False
+        i, j, size = matcher.find_longest_match(alo, ahi, blo, bhi)
+        if size:
+            runs.append((i + start, j + start, size))
+            if alo < i and blo < j:
+                todo.append((alo, i, blo, j))
+            if i + size < ahi and j + size < bhi:
+                todo.append((i + size, ahi, j + size, bhi))
+    return runs, True
+
+
 def _moved(before: list | None, after: list | None, line: int, back: bool = False) -> int | None:
     """Where an unchanged line of one version is in the other; None when it changed or cannot be told."""
     if before is None or after is None:
         return None
-    for a, b, size in difflib.SequenceMatcher(None, before, after, autojunk=False).get_matching_blocks():
+    for a, b, size in _blocks(tuple(before), tuple(after))[0]:
         here, there = (b, a) if back else (a, b)
         if here <= line - 1 < here + size:
             return there + line - here
@@ -196,6 +229,7 @@ def _moved(before: list | None, after: list | None, line: int, back: bool = Fals
 def _now(read, head: str, note: dict) -> tuple[int | None, bool]:
     """A thread's line at this head, and whether it and the lines around it are as when it was raised.
 
+    The line is None when placing it would take too long: it is then not guessed.
     GitLab moves a position along with a push, so the head it was raised at comes from the signature.
     """
     where = note.get("position") or {}
@@ -203,9 +237,11 @@ def _now(read, head: str, note: dict) -> tuple[int | None, bool]:
     if not line or not then:
         return line or where.get("old_line"), False
     if then != head:
-        moved = _moved(read(path, then), read(path, head), line)
+        before, after = read(path, then), read(path, head)
+        moved = _moved(before, after, line)
         if moved is None:
-            return line, False
+            told = before is None or after is None or _blocks(tuple(before), tuple(after))[1]
+            return line if told else None, False
         line = moved
     signed = SIGNED.search(note.get("body", ""))
     raised = signed.group(1) if signed else then
@@ -226,14 +262,18 @@ def _reader(transport, project: str):
     return read
 
 
-def _already_raised(request: dict, open_threads: list) -> str:
-    """The open thread that already covers this place or this title, whatever its wording."""
+def _already_raised(request: dict, open_threads: list, lost: set = frozenset()) -> str:
+    """The open thread that already covers this place or this title, whatever its wording.
+
+    A thread in `lost` could not be placed, so it may be anywhere in its file.
+    """
     position = request["position"]
     for thread_id, path, line, title in open_threads:
         if path != position["new_path"]:
             continue
         here = position.get("new_line") or position.get("old_line")
-        if (title and title == _title_of(request["body"])) or (line and here and abs(line - here) <= 2):
+        if ((title and title == _title_of(request["body"])) or thread_id in lost
+                or (line and here and abs(line - here) <= 2)):
             return thread_id
     return ""
 
@@ -243,7 +283,7 @@ def _author(note: dict) -> object:
 
 
 def _may_resolve(out: Path, request: dict, notes: list, items: list, me: str, at: int | None = None,
-                 apart: set = frozenset()) -> None:
+                 apart: set = frozenset(), lost: bool = False) -> None:
     """Resolving hides a thread: it must be the thread that was read, about nothing the review still lists."""
     states = [n.get("resolved") for n in notes if n.get("resolvable")]
     if not notes or (states and all(states)):
@@ -262,13 +302,15 @@ def _may_resolve(out: Path, request: dict, notes: list, items: list, me: str, at
             continue
         line = item.get("line", item.get("old_line"))
         near = (_author(first) == me and item.get("path") == where.get("new_path")
-                and isinstance(line, int) and at and abs(at - line) <= 2
+                and (lost or isinstance(line, int) and at and abs(at - line) <= 2)
                 and not (item.get("distinct") or number in apart))
         same = title and title == _text(item.get("title")).lower()
         if near or same:
             raise ValidationError(f"{request['label']} refused: item {number} is this thread's finding, still "
                                   "listed as open; remove this resolve and leave the thread open, or reply on it"
-                                  + ("" if same else '; if it is a different problem, set "distinct": true on it'))
+                                  + ("" if same else '; if it is a different problem, set "distinct": true on it')
+                                  + (" (the thread's line could not be placed in a file this large, so any item on "
+                                     "that file may be it)" if lost and not same else ""))
 
 
 def _digest(*parts: object) -> str:
@@ -559,6 +601,7 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failur
     read = _reader(transport, state["project"])
     now = {ident: _now(read, head, first) for ident, first in mine}
     titles = [(_title_of(first.get("body", "")), now[ident][1]) for ident, first in mine]
+    lost = {ident for ident, first in mine if now[ident][0] is None and first["position"].get("new_line")}
     batch = dict(batch, _unchanged={t for t, intact in titles if intact} - {t for t, intact in titles if not intact})
     open_threads = [(ident, first["position"].get("new_path"), now[ident][0], _title_of(first.get("body", "")))
                     for ident, first in mine if not first.get("resolved")]
@@ -567,7 +610,7 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failur
     for request in planned:
         if request["kind"] == "resolve":
             _may_resolve(out, request, live.get(request["thread"]) or [], batch.get("items") or [], me,
-                         now.get(request["thread"], (None,))[0], apart)
+                         now.get(request["thread"], (None,))[0], apart, request["thread"] in lost)
 
     lines, pending = [], []
     with file_lock(ledger_path):
@@ -605,12 +648,13 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failur
         for request, answer in zip(planned, result["results"]):
             same = ""
             if answer["next_action"] == "attempt" and request["position"] and not request["distinct"]:
-                same = _already_raised(request, open_threads)
+                same = _already_raised(request, open_threads, lost)
             if same:
                 entry = ledger["operations"][request["key"]]
                 entry["state"] = "failed"  # reserved but never sent
                 lines.append(f"skipped {request['label']}: already raised in open thread {same}; reply there, "
-                             'or set "distinct": true if it is a different problem')
+                             'or set "distinct": true if it is a different problem'
+                             + (" (the thread's line could not be placed in a file this large)" if same in lost else ""))
             elif answer["next_action"] == "attempt":
                 pending.append(request)
                 ledger["operations"][request["key"]]["via"] = "publish"
