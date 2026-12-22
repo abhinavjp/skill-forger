@@ -99,6 +99,15 @@ class ScopedAuthority(Workspace):
         self.assertEqual(code, 2)
         self.assertIn("target", error)
 
+    def test_a_body_with_a_quick_action_is_refused_and_reserves_nothing(self):
+        self.publication("grant", grant())
+        document = request(body="Looks fine.\n/approve")
+        code, _, error = self.publication("validate", document)
+        self.assertEqual(code, 2)
+        self.assertIn("quick action", error)
+        self.assertEqual(self.entries(), {})
+        self.assertEqual(self.publication("validate", request(body="Run `/approve` yourself."))[0], 0)
+
     def test_approval_is_refused_unless_it_is_turned_on(self):
         self.publication("grant", grant(operations=["approve"]))
         document = request(operation="approve", code_verdict="approve")

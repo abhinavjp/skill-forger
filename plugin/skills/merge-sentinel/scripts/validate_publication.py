@@ -12,6 +12,7 @@ keeps authority and prevents repeated writes.
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -41,6 +42,19 @@ TRANSITIONS = {
 }
 MERGEABILITY = {"mergeable", "blocked", "indeterminate"}
 SHARED_FIELDS = ("schema_version", "target", "snapshot", "remote", "conditions_met", "code_verdict")
+QUICK_ACTION = re.compile(r"\s*/[A-Za-z]")  # GitLab runs such a line of a note as the writer's command
+
+
+class QuickAction(ValidationError):
+    """A body that would act on the merge request; the whole batch is refused."""
+
+
+def no_quick_action(label: str, body: str) -> None:
+    for line in body.splitlines():
+        if QUICK_ACTION.match(line):
+            raise QuickAction(f"nothing sent: the {label} has a line GitLab would run as a quick action: "
+                              f"{line.strip()[:80]!r}. Reword it so no line starts with \"/\": put words before "
+                              "it, or quote it inside backticks on the same line")
 
 
 def _fail(message: str) -> None:
@@ -157,6 +171,7 @@ def _validate_request(document: dict[str, object], ledger: dict[str, object]) ->
     if snapshot["diff_version"] != remote["diff_version"]:
         _fail("stale diff version")
     grant_id = _authorize(document, ledger, operation)
+    no_quick_action(f"body of {operation_id}", str(document.get("body") or ""))
     if remote.get("mergeability") not in MERGEABILITY:
         _fail("invalid mergeability")
     if operation == "approve":
