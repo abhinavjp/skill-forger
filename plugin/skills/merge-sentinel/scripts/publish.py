@@ -417,14 +417,16 @@ def with_result(transport, out: Path, batch: dict) -> dict:
     return dict(batch, code_verdict=computed)
 
 
-def publish(transport, out: Path, ledger_path: Path, batch: dict, dry_run: bool = False) -> tuple[list[str], int]:
+def publish(transport, out: Path, ledger_path: Path, batch: dict, dry_run: bool = False,
+            after_failure: bool = False) -> tuple[list[str], int]:
     """One publisher at a time: a second run would take live reservations for abandoned ones."""
     running = ledger_path.with_name(ledger_path.name + ".publish")
     with file_lock(running):
-        return _publish(transport, out, ledger_path, batch, dry_run, running.with_name(running.name + ".lock"))
+        lock = running.with_name(running.name + ".lock")
+        return _publish(transport, out, ledger_path, batch, dry_run, lock, after_failure)
 
 
-def _publish(transport, out, ledger_path, batch, dry_run, run_lock) -> tuple[list[str], int]:
+def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failure) -> tuple[list[str], int]:
     state = snapshot.load(out)
     if state["mode"] != "gitlab":
         raise ValidationError("publishing needs a merge request snapshot")
@@ -499,12 +501,17 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock) -> tuple[lis
                 lines.append(f"skipped {request['label']}: {reason}")
         if not dry_run:
             atomic_write_json(ledger_path, ledger)
+    pending.sort(key=lambda r: r["kind"] == "approve")  # last, so that a failed write can hold it back
     if dry_run:
         return lines + [f"would send {r['label']}" for r in pending], 0
 
     status = 0
     for number, request in enumerate(pending):
         os.utime(run_lock)  # a long batch must not look abandoned
+        if request["kind"] == "approve" and (status or after_failure):
+            _record(ledger_path, request["key"], "failed", error="not sent")
+            lines.append(f"NOT SENT {request['label']}: an earlier write failed; run the same command again")
+            continue
         _record(ledger_path, request["key"], "attempted")
         try:
             remote_id = _write(transport, base, request, head)
@@ -589,7 +596,8 @@ def main(argv: list[str] | None = None) -> int:
                 if batch.get("operations") or not batch.get("_result"):
                     state = snapshot.load(out)
                     transport = connect(args.host or state["host"], args.token_env, args.glab)
-                    lines, code = publish(transport, out, args.ledger or out / "ledger.json", batch, args.dry_run)
+                    lines, code = publish(transport, out, args.ledger or out / "ledger.json", batch, args.dry_run,
+                                          after_failure=status != 0)
                     status = status or code
             except LockedError:
                 lines, status = ["ledger is locked: another run is publishing"], 4

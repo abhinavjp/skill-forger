@@ -286,6 +286,26 @@ class Publish(Base):
         self.assertEqual(self.fake.writes[0][1], {"sha": HEAD})
 
 
+class ApprovalGoesLast(Base):
+    def test_no_approval_after_a_write_that_failed_or_was_lost(self):
+        fake = Fake()
+        self.take(fake)
+        self.grant("approve", "top-level-note")
+        operations = ({"kind": "approve"}, {"kind": "top-level-note", "summary": True})
+        for sent, code in ((False, 403), (True, 0)):
+            self.ledger.unlink(missing_ok=True)
+            self.grant("approve", "top-level-note")
+            fake.writes, fake.discussions = [], []
+            fake.fail = gitlab.TransportError("refused", code, sent=sent)
+            lines, status = self.send(fake, *operations, items=[], relies_on=[])
+            self.assertEqual(status, 5)
+            self.assertNotIn("/approve", " ".join(path for path, _ in fake.writes), lines)
+            self.assertIn("NOT SENT approve", "\n".join(lines))
+        lines, status = self.send(fake, *operations, items=[], relies_on=[])  # nothing failed this time
+        self.assertEqual(status, 0, lines)
+        self.assertTrue(fake.writes[-1][0].endswith("/approve"), fake.writes)
+
+
 class QuickActions(Base):
     """A line starting with "/" in a note is a command GitLab runs as the reviewer's account."""
 

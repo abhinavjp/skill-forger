@@ -15,6 +15,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from reviewlib import capability
 from reviewlib.models import (
     IncompatibleSchemaError,
     LockedError,
@@ -39,8 +40,7 @@ TRANSITIONS = {
     "confirmed": set(),
 }
 MERGEABILITY = {"mergeable", "blocked", "indeterminate"}
-SHARED_FIELDS = ("schema_version", "authority", "target", "snapshot", "remote",
-                 "conditions_met", "code_verdict")
+SHARED_FIELDS = ("schema_version", "target", "snapshot", "remote", "conditions_met", "code_verdict")
 
 
 def _fail(message: str) -> None:
@@ -117,27 +117,17 @@ def revoke_grant(document: dict[str, object], ledger: dict[str, object]) -> dict
 
 def _target(document: dict[str, object]) -> str:
     if "target" not in document:
-        return ""
+        _fail("a request needs a target (repository and merge_request): no grant covers one without it")
     target = _mapping(document, "target")
     repository = _non_empty_string(target.get("repository"), "target.repository")
     return "{}!{}".format(repository, _non_empty_string(target.get("merge_request"), "target.merge_request"))
 
 
 def _authorize(document: dict[str, object], ledger: dict[str, object], operation: str) -> str:
-    """Return the covering grant id, or "" for the legacy single-operation form.
-
-    The legacy form exists only for old callers, which never sent a target. A
-    request that names one is held to the grants, even on a new ledger.
-    """
-    grants = ledger.get("grants", {})
-    if not grants and not _target(document):
-        if _non_empty_string(document.get("authority"), "authority") != operation:
-            _fail("authority must exactly match operation")
-        return ""
-    if not _target(document):
-        _fail("no grant covers a request without a target")
+    """Return the id of the grant that covers this request."""
+    name = _target(document)
     target = document["target"]
-    for grant_id, grant in grants.items():
+    for grant_id, grant in ledger.get("grants", {}).items():
         if (
             not grant["revoked"]
             and operation in grant["operations"]
@@ -147,7 +137,7 @@ def _authorize(document: dict[str, object], ledger: dict[str, object], operation
             and set(grant.get("conditions", [])) <= set(document.get("conditions_met", []))
         ):
             return grant_id
-    _fail(f"no grant covers {operation} on {_target(document)} at this revision")
+    _fail(f"no grant covers {operation} on {name} at this revision")
 
 
 def _validate_request(document: dict[str, object], ledger: dict[str, object]) -> tuple[str, str, str, str]:
@@ -170,9 +160,12 @@ def _validate_request(document: dict[str, object], ledger: dict[str, object]) ->
     if remote.get("mergeability") not in MERGEABILITY:
         _fail("invalid mergeability")
     if operation == "approve":
+        reason = capability.review_only_reason()
+        if reason:
+            _fail(f"approval refused: {reason}")
         if remote["mergeability"] != "mergeable":
             _fail("approval requires mergeable remote")
-        if _target(document) and document.get("code_verdict") != "approve":
+        if document.get("code_verdict") != "approve":
             _fail("approval requires code_verdict \"approve\"")
     if operation == "inline-discussion":
         position = _mapping(document, "position")
@@ -204,9 +197,7 @@ def validate(document: dict[str, object], ledger: dict[str, object]) -> tuple[di
 
     def answer(next_action, state, reasons, changed):
         result = {"valid": True, "operation_id": operation_id, "next_action": next_action,
-                  "reasons": reasons, "ledger_state": state}
-        if grant_id:
-            result["grant_id"] = grant_id
+                  "reasons": reasons, "ledger_state": state, "grant_id": grant_id}
         return result, changed
 
     operations = ledger["operations"]
@@ -235,9 +226,8 @@ def validate(document: dict[str, object], ledger: dict[str, object]) -> tuple[di
     if fingerprint and fingerprint in existing:
         return answer("skip", "none", ["already-raised"], False)
     operations[key] = {"operation_id": operation_id, "idempotency_key": key, "operation": operation,
-                       "state": "intended", "remote_object_id": "", "last_error": "", "attempts": attempts}
-    if target:
-        operations[key]["target"] = target
+                       "state": "intended", "remote_object_id": "", "last_error": "", "attempts": attempts,
+                       "target": target}
     ledger["revision"] = ledger["revision"] + 1
     return answer("attempt", "intended", [], True)
 

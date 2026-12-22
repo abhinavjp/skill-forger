@@ -10,6 +10,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 HEAD = "a" * 40
@@ -41,6 +42,9 @@ class Workspace(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         self.ledger = self.root / "ledger.json"
+        approval = mock.patch.dict(os.environ, {"MERGE_SENTINEL_APPROVAL": "allow"})  # the scripts inherit it
+        approval.start()
+        self.addCleanup(approval.stop)
 
     def tearDown(self):
         self.temp.cleanup()
@@ -88,9 +92,22 @@ class ScopedAuthority(Workspace):
         code, _, _ = self.publication("validate", request(operation="approve", authority="approve"))
         self.assertEqual(code, 2)
 
-    def test_legacy_authority_string_still_works_without_grants(self):
+    def test_a_request_without_a_target_is_refused(self):
         document = request(authority="top-level-note")
         del document["target"]
+        code, _, error = self.publication("validate", document)
+        self.assertEqual(code, 2)
+        self.assertIn("target", error)
+
+    def test_approval_is_refused_unless_it_is_turned_on(self):
+        self.publication("grant", grant(operations=["approve"]))
+        document = request(operation="approve", code_verdict="approve")
+        for env in ({"MERGE_SENTINEL_APPROVAL": ""}, {"MERGE_SENTINEL_REVIEW_ONLY": "1"}):
+            with mock.patch.dict(os.environ, env):
+                code, _, error = self.publication("validate", document)
+            self.assertEqual(code, 2, env)
+            self.assertIn("approval refused: review-only", error)
+            self.assertNotIn("MERGE_SENTINEL_APPROVAL", error)
         self.assertEqual(self.publication("validate", document)[0], 0)
 
     def test_pinned_revision_condition_expires_with_the_head(self):
