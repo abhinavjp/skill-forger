@@ -6,6 +6,7 @@ from reviewlib.fingerprints import finding_fingerprint, normalize_finding
 from reviewlib.queue import QueueError, complete_lease, new_queue, request_lease
 from reviewlib.rereview import build_packet
 from reviewlib.models import ValidationError
+import validate_publication as guard
 
 VALIDATOR = SCRIPTS_DIR / "validate_publication.py"
 
@@ -61,8 +62,9 @@ class ReviewStateTests(unittest.TestCase):
  def test_approval_requires_mergeable(self):
   for mergeability in ("blocked", "indeterminate"):
    with mock.patch.dict(os.environ, {"MERGE_SENTINEL_APPROVAL": "allow"}):
-    result, _ = run_publication(publication_input(operation="approve",code_verdict="approve",remote={"head_sha":"a"*40,"diff_version":"1","mergeability":mergeability}))
-   self.assertIn("mergeable", result.stderr)
+    ledger = {"operations": {}, "revision": 0, "grants": {"g": {"repository": "group/app", "merge_requests": ["12"], "source": "user", "revoked": False, "operations": ["approve"]}}}
+    with self.assertRaisesRegex(ValidationError, "mergeable"):
+     guard.validate_document(publication_input(operation="approve",remote={"head_sha":"a"*40,"diff_version":"1","mergeability":mergeability}), ledger)
  def test_partial_write_resume_skips_confirmed(self):
   ledger={"schema_version":1,"revision":1,"operations":{"done":{"operation_id":"done","idempotency_key":"done","state":"confirmed","remote_object_id":"remote-1","last_error":""}}}
   result, written = run_publication(publication_input(operation_id="next",idempotency_key="next"), ledger); self.assertEqual(result.returncode, 0); self.assertEqual(json.loads(result.stdout)["next_action"], "attempt"); self.assertEqual(written["operations"]["next"]["state"], "intended")

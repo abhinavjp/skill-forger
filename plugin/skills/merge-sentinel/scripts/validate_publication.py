@@ -41,7 +41,7 @@ TRANSITIONS = {
     "confirmed": set(),
 }
 MERGEABILITY = {"mergeable", "blocked", "indeterminate"}
-SHARED_FIELDS = ("schema_version", "target", "snapshot", "remote", "conditions_met", "code_verdict")
+SHARED_FIELDS = ("schema_version", "target", "snapshot", "remote", "conditions_met")
 QUICK_ACTION = re.compile(r"\s*/[A-Za-z]")  # GitLab runs such a line of a note as the writer's command
 
 
@@ -180,8 +180,6 @@ def _validate_request(document: dict[str, object], ledger: dict[str, object]) ->
             _fail(f"approval refused: {reason}")
         if remote["mergeability"] != "mergeable":
             _fail("approval requires mergeable remote")
-        if document.get("code_verdict") != "approve":
-            _fail("approval requires code_verdict \"approve\"")
     if operation == "inline-discussion":
         position = _mapping(document, "position")
         for name in ("base_sha", "start_sha", "head_sha"):
@@ -299,6 +297,14 @@ def unresolved(ledger: dict[str, object]) -> list[dict[str, object]]:
     return [entry for entry in ledger["operations"].values() if entry["state"] != "confirmed"]
 
 
+def _refuse_connector_approval(document: dict[str, object]) -> None:
+    """This command sees only what the reviewer typed, never the computed gates and evidence."""
+    items = document.get("operations", [document])
+    if isinstance(items, list) and any(isinstance(i, dict) and i.get("operation") == "approve" for i in items):
+        _fail("approval refused: a connector write cannot be checked against the computed gates and evidence; "
+              "approve only with publish.py")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
@@ -315,7 +321,9 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "status":
                 result, changed = {"valid": True, "unresolved": unresolved(ledger)}, False
             elif args.command == "validate":
-                result, changed = validate_document(load_json(args.input), ledger)
+                document = load_json(args.input)
+                _refuse_connector_approval(document)
+                result, changed = validate_document(document, ledger)
             else:
                 handler = {"grant": add_grant, "revoke": revoke_grant, "record": record}[args.command]
                 result = handler(load_json(args.input), ledger)

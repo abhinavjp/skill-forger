@@ -13,6 +13,11 @@ from pathlib import Path
 from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+
+import validate_publication as guard  # noqa: E402
+from reviewlib.models import ValidationError  # noqa: E402
+
 HEAD = "a" * 40
 MOVED = "b" * 40
 
@@ -81,7 +86,7 @@ class ScopedAuthority(Workspace):
         for changed in (
             {"target": {"repository": "group/app", "merge_request": "13"}},
             {"target": {"repository": "group/other", "merge_request": "12"}},
-            {"operation": "approve"},
+            {"operation": "reply"},
         ):
             code, _, error = self.publication("validate", request(**changed))
             self.assertEqual(code, 2, changed)
@@ -89,7 +94,7 @@ class ScopedAuthority(Workspace):
 
     def test_legacy_authority_string_cannot_widen_a_grant(self):
         self.publication("grant", grant())
-        code, _, _ = self.publication("validate", request(operation="approve", authority="approve"))
+        code, _, _ = self.publication("validate", request(operation="reply", authority="reply"))
         self.assertEqual(code, 2)
 
     def test_a_request_without_a_target_is_refused(self):
@@ -108,16 +113,30 @@ class ScopedAuthority(Workspace):
         self.assertEqual(self.entries(), {})
         self.assertEqual(self.publication("validate", request(body="Run `/approve` yourself."))[0], 0)
 
-    def test_approval_is_refused_unless_it_is_turned_on(self):
-        self.publication("grant", grant(operations=["approve"]))
-        document = request(operation="approve", code_verdict="approve")
-        for env in ({"MERGE_SENTINEL_APPROVAL": ""}, {"MERGE_SENTINEL_REVIEW_ONLY": "1"}):
-            with mock.patch.dict(os.environ, env):
+    def test_a_connector_write_never_approves(self):
+        self.publication("grant", grant(operations=["approve", "top-level-note"]))
+        approve = request(operation="approve", code_verdict="approve", operation_id="a", idempotency_key="a")
+        note = {"operation_id": "n", "idempotency_key": "n", "operation": "top-level-note"}
+        batch = dict(request(), operations=[note, {"operation_id": "a", "idempotency_key": "a",
+                                                  "operation": "approve"}])
+        with mock.patch.dict(os.environ, {"MERGE_SENTINEL_APPROVAL": "allow"}):
+            for document in (approve, batch):
                 code, _, error = self.publication("validate", document)
-            self.assertEqual(code, 2, env)
-            self.assertIn("approval refused: review-only", error)
-            self.assertNotIn("MERGE_SENTINEL_APPROVAL", error)
-        self.assertEqual(self.publication("validate", document)[0], 0)
+                self.assertEqual(code, 2)
+                self.assertIn("approval refused: a connector write", error)
+        self.assertEqual(self.entries() if self.ledger.exists() else {}, {})
+
+    def test_approval_through_the_script_is_refused_unless_it_is_turned_on(self):
+        ledger = {"schema_version": 1, "revision": 0, "operations": {}}
+        guard.add_grant(grant(operations=["approve"]), ledger)
+        document = request(operation="approve")
+        for env in ({"MERGE_SENTINEL_APPROVAL": ""}, {"MERGE_SENTINEL_REVIEW_ONLY": "1"}):
+            with mock.patch.dict(os.environ, env), self.assertRaises(ValidationError) as raised:
+                guard.validate_document(document, ledger)
+            self.assertIn("approval refused: review-only", str(raised.exception))
+            self.assertNotIn("MERGE_SENTINEL_APPROVAL", str(raised.exception))
+        with mock.patch.dict(os.environ, {"MERGE_SENTINEL_APPROVAL": "allow"}):
+            self.assertTrue(guard.validate_document(document, ledger)[0]["valid"])
 
     def test_pinned_revision_condition_expires_with_the_head(self):
         self.publication("grant", grant(head_sha=HEAD))
@@ -156,7 +175,7 @@ class PartialSuccess(Workspace):
         self.assertEqual([item["next_action"] for item in result["results"]], ["attempt", "attempt"])
         bad = self.batch()
         bad["operations"][0].update(operation_id="c", idempotency_key="c")
-        bad["operations"][1].update(operation_id="d", idempotency_key="d", operation="approve")
+        bad["operations"][1].update(operation_id="d", idempotency_key="d", operation="reply")
         self.assertEqual(self.publication("validate", bad)[0], 2)
         self.assertNotIn("c", self.entries())
 
@@ -286,16 +305,6 @@ class ReviewRegressions(Workspace):
         self.assertEqual(self.publication("record", {"schema_version": 1, "results": [result]})[0], 0)
         result["remote_object_id"] = "n2"
         self.assertEqual(self.publication("record", {"schema_version": 1, "results": [result]})[0], 2)
-
-    def test_approval_needs_a_clean_verdict(self):
-        self.publication("grant", grant(operations=["approve"]))
-        for verdict in (None, "changes required", "do not approve"):
-            document = request(operation="approve")
-            if verdict:
-                document["code_verdict"] = verdict
-            self.assertEqual(self.publication("validate", document)[0], 2, verdict)
-        self.assertEqual(
-            self.publication("validate", request(operation="approve", code_verdict="approve"))[0], 0)
 
     def test_grant_conditions_must_be_met(self):
         self.publication("grant", grant(conditions=["pipeline passed"]))

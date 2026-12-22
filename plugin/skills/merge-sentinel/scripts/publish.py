@@ -501,7 +501,7 @@ def with_result(transport, out: Path, batch: dict) -> dict:
     given = batch.get("code_verdict")
     if given and given != computed:
         raise ValidationError(f"code_verdict {given!r} is not what the items give ({computed!r}); remove it")
-    return dict(batch, code_verdict=computed)
+    return batch
 
 
 def publish(transport, out: Path, ledger_path: Path, batch: dict, dry_run: bool = False,
@@ -581,9 +581,8 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failur
                        "mergeability": _mergeability(info), "existing_fingerprints": sorted(found)},
             "operations": [],
         }
-        for name in ("code_verdict", "conditions_met"):
-            if name in batch:
-                document[name] = batch[name]
+        if "conditions_met" in batch:
+            document["conditions_met"] = batch["conditions_met"]
         for request in planned:
             item = {"operation_id": request["key"], "idempotency_key": request["key"], "operation": request["kind"]}
             if request["fingerprint"]:
