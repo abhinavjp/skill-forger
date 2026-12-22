@@ -444,5 +444,129 @@ class LocalGit(Command):
         self.assertIn("mode 100644 -> 100755", text)
 
 
+class Stated(Command):
+    """Whatever was capped, skipped or unreadable is said; what matters lowers coverage."""
+
+    def answer(self, found):
+        """found(path, params) gives bytes, raises, or returns None for the usual answer."""
+        real = self.fake.request
+
+        def request(method, path, params=None, body=None):
+            data = found(path, params or {})
+            return real(method, path, params, body) if data is None else data
+
+        self.fake.request = request
+
+    def test_every_cited_document_is_listed_and_an_unreadable_one_is_a_gap(self):
+        names = [f"docs/d{n}.md" for n in range(12)]
+        self.fake.info["description"] = "See " + " ".join(names) + " and docs/gone.md."
+        self.fake.raw.update({(name, HEAD): f"Rule {name}".encode() for name in names})
+
+        def refuse(path, params):
+            if path.endswith("d11.md/raw"):
+                raise gitlab.TransportError("no", 403)
+
+        self.answer(refuse)
+        text = self.take_cli()[1]
+        for name in names:
+            self.assertIn(f"{name} (cited by", text)
+        self.assertIn("docs/d11.md (cited by description): COULD NOT BE READ", text)
+        self.assertIn("not in the repository at head: docs/gone.md", text)
+        verdict_, _, result = self.judge()
+        self.assertEqual(verdict_, "incomplete")
+        self.assertIn("docs/d11.md (cited as a requirement, not read)", str(result))
+        self.assertNotIn("docs/d10.md", str(result))
+
+    def test_named_merge_requests_are_all_asked_about(self):
+        self.fake.info["description"] = (
+            "Needs https://gitlab.test/group/api/-/merge_requests/3 and "
+            + " ".join(f"group/lib!{n}" for n in range(10, 18)))
+
+        def found(path, params):
+            if path.endswith("group%2Fapi/merge_requests/3"):
+                raise gitlab.TransportError("no", 403)
+            if "group%2Flib/merge_requests/" in path:
+                return json.dumps({"state": "opened" if path.endswith("17") else "merged", "title": "x"}).encode()
+
+        self.answer(found)
+        text = self.take_cli()[1]
+        self.assertIn("D1 group/api!3: could not be read (403), so it may still be open", text)
+        self.assertIn("D2 group/lib!17: x", text)
+        self.assertIn("D1 group/api!3", self.judge()[1])
+        self.assertEqual(self.judge(facts={"D1": "not relevant: named as background", "D2": "not relevant: named as background"})[0],
+                         "approve")
+
+    def test_source_that_only_looks_generated_must_be_read(self):
+        names = ["src/Vendor/PaymentService.cs", "src/Orders.Designer.cs", "src/auth.py", "package-lock.json"]
+        self.fake.diffs = [{"old_path": n, "new_path": n, "diff": DIFF, "generated_file": True} for n in names]
+        self.fake.count = "4"
+        text = self.take_cli()[1]
+        self.assertIn("F4 package-lock.json", text)
+        verdict_, problems, _ = self.judge()
+        self.assertIsNone(verdict_)
+        for name in names[:3]:
+            self.assertIn(name, problems)
+        self.assertNotIn("package-lock.json", problems)
+        self.assertIn(f"diff {self.out} F1 F2 F3", problems)
+        self.assertEqual(self.judge(unread=["src/Vendor/ is third party", "src/Orders.Designer.cs", "src/auth.py"])[0],
+                         "incomplete")
+        self.assertIsNone(self.judge(unread=["the vendor code"])[0])
+        self.run_cli("diff", self.out, "F1", "F2", "F3")
+        self.assertEqual(self.judge()[0], "approve")
+
+    def change_name(self, path="src/f0.py"):
+        self.fake.diffs = [{"old_path": path, "new_path": path,
+                            "diff": "@@ -1,2 +1,2 @@\n-def settle(a):\n+def settle(a, b):\n     return a\n"}]
+
+    def test_filtered_first_results_do_not_mean_no_other_use(self):
+        self.change_name()
+        hits = [{"path": f"m{n}.py", "startline": 1, "data": "import settle"} for n in range(20)]
+        self.answer(lambda path, params: json.dumps(hits).encode() if path.endswith("/search") else None)
+        text = self.take_cli()[1]
+        self.assertNotIn("No other use found", text)
+        self.assertIn("settle: the first 20 results show no other use, but there are more", text)
+
+    def test_an_answer_that_is_no_list_is_not_no_match(self):
+        self.change_name()
+        self.answer(lambda path, params: b'{"message": "busy"}' if path.endswith("/search") else None)
+        text = self.take_cli()[1]
+        self.assertIn("NOT searched: settle", text)
+        self.assertEqual(self.run_cli("search", self.out, "settle")[0], 2)
+        with self.assertRaises((snapshot.SnapshotError, gitlab.TransportError)):
+            snapshot.search(self.out, "settle", "head", self.fake, first_page=True)
+
+    def test_code_the_name_search_cannot_parse_is_named(self):
+        self.change_name("src/pay.cpp")
+        self.assertIn("NOT searched for uses (language not supported, or looks generated): src/pay.cpp",
+                      self.take_cli()[1])
+
+    def test_a_page_footer_repeats_the_whole_command(self):
+        self.take_cli()
+        long = "\n".join(f"line {n}" for n in range(400)).encode()
+        self.fake.raw.update({("a b.py", BASE): long, ("c.py", BASE): long})
+        text = self.run_cli("file", self.out, "a b.py", "c.py", "--ref", "base", "--budget", "2000")[1]
+        self.assertIn(f"`snapshot.py file {self.out} \"a b.py\" c.py --ref base --budget 2000`", text)
+
+    def test_twenty_projects_found_may_not_be_all(self):
+        self.take_cli()
+        self.answer(lambda path, params: json.dumps([{"path_with_namespace": f"g/p{n}"} for n in range(20)]).encode()
+                    if path == "projects" else None)
+        self.assertIn("more may match", self.run_cli("find", self.out, "p")[1])
+
+    def test_the_servers_next_page_is_followed(self):
+        class Answer(io.BytesIO):
+            headers: dict = {}
+
+        def opened(request, timeout):
+            page = int(request.full_url.split("page=")[1].split("&")[0])
+            answer = Answer(json.dumps([page]).encode())
+            answer.headers = {"X-Next-Page": str(page + 1) if page < 3 else ""}
+            return answer
+
+        rest = gitlab.RestTransport("gitlab.test", "x")
+        rest._open = opened
+        self.assertEqual(rest.pages("projects"), [1, 2, 3])
+
+
 if __name__ == "__main__":
     unittest.main()

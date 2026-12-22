@@ -12,6 +12,8 @@ MAX_HITS = 6
 MAX_DIRS = 5
 MAX_NEIGHBOURS = 15
 CODE = re.compile(r"\.(?:[cm]?[jt]sx?|vue|svelte|py|rb|go|rs|java|kt|cs|php|swift|scala|sql)$")
+OTHER_CODE = re.compile(r"\.(?:[ch]|cc|cpp|cxx|hh|hpp|mm?|dart|razor|cshtml|vb|fs|lua|pl|pm|exs?|erl|hs|clj|groovy|jl|r|"
+                        r"sh|ps1|sol|zig)$", re.I)
 DECLARATION = re.compile(
     r"^(?P<indent>\s*)(?P<export>export\s+(?:default\s+)?)?"
     r"(?:(?:public|private|protected|internal|static|async|abstract|override|virtual|sealed|final|pub)\s+)*"
@@ -73,7 +75,9 @@ def _hits(out: Path, state: dict, name: str, transport: Transport | None) -> tup
         page = transport.get_json(f"projects/{snapshot._project(state['project'])}/search",
                                   {"scope": "blobs", "search": name, "ref": state["refs"]["head_sha"],
                                    "per_page": 20})
-        more = len(page) >= 20
+        if not isinstance(page, list):
+            raise TransportError("the search gave no list of results")
+        more = len(page) >= 20 or bool(transport.next_page)
         for hit in page:
             for offset, text in enumerate(str(hit.get("data", "")).split("\n")):
                 found.append((str(hit.get("path")), int(hit.get("startline") or 1) + offset, text))
@@ -127,8 +131,13 @@ def collect(out: Path, transport: Transport | None) -> None:
     state = snapshot.load(out)
     ranked: list[tuple[int, int, str]] = []  # names in file, signature before body, name
     changed: dict[str, set[str]] = {}
+    unparsed = []
     for entry in state["files"]:
-        if entry["generated"] or entry["kind"] == "added" or not CODE.search(entry["path"]):
+        if entry["kind"] == "added" or snapshot.SURELY_GENERATED.search(entry["path"]):
+            continue
+        if entry["generated"] or not CODE.search(entry["path"]):
+            if CODE.search(entry["path"]) or OTHER_CODE.search(entry["path"]):
+                unparsed.append(entry["path"])
             continue
         diff = snapshot.diff_text(out, entry)
         first, second = changed_names(diff)
@@ -146,7 +155,10 @@ def collect(out: Path, transport: Transport | None) -> None:
             continue
         hits = [h for h in hits if h[2] not in changed.get(h[0], ())]  # added lines are in the diff already
         if not hits:
-            unused.append(name)
+            if more:
+                lines.append(f"{name}: the first 20 results show no other use, but there are more -> search <dir> {name}")
+            else:
+                unused.append(name)
             continue
         hits.sort(key=lambda h: (h[0] in changed, "test" in h[0].lower()))  # outside the change, not tests, first
         for path, number, text in hits[:MAX_HITS]:
@@ -160,6 +172,9 @@ def collect(out: Path, transport: Transport | None) -> None:
         shown = ", ".join((failed + skipped)[:12])
         more_names = len(failed) + len(skipped) - 12
         lines.append(f"NOT searched: {shown}" + (f" and {more_names} more changed names" if more_names > 0 else ""))
+    if unparsed:
+        lines.append("NOT searched for uses (language not supported, or looks generated): " + ", ".join(unparsed[:8])
+                     + (f" and {len(unparsed) - 8} more" if len(unparsed) > 8 else ""))
     if lines:
         lines.insert(0, "Uses of changed names outside the changed lines (may still expect the old behaviour):")
     lines += neighbours(out, state, transport)

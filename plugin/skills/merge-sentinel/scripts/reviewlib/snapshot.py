@@ -27,6 +27,9 @@ GENERATED = re.compile(
     r"(^|/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|packages\.lock\.json|Cargo\.lock|poetry\.lock|"
     r"composer\.lock|Gemfile\.lock|go\.sum)$|\.(min\.js|min\.css|map|snap|designer\.cs|g\.cs|pb\.go)$|"
     r"_pb2\.py$|(^|/)(dist|vendor|node_modules|__generated__)/", re.I)
+# These hold nothing to review by hand. The other names above, and the provider's flag, are only a guess.
+SURELY_GENERATED = re.compile(r"(^|/)(package-lock\.json|[^/]*\.lock|pnpm-lock\.yaml|packages\.lock\.json|go\.sum)$|"
+                              r"\.(min\.js|min\.css|map|snap)$", re.I)
 # Changed lines that stand for content nobody can read from this repository.
 OPAQUE = (
     (re.compile(r"git-lfs\.github\.com/spec/v\d[\s\S]{0,160}?oid sha256:[0-9a-f]{16,}"),
@@ -47,6 +50,10 @@ REFERENCE = re.compile(r"(?:[\w.-]+(?:/[\w.-]+)+)?![0-9]+\b|\b[A-Z][A-Z0-9]{1,9}
 
 class SnapshotError(Exception):
     pass
+
+
+class Absent(SnapshotError):
+    """The file is not there at that revision."""
 
 
 class Item(str):
@@ -685,9 +692,12 @@ def diff_items(out: Path, names: list[str]) -> list[str]:
             f"(NOT READ: {entry['why']})" if entry["source"] == "unavailable"
             else "(no text change)" if entry["kind"] in ("renamed", "modified") else "(empty file)")
         items.append(keyed(f"### {_file_line(entry)}\n{body}", entry_keys(state, entry)[0]))
-    skipped = [f"F{f['id']} {f['path']}" for f in state["files"] if f["generated"]]
-    if not names and skipped:
-        items.append("Not printed (generated or lock files; name them to read): " + ", ".join(skipped))
+    skipped = [f for f in state["files"] if f["generated"] and not names]
+    for sure, why in ((True, "generated or lock files; name them to read"),
+                      (False, "they only look generated; read them by name, or list them in \"unread\"")):
+        listed = [f"F{f['id']} {f['path']}" for f in skipped if bool(SURELY_GENERATED.search(f["path"])) == sure]
+        if listed:
+            items.append(f"Not printed ({why}): " + ", ".join(listed))
     return items
 
 
@@ -748,17 +758,22 @@ def file_text(out: Path, path: str, ref: str, transport: Transport | None, proje
         root = Path(state["repo"]).resolve()
         target = (root / path).resolve()
         if root not in target.parents or not target.is_file():
-            raise SnapshotError(f"not a file in the repository: {path}")
+            raise Absent(f"not a file in the repository: {path}")
         return target.read_bytes().decode("utf-8", "replace")
     cache = Path(out) / "files" / (_hash((project or "") + "\0" + sha + "\0" + path) + ".txt")
     if cache.exists():
         return _read(cache).split("\n", 1)[1]
     if state["mode"] == "local":
-        text = _git(state["repo"], "show", *PLAIN, f"{sha}:{path}")
+        try:
+            text = _git(state["repo"], "show", *PLAIN, f"{sha}:{path}")
+        except SnapshotError as error:
+            raise Absent(str(error))
     else:
         text = _raw_file(transport, project or state["project"], path, sha)
-        if text is ABSENT or text is None:
-            raise SnapshotError(f"{path} is {'absent' if text is ABSENT else 'binary or unreadable'} at {ref}")
+        if text is ABSENT:
+            raise Absent(f"{path} is absent at {ref}")
+        if text is None:
+            raise SnapshotError(f"{path} is binary or unreadable at {ref}")
     _write(cache, f"{ref} {path}\n{text}")
     return text
 
@@ -783,7 +798,8 @@ def search(out: Path, pattern: str, ref: str, transport: Transport | None, proje
         query = {"scope": "blobs", "search": pattern, "ref": sha}
         found = (transport.get_json(where, dict(query, per_page=20, page=1)) if first_page
                  else transport.pages(where, query))
-        found = found if isinstance(found, list) else []
+        if not isinstance(found, list):
+            raise SnapshotError(f"the search for {pattern!r} gave no list of results")
         hits = [f"{h.get('path')}:{h.get('startline')}: {str(h.get('data', '')).rstrip()}" for h in found]
     return hits or [f"no match for {pattern!r} at {ref}"]
 
@@ -792,6 +808,8 @@ def find_projects(out: Path, name: str, transport: Transport) -> list[str]:
     """Projects matching a name, such as the repository a dependency comes from."""
     found = transport.get_json("projects", {"search": name, "per_page": 20})
     lines = [f"{p.get('path_with_namespace')} (default branch {p.get('default_branch')})" for p in found]
+    if len(found) >= 20:
+        lines.append("(20 shown, more may match: use a longer name)")
     return lines or [f"no project matches {name!r}"]
 
 

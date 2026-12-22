@@ -51,6 +51,12 @@ def terms(out: Path, state: dict) -> set:
     return {key[len(start):] for key in seen(out) if key.startswith(start)}
 
 
+def _listed(path: str, unread: str) -> bool:
+    """The path, or a folder it is in, is named in unread."""
+    folders = [path[:n + 1] for n, char in enumerate(path) if char == "/"]
+    return path in unread or any(re.search(rf"(?<![\w./-]){re.escape(f)}(?![\w.-])", unread) for f in folders)
+
+
 def missing(out: Path, state: dict, unread: str) -> list[str]:
     """What the reviewer never saw and did not list as unread, each with the command that prints it."""
     keys, found = seen(out), []
@@ -63,6 +69,13 @@ def missing(out: Path, state: dict, unread: str) -> list[str]:
         if (not entry["generated"] and entry["source"] != "unavailable" and entry["bytes"]
                 and entry["path"] not in unread and not keys & set(snapshot.entry_keys(state, entry))):
             need(f"F{entry['id']} {entry['path']}: its diff was", f"diff {out} F{entry['id']}", "it")
+    guessed = [e for e in state["files"] if e["generated"] and e["source"] != "unavailable" and e["bytes"]
+               and not snapshot.SURELY_GENERATED.search(e["path"]) and not _listed(e["path"], unread)
+               and not keys & set(snapshot.entry_keys(state, e))]
+    if guessed:
+        ids = " ".join(f"F{e['id']}" for e in guessed)
+        need(f"{', '.join(e['path'] for e in guessed)}: only the name or the provider's flag says generated, and the "
+             "diff was", f"diff {out} {ids}", 'them or their folder, such as "dist/",')
     if state["description"] and snapshot.description_key(state) not in keys and "description" not in unread:
         need("the whole description was", f"show {out} --description", '"description"')
     threads = [f"T{t['number']}" for t in state["threads"] if not t["system"] and f"thread:{t['hash']}" not in keys]

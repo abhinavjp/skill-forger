@@ -63,7 +63,8 @@ class Sources(Base):
         sources.collect(self.out, fake)
         self.assertFalse(state["complete"])
         self.assertIn("Git LFS pointer", state["problems"][0])
-        results, problems = verdict.evaluate([{"snapshot": str(self.out), "relies_on": [], "items": []}], lambda s: fake)
+        results, problems = verdict.evaluate([{"snapshot": str(self.out), "relies_on": [], "items": [],
+                                               "facts": {"D1": "not relevant: named as background"}}], lambda s: fake)
         self.assertEqual(problems, [])
         self.assertFalse(results[0]["approve_allowed"])
 
@@ -120,8 +121,11 @@ class References(Base):
         _, problems = self.evaluate(ADVISORY, facts={"D1": "item 1"})
         self.assertIn("must be a dependency", problems[0])
 
-    def test_a_merged_or_unreadable_one_asks_nothing(self):
+    def test_a_merged_one_asks_nothing_and_an_unreadable_one_does(self):
         sources.collect(self.out, self.fake)  # the fake answers every merge request with no state
+        self.assertIn("could not be read", sources.references(self.out)[0]["title"])
+        with mock.patch.object(self.fake, "get_json", lambda *a: {"state": "merged"}):
+            sources.collect(self.out, self.fake)
         self.assertEqual(sources.references(self.out), [])
 
 

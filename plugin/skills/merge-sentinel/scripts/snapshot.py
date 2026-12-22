@@ -35,6 +35,19 @@ def _connection(args, state=None):
     return connect(host, args.token_env, args.glab)
 
 
+def _command(args) -> str:
+    """The same command again, for the page footer: other arguments would give other pages."""
+    words = list(getattr(args, "names", [])) + list(getattr(args, "term", [])) + [getattr(args, "job", "")]
+    for option in ("ref", "project", "token_env", "budget"):
+        value = getattr(args, option, None)
+        if value and value != {"ref": "head", "budget": snapshot.BUDGET}.get(option):
+            words += ["--" + option.replace("_", "-"), str(value)]
+    words += ["--" + flag for flag in ("glab", "description", "policy", "full") if getattr(args, flag, False)]
+    folders = args.dir if isinstance(args.dir, list) else [args.dir]
+    return " ".join([f"snapshot.py {args.command}", *map(str, folders),
+                     *(f'"{w}"' if re.search(r"[^\w./:@=-]", w) else w for w in words if w)])
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -102,17 +115,18 @@ def main(argv: list[str] | None = None) -> int:
                 if previous:
                     items.extend(snapshot.delta(previous, snapshot.load(out)))
                 items.extend(snapshot.index(out, full and not previous))
-            command = f"snapshot.py index {' '.join(str(o) for o, _ in targets)}{' --full' if full else ''}"
+            command = _command(argparse.Namespace(command="index", dir=[o for o, _ in targets], budget=args.budget,
+                                                  full=full and not any(previous for _, previous in targets)))
         elif args.command == "index":
             items = []
             for out in args.dir:
                 items.append(f"===== snapshot {out}")
                 items.extend(snapshot.index(out, args.full))
-            command = f"snapshot.py index {' '.join(map(str, args.dir))}{' --full' if args.full else ''}"
+            command = _command(args)
         else:
             out = args.dir
             state = snapshot.load(out)
-            command = f"snapshot.py {args.command} {out} " + " ".join(getattr(args, "names", []))
+            command = _command(args)
             if args.command == "log":
                 items = [snapshot.log_text(out, args.job)]
             elif args.command == "find":
@@ -141,7 +155,7 @@ def main(argv: list[str] | None = None) -> int:
                         if len(args.term) == 1:
                             raise
                         items.append(f"### {term} at {args.ref}: NOT READ: {error}")
-        output = snapshot.page(items, args.page, args.budget, command.strip())
+        output = snapshot.page(items, args.page, args.budget, command)
         sys.stdout.buffer.write(output.encode("utf-8") + b"\n")
         sys.stdout.buffer.flush()  # only what left this process counts as shown
         outs = [o for o, _ in targets] if args.command == "take" else args.dir if args.command == "index" else [args.dir]

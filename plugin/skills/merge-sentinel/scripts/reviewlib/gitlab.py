@@ -86,6 +86,8 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class Transport:
+    next_page: str | None = None  # what the last answer said: a number, "" on the last page, None if nothing
+
     def get_json(self, path: str, params: dict[str, object] | None = None):
         try:
             return json.loads(self.request("GET", path, params).decode("utf-8"))
@@ -105,7 +107,8 @@ class Transport:
                     if not isinstance(batch, list):
                         raise TransportError(f"{path}: expected a list")
                     items.extend(batch)
-                    if len(batch) < size:
+                    # The server may send fewer than asked for on every page, so its own word goes first.
+                    if len(batch) < size if self.next_page is None else not self.next_page:
                         return items
             except TransportError as error:
                 if error.status < 500 or size == 20:
@@ -131,10 +134,13 @@ class RestTransport(Transport):
         data = None
         if body is not None:
             data, headers["Content-Type"] = json.dumps(body).encode("utf-8"), "application/json"
+        self.next_page = None
         try:
             with self._open(urllib.request.Request(url, data=data, headers=headers, method=method),
                             timeout=60) as response:
-                return response.read()
+                data = response.read()
+                self.next_page = response.headers.get("X-Next-Page")
+                return data
         except urllib.error.HTTPError as error:
             raise TransportError(f"{method} {path}: HTTP {error.code}", error.code, error.code >= 500)
         except (urllib.error.URLError, OSError, http.client.HTTPException) as error:
