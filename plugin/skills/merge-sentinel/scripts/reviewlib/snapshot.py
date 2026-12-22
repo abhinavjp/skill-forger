@@ -84,8 +84,8 @@ def entry_keys(state: dict, entry: dict) -> tuple:
     return "diff:" + entry["hash"], f"file:{_content(state, entry)}"
 
 
-def text_key(path: str, text: str) -> str:
-    return f"text:{_hash(text)}:{path}"
+def text_key(path: str, text: str, side: str = "head") -> str:
+    return f"{'text' if side == 'head' else 'old text'}:{_hash(text)}:{path}"
 
 
 def search_key(state: dict, term: str) -> str:
@@ -726,6 +726,8 @@ def file_item(out: Path, path: str, ref: str, transport: Transport | None, proje
     if not project and (ref == "head" or (_revision(state, ref) == state["refs"]["head_sha"] and not state.get("worktree"))):
         keys = [text_key(path, text)] + [entry_keys(state, f)[1] for f in state["files"]
                                          if f["path"] == path and f["kind"] != "deleted"]
+    elif not project and _revision(state, ref) == state["refs"]["base_sha"]:
+        keys = [text_key(path, text, "base")]
     return keyed(f"### {path} at {ref}\n{numbered}", *keys)
 
 
@@ -769,6 +771,8 @@ def file_text(out: Path, path: str, ref: str, transport: Transport | None, proje
         except SnapshotError as error:
             raise Absent(str(error))
     else:
+        if transport is None:
+            raise TransportError("no connection to the provider")
         text = _raw_file(transport, project or state["project"], path, sha)
         if text is ABSENT:
             raise Absent(f"{path} is absent at {ref}")

@@ -1,15 +1,18 @@
 """What an approval rests on, with its evidence. The reviewer judges; the script checks the quotes exist."""
 from __future__ import annotations
 
+import bisect
 import re
 from pathlib import Path
 
-from . import snapshot
+from . import shown, snapshot
 from .gitlab import TransportError
 
 REQUIRED = True
+NEAR = 3  # lines a stated line may be off
+POLICY = ".merge-sentinel/policy.md"
 ASK = ('"relies_on": every value, unit, rule, or behaviour of other code that this change is only right if, and '
-       'that its own lines do not show. Each entry is {"fact": "...", "at": "path:line" or "description", '
+       'that its own lines do not show. Each entry is {"fact": "...", "at": "path:line" (base:path:line for the old version) or "description", '
        '"quote": "<words copied from there that settle it>"} or, when nothing you can read settles it, '
        '{"fact": "...", "status": "open", "item": N} with a defect, deciding question or dependency. Use [] only '
        "if there is nothing of the kind.")
@@ -19,24 +22,88 @@ def _plain(text: str) -> str:
     return " ".join(re.sub(r"(?m)^[+\- ]|[*`>#]", " ", text).split()).lower()
 
 
-def _read(out: Path, state: dict, at: str, transport) -> str | None:
-    """The text an entry points to, or None when it cannot be read."""
-    name = re.sub(r":[0-9\-]+$", "", at.strip())
-    if name.lower().startswith(("description", "title", "commit")):
-        return "\n".join([state.get("description") or "", (state.get("mr") or {}).get("title") or ""]
-                         + list(state.get("commits") or []))
-    if re.match(r"(thread )?T\d+$", name, re.I):
-        number = int(name.split("T")[-1].split("t")[-1])
-        found = [t for t in state.get("threads") or [] if t["number"] == number]
-        return snapshot.thread_text(out, found[0]) if found else None
-    texts = [snapshot.diff_text(out, f) for f in state["files"] if name in (f["path"], f["old_path"])]
-    for ref in ("head", "base"):
-        try:
-            texts.append(snapshot.file_text(out, name, ref, transport))
-            break
-        except (snapshot.SnapshotError, TransportError, OSError, ValueError):
-            continue
-    return "\n".join(texts) if texts else None
+def _places(lines: dict, quote: str) -> list[int]:
+    """Numbers of the lines where the quote starts. A gap between known lines is never bridged."""
+    text, starts, numbers, last = "", [], [], None
+    for number in sorted(lines):
+        words = _plain(lines[number])
+        if last is not None and number != last + 1:
+            text += "\0 "
+        last = number
+        if words:
+            starts.append(len(text))
+            numbers.append(number)
+            text += words + " "
+    found, at = [], text.find(quote)
+    while at >= 0:
+        found.append(numbers[bisect.bisect_right(starts, at) - 1])
+        at = text.find(quote, at + 1)
+    return found
+
+
+def _diff_lines(diff: str, side: str) -> dict:
+    """Line number to text for the lines a diff shows of one side."""
+    lines, number = {}, 0
+    for line in diff.split("\n"):
+        start = re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)", line)
+        if start:
+            number = int(start[1 if side == "base" else 2])
+        elif number and line[:1] in (" ", "-" if side == "base" else "+"):
+            lines[number] = line[1:]
+            number += 1
+    return lines
+
+
+def _wrong(places: list, first: int, last: int, at: str) -> str:
+    """Why a quote found at these lines does not match the stated ones, or ""."""
+    if not places:
+        return f"{at} does not contain that quote"
+    if first and not any(first - NEAR <= n <= last + NEAR for n in places):
+        return f"the quote is at line {', '.join(map(str, places[:3]))}, not at {at}"
+    return ""
+
+
+def _check(out: Path, state: dict, at: str, quote: str, transport) -> str:
+    """Why the quote is not evidence, or "". path:line is the new version, base:path:line the old one."""
+    place = re.fullmatch(r"(.*?)(?::(\d+)(?:-(\d+))?)?", at.strip(), re.S)
+    name, first = place[1], int(place[2] or 0)
+    last = max(first, int(place[3] or 0))
+    changed = {p for f in state["files"] for p in (f["path"], f["old_path"])}
+    word = None if name in changed else re.fullmatch(r"(description|title|commit)s?(?:\s[^./\\]*)?", name, re.I)
+    thread = None if name in changed else re.fullmatch(r"(?:thread )?T(\d+)", name, re.I)
+    if word or thread or name in ("policy", POLICY) and state["policy"]:
+        if word:
+            text = {"d": state.get("description") or "", "t": (state.get("mr") or {}).get("title") or "",
+                    "c": "\n".join(state.get("commits") or [])}[name[0].lower()]
+        elif thread:
+            text = "\n".join(snapshot.thread_text(out, t) for t in state["threads"] if t["number"] == int(thread[1]))
+        else:
+            text = snapshot.show_items(out, True)[0]
+        return _wrong(_places(dict(enumerate(text.split("\n"), 1)), quote), 0, 0, at)
+    side = "base" if name.startswith("base:") else "head"
+    name = name[5:] if side == "base" else name
+    entry = next((f for f in state["files"] if name == f["path"] or (side == "base" and name == f["old_path"])), None)
+    seen = shown.seen(out)
+    if entry and snapshot.entry_keys(state, entry)[0] in seen:  # what the printed diff shows needs no request
+        if not _wrong(_places(_diff_lines(snapshot.diff_text(out, entry), side), quote), first, last, at):
+            return ""
+    if entry and side == "base":
+        name = entry["old_path"]
+    try:
+        text = snapshot.file_text(out, name, side, transport)
+    except snapshot.Absent:
+        return f"{name} is not there at {side}" + (
+            f"; for the old version write base:{name}:<line>" if side == "head" and name in changed else "")
+    except (snapshot.SnapshotError, TransportError, OSError, ValueError) as error:
+        return f"{at} could not be checked ({error}); run this again"
+    wrong = _wrong(_places(dict(enumerate(snapshot.lines_of(text), 1)), quote), first, last, at)
+    opened = {snapshot.text_key(name, text, side)}
+    if entry and side == "head":
+        opened.add(snapshot.entry_keys(state, entry)[1])
+    if wrong or opened & seen:
+        return wrong
+    return (f"those lines of {name} were never printed. Read them first (snapshot.py file {out} {name}"
+            f"{' --ref base' if side == 'base' else ''})")
 
 
 def problems(out: Path, state: dict, batch: dict, transport) -> list[str]:
@@ -59,9 +126,10 @@ def problems(out: Path, state: dict, batch: dict, transport) -> list[str]:
                          "dependency.")
         else:
             quote, at = _plain(str(entry.get("quote") or "")), str(entry.get("at") or "")
-            text = _read(out, state, at, transport) if at and len(quote) >= 6 else None
-            if text is None or quote not in _plain(text):
-                found.append(f"{label} \"{str(entry['fact'])[:80]}\": {at or 'no location'} does not contain that "
-                             "quote. Copy the words from a file or the description you read; if nothing settles the "
-                             'fact, set "status": "open" and raise the item.')
+            wrong = ("it needs a location and a quote of at least 6 characters" if not at.strip() or len(quote) < 6
+                     else _check(out, state, at, quote, transport))
+            if wrong:
+                found.append(f"{label} \"{str(entry['fact'])[:80]}\": {wrong}. Copy the words from a file or the "
+                             'description you read; if nothing settles the fact, set "status": "open" and raise the '
+                             "item.")
     return found

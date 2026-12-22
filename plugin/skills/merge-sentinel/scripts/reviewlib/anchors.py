@@ -19,7 +19,7 @@ def resolve_anchor(request):
  require_schema(request); prior=request["prior"]; provider=request["provider"]; candidates=request.get("target_candidates",[])
  path=normalize_repo_path(prior["path"]); wanted=context_hash(prior["context_lines"])
  for candidate in candidates: candidate["path"]=normalize_repo_path(candidate["path"])
- exact=[x for x in candidates if x["path"]==provider.get("new_path") and x.get("blob_sha")==provider.get("new_blob_sha") and x.get("line")==provider.get("new_line")]
+ exact=[x for x in candidates if x["path"]==provider.get("new_path") and x.get("blob_sha") and x["blob_sha"]==provider.get("new_blob_sha") and x.get("line")==provider.get("new_line")]
  if len(exact)==1:return _result("exact","provider-position","deterministic",exact[0])
  if len(exact)>1:return _result("ambiguous",candidates=exact)
  context=[x for x in candidates if not x.get("binary") and not x.get("generated") and context_hash(x["context_lines"])==wanted]

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import shutil
 import sys
 import unittest
 from pathlib import Path
@@ -13,7 +14,7 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import snapshot as cli  # noqa: E402
-from reviewlib import gitlab, snapshot, verdict  # noqa: E402
+from reviewlib import anchors, gitlab, snapshot, verdict  # noqa: E402
 from test_snapshot import BASE, DIFF, HEAD, Base, Fake, note  # noqa: E402,F401
 
 
@@ -566,6 +567,99 @@ class Stated(Command):
         rest = gitlab.RestTransport("gitlab.test", "x")
         rest._open = opened
         self.assertEqual(rest.pages("projects"), [1, 2, 3])
+
+
+class Quoted(Command):
+    """A quote is evidence only at the side and line it names, in text the reviewer was shown."""
+
+    HEAD_TEXT = "keep\nnew\nadded\ntail\n" + "\n".join(f"line number {n}" for n in range(5, 40)) + "\nlimit = 64\n"
+
+    def setUp(self):
+        super().setUp()
+        self.fake.raw = {("src/f0.py", HEAD): self.HEAD_TEXT.encode(),
+                         ("src/f0.py", BASE): b"keep\nold value\ntail\n",
+                         ("src/other.py", HEAD): b"RATE = 12 per cent\n"}
+        self.fake.diffs[0]["diff"] = "@@ -1,3 +1,4 @@\n keep\n-old value\n+new\n+added\n tail\n"
+        self.take_cli()
+
+    def quote(self, at, quote):
+        return self.judge(relies_on=[{"fact": "f", "at": at, "quote": quote}])[1]
+
+    def test_the_new_side_is_meant_unless_base_is_named(self):
+        self.assertIn("does not contain that quote", self.quote("src/f0.py:2", "old value"))
+        self.assertEqual(self.quote("base:src/f0.py:2", "old value"), "")
+        self.assertEqual(self.quote("src/f0.py:2", "+new\n+added"), "")
+
+    def test_the_line_must_be_right_and_the_text_shown(self):
+        self.assertIn("never printed", self.quote("src/f0.py:40", "limit = 64"))
+        self.run_cli("file", self.out, "src/f0.py")
+        self.assertEqual(self.quote("src/f0.py:40", "limit = 64"), "")
+        self.assertEqual(self.quote("src/f0.py", "limit = 64"), "")
+        self.assertIn("the quote is at line 40, not at src/f0.py:9999", self.quote("src/f0.py:9999", "limit = 64"))
+
+    def test_an_unopened_file_is_not_evidence(self):
+        said = self.quote("src/other.py:1", "RATE = 12 per cent")
+        self.assertIn(f"snapshot.py file {self.out} src/other.py", said)
+        self.run_cli("search", self.out, "RATE")
+        self.assertIn("never printed", self.quote("src/other.py:1", "RATE = 12 per cent"))
+        self.run_cli("file", self.out, "src/other.py")
+        self.assertEqual(self.quote("src/other.py:1", "RATE = 12 per cent"), "")
+
+    def test_an_opened_old_version_is_evidence_for_the_old_version_only(self):
+        self.fake.raw[("src/was.py", BASE)] = b"timeout is 30 s\n"
+        self.run_cli("file", self.out, "src/was.py", "--ref", "base")
+        self.assertEqual(self.quote("base:src/was.py:1", "timeout is 30 s"), "")
+        self.assertIn("src/was.py is not there at head", self.quote("src/was.py:1", "timeout is 30 s"))
+
+    def test_a_deleted_file_is_cited_at_base(self):
+        self.fake.diffs = [{"old_path": "src/f0.py", "new_path": "src/f0.py", "deleted_file": True,
+                            "diff": "@@ -1,3 +0,0 @@\n-keep\n-old value\n-tail\n"}]
+        del self.fake.raw[("src/f0.py", HEAD)]
+        shutil.rmtree(self.out)
+        self.take_cli()
+        self.run_cli("diff", self.out)
+        self.assertIn("for the old version write base:src/f0.py:<line>", self.quote("src/f0.py:2", "old value"))
+        self.assertEqual(self.quote("base:src/f0.py:2", "old value"), "")
+
+    def test_a_failed_read_or_connection_is_said_and_never_answered_from_base(self):
+        real = self.fake.request
+
+        def request(method, path, params=None, body=None):
+            if path.endswith("/raw"):
+                raise gitlab.TransportError("down", 500)
+            return real(method, path, params, body)
+
+        self.fake.request = request
+        shutil.rmtree(self.out / "files")
+        self.assertIn("could not be checked", self.quote("src/f0.py:3", "old value"))
+        rounds = [{"snapshot": str(self.out), "items": [],
+                   "relies_on": [{"fact": "f", "at": "src/other.py:1", "quote": "RATE = 12"}]}]
+
+        def refuse(state):
+            raise gitlab.TransportError("no token")
+
+        self.assertIn("could not be checked", verdict.evaluate(rounds, refuse)[1][0])
+
+    def test_files_named_like_the_description_are_files(self):
+        name = "commit_rules.md"
+        self.fake.raw[(name, HEAD)] = b"Squash before merging.\n"
+        self.run_cli("file", self.out, name)
+        self.assertEqual(self.quote(name + ":1", "Squash before merging."), "")
+        self.assertEqual(self.quote("description", "Plain."), "")
+        self.assertIn("does not contain", self.quote("title", "Plain."))
+
+    def test_the_project_policy_can_be_quoted(self):
+        self.fake.raw[(".merge-sentinel/policy.md", "main")] = b"Fees need two reviewers.\n"
+        self.take_cli()
+        self.run_cli("show", self.out, "--policy")
+        self.assertEqual(self.quote(".merge-sentinel/policy.md:1", "Fees need two reviewers."), "")
+
+    def test_two_missing_blob_ids_are_not_the_same_blob(self):
+        candidate = {"path": "a.py", "line": 3, "context_lines": ["x", "y", "z"]}
+        result = anchors.resolve_anchor({
+            "schema_version": 1, "prior": {"path": "a.py", "context_lines": ["p", "q", "r"]},
+            "provider": {"new_path": "a.py", "new_line": 3}, "target_candidates": [candidate]})
+        self.assertEqual(result["status"], "missing")
 
 
 if __name__ == "__main__":
