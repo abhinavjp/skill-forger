@@ -82,7 +82,7 @@ def version(state: dict) -> str:
 
 
 def entry_keys(state: dict, entry: dict) -> tuple:
-    """Either one says the change to this file was read: its diff, or the new file."""
+    """Its diff, and the new file: what either one says was read."""
     return "diff:" + entry["hash"], f"file:{_content(state, entry)}"
 
 

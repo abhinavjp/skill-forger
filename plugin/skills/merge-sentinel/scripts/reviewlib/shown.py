@@ -57,6 +57,12 @@ def _listed(path: str, unread: str) -> bool:
     return path in unread or any(re.search(rf"(?<![\w./-]){re.escape(f)}(?![\w.-])", unread) for f in folders)
 
 
+def _read(keys: set, state: dict, entry: dict) -> bool:
+    """Its diff was printed, or the new file where the change removed nothing: that file shows no removed line."""
+    diff, new = snapshot.entry_keys(state, entry)
+    return diff in keys or (new in keys and not entry["removed"])
+
+
 def missing(out: Path, state: dict, unread: str) -> list[str]:
     """What the reviewer never saw and did not list as unread, each with the command that prints it."""
     keys, found = seen(out), []
@@ -67,11 +73,11 @@ def missing(out: Path, state: dict, unread: str) -> list[str]:
 
     for entry in state["files"]:
         if (not entry["generated"] and entry["source"] != "unavailable" and entry["bytes"]
-                and entry["path"] not in unread and not keys & set(snapshot.entry_keys(state, entry))):
+                and entry["path"] not in unread and not _read(keys, state, entry)):
             need(f"F{entry['id']} {entry['path']}: its diff was", f"diff {out} F{entry['id']}", "it")
     guessed = [e for e in state["files"] if e["generated"] and e["source"] != "unavailable" and e["bytes"]
                and not snapshot.SURELY_GENERATED.search(e["path"]) and not _listed(e["path"], unread)
-               and not keys & set(snapshot.entry_keys(state, e))]
+               and not _read(keys, state, e)]
     if guessed:
         ids = " ".join(f"F{e['id']}" for e in guessed)
         need(f"{', '.join(e['path'] for e in guessed)}: only the name or the provider's flag says generated, and the "

@@ -17,6 +17,8 @@ import snapshot as cli  # noqa: E402
 from reviewlib import anchors, gitlab, snapshot, verdict  # noqa: E402
 from test_snapshot import BASE, DIFF, HEAD, Base, Fake, note  # noqa: E402,F401
 
+ADDED = "@@ -1,2 +1,3 @@\n keep\n+added\n tail\n"
+
 
 class Command(Base):
     """Runs the real snapshot command in this process, against the fake server."""
@@ -134,7 +136,16 @@ class Printed(Command):
         self.assertIsNone(code, problems)
         return problems
 
+    def test_the_new_file_does_not_show_removed_lines(self):
+        self.fake.raw[("src/f0.py", HEAD)] = b"keep\nnew\nadded\ntail\n"
+        self.take_cli("--brief")
+        self.run_cli("file", self.out, "src/f0.py")
+        self.assertIn("F1 src/f0.py: its diff was never printed", self.refused())
+        self.run_cli("diff", self.out)
+        self.assertEqual(self.judge()[:2], ("approve", ""))
+
     def test_a_failed_a_base_and_a_partial_read_do_not_count(self):
+        self.fake.diffs[0]["diff"] = ADDED  # only then does the new file show the whole change
         self.take_cli("--brief")
         self.assertIn("F1 src/f0.py: its diff was never printed", self.refused())
         self.assertEqual(self.run_cli("file", self.out, "src/f0.py")[0], 2)  # 404
@@ -166,7 +177,7 @@ class Printed(Command):
         self.refused()
 
     def test_a_push_makes_only_what_changed_unread(self):
-        self.fake.diffs = [{"old_path": f"src/f{n}.py", "new_path": f"src/f{n}.py", "diff": DIFF} for n in (0, 1)]
+        self.fake.diffs = [{"old_path": f"src/f{n}.py", "new_path": f"src/f{n}.py", "diff": ADDED} for n in (0, 1)]
         self.fake.count = "2"
         self.take_cli("--brief")
         for n in (0, 1):
@@ -174,7 +185,7 @@ class Printed(Command):
         self.run_cli("file", self.out, "src/f0.py", "src/f1.py")
         self.assertEqual(self.judge()[:2], ("approve", ""))
         self.fake.head = "c" * 40
-        self.fake.diffs[0]["diff"] = DIFF + "+more\n"
+        self.fake.diffs[0]["diff"] = ADDED + "+more\n"
         self.take_cli("--brief")
         problems = self.refused()
         self.assertIn("src/f0.py", problems)
