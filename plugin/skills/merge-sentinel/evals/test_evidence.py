@@ -674,6 +674,21 @@ class Spaced(Command):
         self.assertEqual(snapshot.quoted("it's here"), '"it\'s here"')
 
 
+    def test_a_name_that_looks_like_an_option_or_ends_in_a_backslash(self):
+        self.assertEqual(snapshot.quoted_path("-rf.py"), "./-rf.py")
+        self.assertEqual(snapshot.quoted_path("--ref"), "./--ref")
+        self.assertEqual(snapshot.quoted_path("src/a.py"), "src/a.py")
+        for name in ("trail\\", "a b\\"):
+            self.assertEqual(snapshot.quoted(name), f"'{name}'")  # in double quotes it would escape the last one
+        self.fake.diffs[0].update(old_path="-rf.py", new_path="-rf.py")
+        self.fake.raw[("-other.py", HEAD)] = b"RATE = 12 per cent\n"
+        self.take_cli()
+        said = self.judge(relies_on=[{"fact": "f", "at": "-other.py:1", "quote": "RATE = 12"}])[1]
+        self.assertIn(" ./-other.py)", said)
+        self.assertIn("RATE = 12", self.run_cli("file", self.out, "./-other.py")[1])
+        self.assertIn("### F1 ", self.run_cli("diff", self.out, "./-rf.py")[1])
+
+
 class Forged(Command):
     """A file name comes from the change: it cannot add a line to what is printed."""
 

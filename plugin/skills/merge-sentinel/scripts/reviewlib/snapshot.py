@@ -234,6 +234,15 @@ def _diff_entry(transport, project, refs, item) -> tuple[dict, str]:
     return _entry(kind, old, new, diff, source, why, modes, refs["head_sha"], item.get("generated_file")), diff
 
 
+def quoted_path(name: str) -> str:
+    """quoted() for a file name argument: one that starts with "-" would be read as an option."""
+    return quoted(f"./{name}" if name.startswith("-") else name)
+
+
+def _plain(name: str) -> str:
+    return name[2:] if name.startswith("./") else name
+
+
 def _unread(entry: dict, item: dict, diff: str) -> list[str]:
     """What about this file cannot be reviewed from here."""
     name = printable(entry["path"])
@@ -470,7 +479,7 @@ def quoted(value: object) -> str:
     text = printable(value)
     if not re.search(r"[^\w./:@=!-]", text):
         return text
-    if not re.search(r'[$`"\u201c-\u201e]', text):
+    if not re.search(r'[$`"\u201c-\u201e]|\\\Z', text):
         return f'"{text}"'
     # POSIX cannot hold ' inside single quotes; PowerShell doubles it, and has curly ones too
     if os.name != "nt":
@@ -831,7 +840,7 @@ def select_files(state: dict, names: list[str]) -> list[dict]:
     if not names:
         return [f for f in state["files"] if not f["generated"]]
     chosen = []
-    for name in names:
+    for name in map(_plain, names):
         found = [f for f in state["files"]
                  if name in (f["path"], f["old_path"], f"F{f['id']}") or f["path"].startswith(name.rstrip("/") + "/")]
         if not found:
@@ -910,7 +919,7 @@ def _side(state: dict, ref: str, project: str | None) -> str:
 
 def file_item(out: Path, path: str, ref: str, transport: Transport | None, project: str | None = None) -> str:
     """A whole file with line numbers. At head it counts as reading the file once it was printed."""
-    state = load(out)
+    state, path = load(out), _plain(path)
     text = file_text(out, path, ref, transport, project)
     numbered = "\n".join(f"{n}: {line}" for n, line in enumerate(lines_of(text), 1))
     side, keys = _side(state, ref, project), []

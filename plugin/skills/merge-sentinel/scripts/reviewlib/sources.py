@@ -175,6 +175,6 @@ def index_items(out: Path) -> list[str]:
             item.numbers = snapshot._file_numbers(item.keys[0], text.rstrip())
             items.append(item)
         else:
-            state = "read" if s["key"] in keys else f"not shown: read it with: snapshot.py file {snapshot.quoted(out)} {snapshot.quoted(s['path'])}"
+            state = "read" if s["key"] in keys else f"not shown: read it with: snapshot.py file {snapshot.quoted(out)} {snapshot.quoted_path(s['path'])}"
             items.append(f"--- {label}: {state}")
     return items
