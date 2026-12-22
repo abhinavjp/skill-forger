@@ -243,12 +243,13 @@ def _position(out: Path, state: dict, item: dict) -> dict:
 
 
 def _mergeability(info: dict) -> str:
-    status = info.get("detailed_merge_status")
+    """Whether an approval may be sent: not_approved is the one hold the approval itself clears."""
+    level, status = rules.merge_status(info)
     if info.get("has_conflicts"):
         return "blocked"
-    if status in ("mergeable", "not_approved", "can_be_merged"):
+    if level == "eligible" or status == "not_approved":
         return "mergeable"
-    return "indeterminate" if status in (None, "checking", "unchecked", "preparing") else "blocked"
+    return "indeterminate" if level == "unknown" else "blocked"
 
 
 def plan(out: Path, state: dict, batch: dict) -> list[dict]:

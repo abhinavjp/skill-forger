@@ -40,10 +40,8 @@ PENDING = re.compile(
 TESTS = re.compile(r"\btests?\s+(?:that|to|which)\s+\w+", re.I)  # "add a test to verify" asks nothing
 PIPELINE_HELD = {"failed", "canceled", "cancelled"}
 PIPELINE_OK = {"success", "skipped"}
-# GitLab statuses already covered by a specific fact below, or harmless.
-COVERED = {"mergeable", "can_be_merged", "not_approved", "ci_must_pass", "ci_still_running",
-           "discussions_not_resolved", "draft_status", "conflict", None, ""}
-CHECKING = {"checking", "unchecked", "preparing", "approvals_syncing"}
+MERGEABLE = {"mergeable", "can_be_merged"}
+CHECKING = {"checking", "unchecked", "preparing", "approvals_syncing", "cannot_be_merged_recheck"}
 
 
 def _text(value: object) -> str:
@@ -227,13 +225,21 @@ def _hold(scope: str, level: str, title: str, why: str, clear: str) -> dict:
     return {"scope": scope, "level": level, "title": title, "why": why, "clear": clear}
 
 
+def merge_status(mr: dict) -> tuple:
+    """(level, status) for both the result and the publisher: only a mergeable status is ever eligible."""
+    status = mr.get("detailed_merge_status") or mr.get("merge_status") or ""  # merge_status: older GitLab
+    if status in MERGEABLE:
+        return "eligible", status
+    return ("unknown" if not status or status in CHECKING else "held"), status
+
+
 def provider_holds(state: dict) -> list[dict]:
     """Merge facts GitLab reported in the snapshot."""
     if state.get("mode") != "gitlab":
         return [_hold("merge", "unknown", "No merge request",
                       "A local diff has no approvals, pipeline or merge state.", "Review the merge request itself.")]
     mr, holds = state.get("mr") or {}, []
-    status = mr.get("detailed_merge_status")
+    level, status = merge_status(mr)
     if mr.get("state") not in (None, "opened"):
         holds.append(_hold("merge", "unknown", f"Merge request is {mr.get('state')}",
                            "It is not open.", "Nothing to merge."))
@@ -243,6 +249,7 @@ def provider_holds(state: dict) -> list[dict]:
         holds.append(_hold("merge", "held", "Conflicts with the target branch",
                            "GitLab reports merge conflicts.", "Rebase or resolve the conflicts."))
     pipeline = state.get("pipeline") or {}
+    before = len(holds)
     current = pipeline.get("status")
     head = (state.get("refs") or {}).get("head_sha")
     if current in PIPELINE_HELD:
@@ -259,6 +266,11 @@ def provider_holds(state: dict) -> list[dict]:
     elif not current and status in ("ci_must_pass", "ci_still_running"):
         holds.append(_hold("merge", "held", "Pipeline required", "The project requires a passing pipeline.",
                            "Run the pipeline and make it pass."))
+    explained = {"draft_status", "conflict", "discussions_not_resolved"}  # each raised its own hold here
+    if len(holds) > before:
+        explained |= {"ci_must_pass", "ci_still_running"}
+    if mr.get("state") not in (None, "opened"):
+        explained.add("not_open")
     left = (state.get("approvals") or {}).get("left")
     if isinstance(left, int) and left > 0:
         holds.append(_hold("merge", "held", f"{left} approval{'s' if left != 1 else ''} still needed",
@@ -270,10 +282,13 @@ def provider_holds(state: dict) -> list[dict]:
         holds.append(_hold("merge", "held", f"{len(open_threads) or 'Some'} unresolved discussion"
                            f"{'s' if len(open_threads) != 1 else ''}",
                            "Open threads block merging.", "Resolve each thread once its point is settled."))
-    if status in CHECKING:
-        holds.append(_hold("merge", "unknown", "GitLab is still checking mergeability",
-                           f"Merge status is {status}.", "Take the snapshot again in a minute."))
-    elif status not in COVERED and status != "not_open":
+    if status == "not_approved" and isinstance(left, int) and left > 0:
+        explained.add(status)
+    if level == "unknown":
+        holds.append(_hold("merge", "unknown", "GitLab is still checking mergeability" if status
+                           else "GitLab gave no merge status", f"Merge status is {status or 'absent'}.",
+                           "Take the snapshot again in a minute."))
+    elif level == "held" and status not in explained:
         holds.append(_hold("merge", "held", f"GitLab merge status: {status}",
                            "GitLab does not allow the merge yet.", "Clear what GitLab reports for this status."))
     return holds
@@ -429,6 +444,28 @@ def _dropped(out: Path, items: list) -> list:
             '"override" states the fact that settles it.' for title in before if title not in present]
 
 
+def _as_reported(out: Path, state: dict, connect) -> dict:
+    """Two merge facts only the stored provider response has: the old status field and merged results."""
+    if state.get("mode") != "gitlab":
+        return state
+    try:
+        info = json.loads((Path(out) / "raw" / "mr.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return state
+    state = dict(state, mr=dict(state.get("mr") or {}, merge_status=info.get("merge_status")))
+    pipeline, head = state.get("pipeline") or {}, state["refs"]["head_sha"]
+    ref = str((info.get("head_pipeline") or {}).get("ref"))
+    sha = pipeline.get("sha")
+    if sha in (None, head) or not re.fullmatch(rf"refs/merge-requests/{state['iid']}/(merge|train)", ref):
+        return state
+    try:  # a merged-results pipeline ran this head only if its merge commit has the head as a parent
+        commit = connect(state).get_json(
+            f"projects/{urllib.parse.quote(state['project'], safe='')}/repository/commits/{sha}")
+    except (TransportError, ValueError):
+        return state
+    return dict(state, pipeline=dict(pipeline, sha=head)) if head in (commit.get("parent_ids") or []) else state
+
+
 def _reread(state: dict, transport) -> dict:
     """The merge facts as GitLab has them now: this review's own approval changes them."""
     base = f"projects/{urllib.parse.quote(state['project'], safe='')}/merge_requests/{state['iid']}"
@@ -437,7 +474,8 @@ def _reread(state: dict, transport) -> dict:
     if (info.get("diff_refs") or {}).get("head_sha") != state["refs"]["head_sha"]:
         problems.append("the head moved after the review")
     mr = dict(state.get("mr") or {}, **{name: info.get(name) for name in (
-        "state", "draft", "has_conflicts", "detailed_merge_status", "blocking_discussions_resolved")})
+        "state", "draft", "has_conflicts", "detailed_merge_status", "merge_status",
+        "blocking_discussions_resolved")})
     return dict(state, problems=problems, mr=mr,
                 approvals=dict(state.get("approvals") or {}, left=approvals.get("approvals_left")))
 
@@ -498,6 +536,7 @@ def evaluate(rounds: list, connect, reread: bool = False) -> tuple:
         if found:
             problems.extend(f"{out}: {p}" for p in found)
             continue
+        state = _as_reported(out, state, connect)
         if reread and state["mode"] == "gitlab":
             state = _reread(state, connect(state))
         needs = any(i.get("type") == "dependency" for i in batch["items"]) or (

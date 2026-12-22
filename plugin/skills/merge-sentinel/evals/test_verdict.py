@@ -121,6 +121,22 @@ class Decide(unittest.TestCase):
         result = decide([])
         self.assertEqual((result["merge"], result["delivery"], result["ready_to_merge"]), ("eligible", "eligible", True))
 
+    def test_only_a_mergeable_status_is_ready_and_publish_reads_it_the_same(self):
+        statuses = (("mergeable", "eligible", "mergeable"), ("can_be_merged", "eligible", "mergeable"),
+                    (None, "unknown", "indeterminate"), ("", "unknown", "indeterminate"),
+                    ("checking", "unknown", "indeterminate"), ("not_approved", "held", "mergeable"),
+                    ("ci_must_pass", "held", "blocked"), ("ci_still_running", "held", "blocked"),
+                    ("cannot_be_merged", "held", "blocked"), ("some_new_status", "held", "blocked"))
+        for status, merge, guard in statuses:
+            for name in ("detailed_merge_status", "merge_status"):
+                mr = {"state": "opened", name: status}
+                result = decide([], dict(STATE, mr=mr, approvals={"left": None}))
+                self.assertEqual((result["merge"], result["ready_to_merge"]), (merge, merge == "eligible"), (name, status))
+                self.assertEqual(publish._mergeability(mr), guard, (name, status))
+                self.assertTrue(result["approve_allowed"])  # the merge status never refuses the approval itself
+                if merge == "held":
+                    self.assertIn(status, " ".join(h["title"] for h in result["holds"]))
+
     def test_provider_facts_hold_the_merge_not_the_code(self):
         facts = [({"draft": True}, "held"), ({"has_conflicts": True}, "held"),
                  ({"detailed_merge_status": "checking"}, "unknown"),
@@ -264,6 +280,35 @@ class DependencyFake(Fake):
         if method == "GET" and path.endswith("/search"):
             return b"[]"
         return super().request(method, path, params, body)
+
+
+class MergedResults(Base):
+    """A merged-results pipeline runs on a temporary merge commit, not on the head."""
+
+    def merge_of(self, parents, ref="refs/merge-requests/5/merge"):
+        class Provider(DependencyFake):
+            def request(fake, method, path, params=None, body=None):
+                if path.endswith("/repository/commits/" + "9" * 40):
+                    return json.dumps({"parent_ids": parents}).encode()
+                if path.endswith("/approvals"):
+                    return b'{"approvals_left": 0}'
+                data = super().request(method, path, params, body)
+                if path.endswith("merge_requests/5"):
+                    pipeline = {"id": None, "status": "success", "sha": "9" * 40, "ref": ref}
+                    data = json.dumps(dict(json.loads(data), head_pipeline=pipeline)).encode()
+                return data
+
+        fake = Provider()
+        self.take(fake)
+        results, problems = verdict.evaluate(
+            [{"snapshot": str(self.out), "relies_on": [], "items": []}], lambda state: fake)
+        self.assertEqual(problems, [])
+        return results[0]["merge"]
+
+    def test_it_counts_only_for_the_head_that_is_its_parent(self):
+        self.assertEqual(self.merge_of(["t" * 40, HEAD]), "eligible")
+        self.assertEqual(self.merge_of(["t" * 40, "0" * 40]), "unknown")
+        self.assertEqual(self.merge_of([HEAD], ref="refs/heads/feature"), "unknown")
 
 
 class PublishEnforces(Base):
