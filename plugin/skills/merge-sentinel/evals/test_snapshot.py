@@ -657,7 +657,7 @@ class Folders(Base):
         self.addCleanup(lambda: [shutil.rmtree(d, ignore_errors=True) for d in made])
         self.assertNotEqual(made[0], made[1])
 
-    def layout(self, paths, changed=1):
+    def layout(self, paths, changed=1, deleted=()):
         """What the index says about the unchanged files of a repository holding these paths."""
         class Listed(Fake):
             asked = 0
@@ -682,6 +682,9 @@ class Folders(Base):
                 return self.tree(params)[start:start + 100]
 
         fake = Listed(files=changed)
+        fake.diffs += [{"old_path": p, "new_path": p, "diff": "@@ -1 +0,0 @@\n-x\n", "deleted_file": True}
+                       for p in deleted]
+        fake.count = str(len(fake.diffs))
         self.take(fake)
         fake.asked = 0
         usages.collect(self.out, fake)
@@ -704,7 +707,23 @@ class Folders(Base):
 
     def test_a_huge_repository_is_not_walked(self):
         text, asked = self.layout(["README.md", "src/f0.py", "src/notes.md"] + [f"lib/{n}.py" for n in range(3000)])
-        self.assertEqual(asked, 5)
+        self.assertEqual(asked, 7)  # five pages of the tree, then the root and the changed folder
         self.assertIn("in the root and the changed folders", text)
         self.assertIn("./: README.md, src/, lib/", text)
         self.assertIn("src/: notes.md", text)
+
+    def test_a_huge_changed_folder_is_not_walked_either(self):
+        text, asked = self.layout(["src/f0.py"] + [f"src/{n}.py" for n in range(3000)])
+        self.assertEqual(asked, 11)
+        self.assertRegex(text, r"src/: 0\.py, .* and at least 484 more")
+
+    def test_a_folder_that_only_lost_a_file_is_not_listed_as_changed(self):
+        text, _ = self.layout(["src/f0.py", "gone/other.md"] + [f"lib/{n}.py" for n in range(3000)],
+                              deleted=["gone/x.py"])
+        self.assertNotIn("gone/:", text)
+
+    def test_a_listing_has_a_size_limit_and_says_so(self):
+        text, _ = self.layout(["src/f0.py"] + [f"d{n}/{'n' * 240}{m}.md" for n in range(10) for m in range(14)])
+        self.assertLess(len(text), usages.MAX_CHARS + 200)
+        self.assertRegex(text, r"\d+ more lines of this list left out")
+        self.assertIn("d0/: ", text)

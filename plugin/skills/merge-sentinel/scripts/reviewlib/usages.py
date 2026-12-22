@@ -14,6 +14,7 @@ MAX_NEIGHBOURS = 15
 MAX_TREE = 500  # entries asked for before a repository counts as large
 MAX_LISTED = 150  # files named one by one
 MAX_FOLDERS = 40
+MAX_CHARS = 20_000  # of the whole list, so that it stays within a printed page
 CODE = re.compile(r"\.(?:[cm]?[jt]sx?|vue|svelte|py|rb|go|rs|java|kt|cs|php|swift|scala|sql)$")
 OTHER_CODE = re.compile(r"\.(?:[ch]|cc|cpp|cxx|hh|hpp|mm?|dart|razor|cshtml|vb|fs|lua|pl|pm|exs?|erl|hs|clj|groovy|jl|r|"
                         r"sh|ps1|sol|zig)$", re.I)
@@ -94,7 +95,7 @@ def _hits(out: Path, state: dict, name: str, transport: Transport | None) -> tup
 
 
 def _listed(state: dict, transport: Transport | None, folder: str, recursive: bool) -> tuple[list[str], bool]:
-    """Paths at head (folders end in /), and whether that is all of them. A recursive listing stops at MAX_TREE."""
+    """Paths at head (folders end in /), and whether that is all of them. The server is asked for MAX_TREE at most."""
     if state["mode"] == "local":
         spec = state["refs"]["head_sha"] + ("" if recursive else f":{folder}")
         rows = snapshot._git(state["repo"], "ls-tree", *(["-r"] if recursive else []), spec).splitlines()
@@ -106,17 +107,16 @@ def _listed(state: dict, transport: Transport | None, folder: str, recursive: bo
         path = f"projects/{snapshot._project(state['project'])}/repository/tree"
         params = {"path": folder, "ref": state["refs"]["head_sha"]}
         if recursive:
-            rows, more = [], True
-            for page in range(1, MAX_TREE // 100 + 1):
-                batch = transport.get_json(path, dict(params, recursive="true", per_page=100, page=page))
-                if not isinstance(batch, list):
-                    raise TransportError("the tree gave no list")
-                rows += batch
-                more = len(batch) >= 100 if transport.next_page is None else bool(transport.next_page)
-                if not more:
-                    break
-        else:
-            rows, more = transport.pages(path, params), False
+            params["recursive"] = "true"
+        rows, more = [], True
+        for page in range(1, MAX_TREE // 100 + 1):
+            batch = transport.get_json(path, dict(params, per_page=100, page=page))
+            if not isinstance(batch, list):
+                raise TransportError("the tree gave no list")
+            rows += batch
+            more = len(batch) >= 100 if transport.next_page is None else bool(transport.next_page)
+            if not more:
+                break
         found = [(i.get("type"), str(i.get("path"))) for i in rows]
     return [name + ("/" if kind == "tree" else "") for kind, name in found
             if kind == "blob" or kind == "tree" and not recursive], not more
@@ -125,7 +125,7 @@ def _listed(state: dict, transport: Transport | None, folder: str, recursive: bo
 def layout(out: Path, state: dict, transport: Transport | None) -> list[str]:
     """The unchanged files by folder. A large repository: the changed folders, the root and the other folders' names."""
     changed = {e["path"] for e in state["files"]} | {e.get("old_path") for e in state["files"]}
-    wanted = sorted((e for e in state["files"] if not e["generated"] and e["kind"] != "removed"),
+    wanted = sorted((e for e in state["files"] if not e["generated"] and e["kind"] != "deleted"),
                     key=lambda e: e["kind"] not in ("added", "untracked"))  # a new file has no history to lean on
     near = list(dict.fromkeys([e["path"].rpartition("/")[0] for e in wanted]))
     skipped, near = len(near[MAX_DIRS:]), list(dict.fromkeys(near[:MAX_DIRS] + [""]))
@@ -144,15 +144,17 @@ def layout(out: Path, state: dict, transport: Transport | None) -> list[str]:
             near, skipped = list(dict.fromkeys(near + sorted(folders))), 0
     for folder in near:
         try:
-            found = folders.get(folder, []) if complete else _listed(state, transport, folder, False)[0]
+            found, whole = (folders.get(folder, []), True) if complete else _listed(state, transport, folder, False)
         except (TransportError, snapshot.SnapshotError):
             lines.append(f"{snapshot.printable(folder or '.')}/: could not be listed")
             continue
         names_ = [snapshot.printable(p[len(folder) + 1 if folder else 0:]) for p in found if p not in changed]
         if names_:
             more = len(names_) - MAX_NEIGHBOURS
-            lines.append(f"{snapshot.printable(folder or '.')}/: " + ", ".join(names_[:MAX_NEIGHBOURS])
-                         + (f" and {more} more" if more > 0 else ""))
+            rest = f" and {'' if whole else 'at least '}{more} more" if more > 0 else "" if whole else " and maybe more"
+            lines.append(f"{snapshot.printable(folder or '.')}/: " + ", ".join(names_[:MAX_NEIGHBOURS]) + rest)
+        elif not whole:
+            lines.append(f"{snapshot.printable(folder or '.')}/: too large to list")
     if others:
         lines.append("Other folders (files in each): " + ", ".join(f"{snapshot.printable(f)}/ {len(folders[f])}" for f in others[:MAX_FOLDERS])
                      + (f" and {len(others) - MAX_FOLDERS} more folders" if len(others) > MAX_FOLDERS else ""))
@@ -163,6 +165,19 @@ def layout(out: Path, state: dict, transport: Transport | None) -> list[str]:
         lines.insert(0, f"Unchanged files in the {'whole repository' if whole else 'root and the changed folders'} "
                         "(names only; one may record how the changed code has to behave):")
     return lines
+
+
+def _within(lines: list[str]) -> list[str]:
+    """The lines that fit in MAX_CHARS, each whole, and how many did not."""
+    kept, size = [], 0
+    for line in lines:
+        if size + len(line) < MAX_CHARS:
+            kept.append(line)
+            size += len(line) + 1
+    if len(kept) < len(lines):
+        kept.append(f"{len(lines) - len(kept)} more lines of this list left out, it is too long; "
+                    "search <dir> <text> looks through the rest of the repository")
+    return kept
 
 
 def collect(out: Path, transport: Transport | None) -> None:
@@ -219,5 +234,6 @@ def collect(out: Path, transport: Transport | None) -> None:
     if lines:
         lines.insert(0, "Uses of changed names outside the changed lines (may still expect the old behaviour):")
     lines += layout(out, state, transport)
+    lines = _within(lines)
     if lines:
         snapshot._write(target, "\n".join(lines))
