@@ -387,6 +387,70 @@ class Lifecycle(Base):
         self.assertEqual(status, 0, lines)
         self.assertIn("the loop now stops after 3 tries", lines[0])
 
+    CODE = [f"line {n}" for n in range(1, 11)]
+
+    def pushed(self, before, after, **position):
+        """A thread raised on line 3 of `before`, and a push that makes the file `after`."""
+        note = self.thread(position=dict({"new_path": "src/f0.py", "new_line": 3, "head_sha": HEAD}, **position))
+        fake = Fake(notes=[note])
+        fake.head = "c" * 40
+        for ref, lines in ((HEAD, before), ("c" * 40, after)):
+            fake.raw[("src/f0.py", ref)] = ("\n".join(lines) + "\n").encode()
+        fake.diffs[0]["diff"] = "@@ -0,0 +1,%d @@\n" % len(after) + "".join(f"+{line}\n" for line in after)
+        self.grant("resolve", "top-level-note", "inline-discussion")
+        return fake
+
+    def note_body(self, fake):
+        return [body["body"] for path, body in fake.writes if path.endswith("/notes")][-1]
+
+    def test_a_listed_finding_cannot_also_be_fixed(self):
+        self.grant("top-level-note")
+        with self.assertRaisesRegex(ValidationError, "fixed.*still list"):
+            self.round(Fake(), [self.FINDING], {"kind": "top-level-note",
+                                                "summary": {"fixed": ["Retry never stops (src/f0.py:3)"]}})
+
+    def test_a_finding_dropped_while_its_lines_stand_is_not_called_fixed(self):
+        other = self.CODE[:7] + ["changed far away"] + self.CODE[8:]
+        fake = self.pushed(self.CODE, other)
+        fixed = {"kind": "top-level-note", "summary": {"fixed": ["Retry never stops", "Typo in a log message"]}}
+        self.assertEqual(self.round(fake, [], fixed)[1], 0)
+        body = self.note_body(fake)
+        self.assertIn("**Fixed since last review**\n- Typo in a log message\n", body)
+        self.assertIn("**Withdrawn or not reproduced (the flagged lines are unchanged)**\n- Retry never stops", body)
+
+    def test_a_finding_whose_lines_changed_is_fixed_wherever_gitlab_moved_the_thread(self):
+        guarded = self.CODE[:2] + ["if done: return"] + self.CODE[2:]
+        for position in ({}, {"new_line": 4, "head_sha": "c" * 40}):
+            fake = self.pushed(self.CODE, guarded, **position)
+            fake.discussions[0]["notes"][0]["body"] += "\n\n— Merge Sentinel · evidence-led review · head abcdef12"
+            fake.raw[("src/f0.py", "abcdef12")] = fake.raw[("src/f0.py", HEAD)]
+            self.round(fake, [], {"kind": "top-level-note", "summary": {"fixed": ["Retry never stops"]}})
+            self.assertIn("**Fixed since last review**\n- Retry never stops", self.note_body(fake), position)
+            self.ledger.unlink()
+
+    def test_a_defect_that_moved_keeps_its_thread(self):
+        fake = self.pushed(self.CODE, ["new"] * 5 + self.CODE)
+        moved = dict(self.FINDING, line=8, title="Loop is unbounded")
+        resolve = {"kind": "resolve", "thread": "T1", "reason": "gone"}
+        with self.assertRaisesRegex(ValidationError, "still listed"):
+            self.round(fake, [moved], resolve, {"kind": "inline-discussion", "item": 1})
+        lines, _ = self.round(fake, [moved], {"kind": "inline-discussion", "item": 1})
+        self.assertIn("already raised in open thread t1", lines[0])
+        self.assertEqual(fake.writes, [])
+
+    def test_distinct_lets_a_new_defect_stand_beside_a_fixed_one(self):
+        fixed = self.CODE[:2] + ["for x in range(3):"] + self.CODE[3:]
+        new = dict(self.FINDING, line=4, title="File is never closed")
+        resolve = {"kind": "resolve", "thread": "T1", "reason": "the loop now stops"}
+        inline = {"kind": "inline-discussion", "item": 1}
+        for item, operation in (({"distinct": True}, {}), ({}, {"distinct": True})):
+            fake = self.pushed(self.CODE, fixed)
+            with self.assertRaisesRegex(ValidationError, "distinct"):
+                self.round(fake, [new], resolve, inline)
+            lines, status = self.round(fake, [dict(new, **item)], resolve, dict(inline, **operation))
+            self.assertEqual((status, len(fake.writes)), (0, 2), lines)
+            self.ledger.unlink()
+
 
 class QuickActions(Base):
     """A line starting with "/" in a note is a command GitLab runs as the reviewer's account."""

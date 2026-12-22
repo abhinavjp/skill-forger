@@ -24,6 +24,8 @@ diff positions, skips what is already there, and records every outcome.
 from __future__ import annotations
 
 import argparse
+import difflib
+import functools
 import hashlib
 import json
 import os
@@ -39,6 +41,8 @@ from reviewlib.gitlab import TransportError, _netloc, connect
 from reviewlib.models import (LockedError, ValidationError, atomic_write_json, file_lock, load_json)
 
 MARKER = re.compile(r"<!-- merge-sentinel:fp=([0-9a-f]{8,64}) -->")
+SIGNED = re.compile(r"Merge Sentinel · evidence-led review · head ([0-9a-f]{8})")
+AROUND = 2  # lines either side that must also stand for a finding's place to count as unchanged
 HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 SEVERITIES = ("Blocker", "Critical", "High", "Medium", "Low", "Question")
 FIELDS = ("title", "issue", "why", "fix")
@@ -70,7 +74,7 @@ def _from_item(operation: dict, items: list | None) -> dict:
     if source.get("type") not in ("defect", "question"):
         raise ValidationError(f"item {number} is a {source.get('type')}: only a defect or a question opens a thread; "
                               "holds and advisories go in the summary note")
-    merged = {k: source[k] for k in ("path", "line", "old_line") if k in source}
+    merged = {k: source[k] for k in ("path", "line", "old_line", "distinct") if k in source}
     merged.update(operation)
     merged.update({k: source[k] for k in FIELDS})
     merged["severity"] = source.get("severity") if source["type"] == "defect" else "Question"
@@ -128,10 +132,19 @@ def summary_body(summary: object, batch: dict, head: str) -> str:
     advisories = [f"- {_text(i['title'])}: {_text(i['not_blocking_because'])}" for i in result["advisories"]]
     if advisories:
         out.append("**Not blocking**\n" + "\n".join(advisories))
+    fixed = extra.get("fixed") or []
+    for item in result["findings"]:
+        if any(_names(entry, item.get("title")) for entry in fixed):
+            raise ValidationError(f'summary fixed names "{_text(item.get("title"))}", which the items still list; '
+                                  "remove it from fixed or from the items")
+    dropped = batch.get("_unchanged") or ()
+    withdrawn = [entry for entry in fixed if any(_names(entry, title) for title in dropped)]
     said = contradiction("\n".join(_text(v) for v in (extra.get("fixed") or []) + (extra.get("notes") or [])), result)
     if said:
         raise ValidationError(f'"{said}" contradicts the computed result (not ready to merge); remove it')
-    lists = (("Fixed since last review", extra.get("fixed")), ("Not reviewed", batch.get("unread")),
+    lists = (("Fixed since last review", [entry for entry in fixed if entry not in withdrawn]),
+             ("Withdrawn or not reproduced (the flagged lines are unchanged)", withdrawn),
+             ("Not reviewed", batch.get("unread")),
              ("Not read, not blocking", result.get("skipped")),
              ("Notes", extra.get("notes")))
     for label, values in lists:
@@ -155,6 +168,55 @@ def _title_of(body: str) -> str:
     return _text(found.group(1)).lower() if found else ""
 
 
+def _names(entry: object, title: object) -> bool:
+    title = _text(title).lower()
+    return bool(title) and bool(re.search(rf"(?<!\w){re.escape(title)}(?!\w)", _text(entry).lower()))
+
+
+def _moved(before: list | None, after: list | None, line: int, back: bool = False) -> int | None:
+    """Where an unchanged line of one version is in the other; None when it changed or cannot be told."""
+    if before is None or after is None:
+        return None
+    for a, b, size in difflib.SequenceMatcher(None, before, after, autojunk=False).get_matching_blocks():
+        here, there = (b, a) if back else (a, b)
+        if here <= line - 1 < here + size:
+            return there + line - here
+    return None
+
+
+def _now(read, head: str, note: dict) -> tuple[int | None, bool]:
+    """A thread's line at this head, and whether it and the lines around it are as when it was raised.
+
+    GitLab moves a position along with a push, so the head it was raised at comes from the signature.
+    """
+    where = note.get("position") or {}
+    path, line, then = where.get("new_path"), where.get("new_line"), where.get("head_sha")
+    if not line or not then:
+        return line or where.get("old_line"), False
+    if then != head:
+        moved = _moved(read(path, then), read(path, head), line)
+        if moved is None:
+            return line, False
+        line = moved
+    signed = SIGNED.search(note.get("body", ""))
+    raised = signed.group(1) if signed else then
+    if head.startswith(raised):
+        return line, True
+    before, after = read(path, raised), read(path, head)
+    origin = _moved(before, after, line, back=True)
+    return line, origin is not None and (before[max(0, origin - 1 - AROUND):origin + AROUND]
+                                        == after[max(0, line - 1 - AROUND):line + AROUND])
+
+
+def _reader(transport, project: str):
+    """The lines of a file at a revision, None when it cannot be read."""
+    @functools.lru_cache(maxsize=None)
+    def read(path: str, ref: str) -> list | None:
+        text = snapshot._raw_file(transport, project, path, ref)
+        return None if text is None else snapshot.lines_of(text)
+    return read
+
+
 def _already_raised(request: dict, open_threads: list) -> str:
     """The open thread that already covers this place or this title, whatever its wording."""
     position = request["position"]
@@ -171,7 +233,8 @@ def _author(note: dict) -> object:
     return (note.get("author") or {}).get("username")
 
 
-def _may_resolve(out: Path, request: dict, notes: list, items: list, me: str) -> None:
+def _may_resolve(out: Path, request: dict, notes: list, items: list, me: str, at: int | None = None,
+                 apart: set = frozenset()) -> None:
     """Resolving hides a thread: it must be the thread that was read, about nothing the review still lists."""
     states = [n.get("resolved") for n in notes if n.get("resolvable")]
     if not notes or (states and all(states)):
@@ -184,16 +247,19 @@ def _may_resolve(out: Path, request: dict, notes: list, items: list, me: str) ->
                               "take the snapshot again and answer it")
     first = notes[0]
     where, title = first.get("position") or {}, _title_of(first.get("body", ""))
-    at = where.get("new_line") or where.get("old_line")
+    at = at or where.get("new_line") or where.get("old_line")
     for number, item in enumerate(items, 1):
         if item.get("type") not in ("defect", "question"):
             continue
         line = item.get("line", item.get("old_line"))
         near = (_author(first) == me and item.get("path") == where.get("new_path")
-                and isinstance(line, int) and at and abs(at - line) <= 2)
-        if near or (title and title == _text(item.get("title")).lower()):
+                and isinstance(line, int) and at and abs(at - line) <= 2
+                and not (item.get("distinct") or number in apart))
+        same = title and title == _text(item.get("title")).lower()
+        if near or same:
             raise ValidationError(f"{request['label']} refused: item {number} is this thread's finding, still "
-                                  "listed as open; remove this resolve and leave the thread open, or reply on it")
+                                  "listed as open; remove this resolve and leave the thread open, or reply on it"
+                                  + ("" if same else '; if it is a different problem, set "distinct": true on it'))
 
 
 def _digest(*parts: object) -> str:
@@ -453,7 +519,6 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failur
         raise ValidationError("publishing needs a merge request snapshot")
     base = f"projects/{urllib.parse.quote(state['project'], safe='')}/merge_requests/{state['iid']}"
     batch = with_result(transport, out, batch)
-    planned = plan(out, state, batch)
     info = transport.get_json(base)
     refs = info.get("diff_refs") or {}
     head = state["refs"]["head_sha"]
@@ -465,16 +530,15 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failur
         raise ValidationError("cannot tell which account is writing: the provider gave no user name")
     found: dict[str, str] = {}
     settled: dict[str, str] = {}  # fingerprints whose thread was resolved
-    open_threads: list = []  # this reviewer's unresolved inline threads
+    mine: list = []  # this reviewer's inline threads: (thread id, first note)
     summaries: list = []  # this reviewer's review notes: (note id, fingerprints)
     live: dict[str, list] = {}
     for discussion in transport.pages(base + "/discussions"):
         notes = live[str(discussion.get("id"))] = discussion.get("notes") or []
         first = (notes or [{}])[0]
         where = first.get("position") or {}
-        if where and _author(first) == me and MARKER.search(first.get("body", "")) and not first.get("resolved"):
-            open_threads.append((str(discussion.get("id")), where.get("new_path"),
-                                 where.get("new_line") or where.get("old_line"), _title_of(first.get("body", ""))))
+        if where and _author(first) == me and MARKER.search(first.get("body", "")):
+            mine.append((str(discussion.get("id")), first))
         for note in [n for n in notes if _author(n) == me]:  # a marker anyone else wrote proves nothing
             marks = MARKER.findall(note.get("body", ""))
             if note.get("resolved"):
@@ -483,9 +547,18 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failur
                 found[mark] = str(discussion.get("id") if note.get("position") else note.get("id"))
             if str(note.get("body", "")).startswith("**Code review:"):
                 summaries.append((note.get("id"), marks))
+    read = _reader(transport, state["project"])
+    now = {ident: _now(read, head, first) for ident, first in mine}
+    titles = [(_title_of(first.get("body", "")), now[ident][1]) for ident, first in mine]
+    batch = dict(batch, _unchanged={t for t, intact in titles if intact} - {t for t, intact in titles if not intact})
+    open_threads = [(ident, first["position"].get("new_path"), now[ident][0], _title_of(first.get("body", "")))
+                    for ident, first in mine if not first.get("resolved")]
+    planned = plan(out, state, batch)
+    apart = {op.get("item") for op in batch["operations"] if op.get("distinct")}
     for request in planned:
         if request["kind"] == "resolve":
-            _may_resolve(out, request, live.get(request["thread"]) or [], batch.get("items") or [], me)
+            _may_resolve(out, request, live.get(request["thread"]) or [], batch.get("items") or [], me,
+                         now.get(request["thread"], (None,))[0], apart)
 
     lines, pending = [], []
     with file_lock(ledger_path):
