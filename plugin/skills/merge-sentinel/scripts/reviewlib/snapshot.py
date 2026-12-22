@@ -377,7 +377,7 @@ def fetch(transport: Transport, mr: str, out: Path, policy_path: str = "") -> di
     }
     _store(out, state, diffs, {t["id"]: t["text"] for t in threads}, policy or "",
            {"mr": info, "diffs": items, "discussions": discussions, "commits": commits, "approvals": approvals},
-           command)
+           command, previous)
     for job_id, trace in traces.items():
         _write(out / "jobs" / f"{job_id}.log", trace)
     return previous
@@ -489,7 +489,8 @@ def load_finished(out: Path) -> dict:
     return load(out)
 
 
-def _store(out: Path, state: dict, diffs: list, threads: dict, policy: str, raw: dict, command: str) -> None:
+def _store(out: Path, state: dict, diffs: list, threads: dict, policy: str, raw: dict, command: str,
+           previous: dict | None) -> None:
     out.mkdir(parents=True, exist_ok=True)
     _receipt(out, False, f"snapshot.py take {command} --out {_quoted(out)}")
     for number, diff in enumerate(diffs, 1):
@@ -497,6 +498,8 @@ def _store(out: Path, state: dict, diffs: list, threads: dict, policy: str, raw:
     for number, meta in enumerate(state["threads"], 1):
         meta["number"] = number
         _write(out / "threads" / f"{number:04d}.md", threads[meta["id"]])
+    # Kept, so that `index` prints the same pages as the take that reported them.
+    state["since"] = delta(previous, state) if previous else []
     for name, value in raw.items():
         _json(out / "raw" / f"{name}.json", value)
     if policy:
@@ -590,7 +593,7 @@ def fetch_local(repo: str, base: str, head: str | None, out: Path, policy_path: 
              "worktree": not head, "files": files, "policy": bool(policy), "policy_source": policy_source,
              "gates": gates,
              "commits": _git(repo, "log", *PLAIN, "--oneline", f"{merge_base}..{head or 'HEAD'}").splitlines()}
-    _store(out, state, diffs, {}, policy or "", {}, command)
+    _store(out, state, diffs, {}, policy or "", {}, command, previous)
     return previous
 
 
@@ -652,7 +655,7 @@ def _file_line(entry: dict) -> str:
 def index(out: Path, full: bool = False) -> list[str]:
     """The map of a snapshot as whole items; full adds every discussion and reviewable diff."""
     state = load(out)
-    refs, items = state["refs"], []
+    refs, items = state["refs"], list(state.get("since") or [])
     head = refs["head_sha"]  # whole: a connector approval rejects a short one
     if state["mode"] == "gitlab":
         mr, pipe, ok = state["mr"], state["pipeline"], state["approvals"]

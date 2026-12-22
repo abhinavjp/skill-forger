@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import shutil
 import sys
 import unittest
@@ -86,6 +87,23 @@ class Finished(Command):
         self.assertNotIn("Since the last snapshot", text)
         self.assertIn("+added", text)
         self.assertIn("Since the last snapshot", self.take_cli()[1])
+
+    def test_the_footer_of_a_retake_reaches_every_file(self):
+        self.fake.diffs = [dict(self.fake.diffs[0], old_path=f"src/f{n}.py", new_path=f"src/f{n}.py")
+                           for n in range(40)]
+        self.fake.count = "40"
+        self.take_cli("--brief", "--budget", 1000)
+        self.fake.head = "c" * 40
+        text = self.take_cli("--budget", 1000)[1]
+        pages = int(re.search(r"page 1 of (\d+) of `snapshot.py index ", text)[1])
+        for number in range(2, pages + 1):
+            status, printed, errors = self.run_cli("index", self.out, "--budget", 1000, "--page", number)
+            self.assertEqual(status, 0, errors)
+            text += printed
+        self.assertIn("Since the last snapshot", text)
+        for n in range(40):
+            self.assertRegex(text, rf"(?m)^F\d+ .*src/f{n}\.py")
+        self.assertIn(f"page {pages} of {pages} of `snapshot.py index ", text)
 
     def test_a_missing_or_damaged_record_is_refused_and_a_retake_repairs_it(self):
         for name in ("take.json", "sources.json", "snapshot.json"):

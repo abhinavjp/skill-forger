@@ -112,14 +112,13 @@ def main(argv: list[str] | None = None) -> int:
                 sources.collect(out, None if args.local else transport)
             for out, _ in targets:
                 snapshot.finish(out)
+            full = full and not any(previous for _, previous in targets)  # one footer serves every folder
             items = []
-            for out, previous in targets:
+            for out, _ in targets:
                 items.append(f"===== snapshot {out}")
-                if previous:
-                    items.extend(snapshot.delta(previous, snapshot.load(out)))
-                items.extend(snapshot.index(out, full and not previous))
+                items.extend(snapshot.index(out, full))
             command = _command(argparse.Namespace(command="index", dir=[o for o, _ in targets], budget=args.budget,
-                                                  full=full and not any(previous for _, previous in targets)))
+                                                  full=full))
         elif args.command == "index":
             items = []
             for out in args.dir:
