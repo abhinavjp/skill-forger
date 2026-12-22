@@ -7,9 +7,13 @@ An item is one of:
   gate       scope (merge/delivery), title, basis (the fact or rule read), clear
   advisory   title, not_blocking_because [, issue, why, fix, override]   ("note" is the same)
 
+The gates the project policy states are in the snapshot; the round answers them in
+"gates": {id: {state: met/unmet/unknown, basis}}. Unanswered is unknown, and so is
+met without a basis.
+
 The code verdict, merge and delivery eligibility, holds and whether approval is
-allowed follow from these items, the snapshot and the live state of named
-dependencies. Nothing the reviewer writes can set them directly.
+allowed follow from these items and answers, the snapshot and the live state of
+named dependencies. Nothing the reviewer writes can set them directly.
 """
 from __future__ import annotations
 
@@ -24,7 +28,8 @@ from .gitlab import TransportError
 SEVERITIES = ("Blocker", "Critical", "High", "Medium", "Low")
 STOPS = ("Blocker", "Critical", "High")
 FIELDS = ("title", "issue", "why", "fix")
-RANK = {"eligible": 0, "unknown": 1, "held": 2}
+RANK = {"not assessed": 0, "eligible": 0, "unknown": 1, "held": 2}
+ANSWERS = ("met", "unmet", "unknown")
 MAX_TERMS, MAX_HITS = 5, 8
 OTHER_MR = re.compile(r"![0-9]+\b|\b(?:MR|PR|merge request|pull request)\s*#?!?\d+|"
                       r"\b(?:other|another|separate|upstream|downstream)\s+(?:MR|PR|merge request|pull request)", re.I)
@@ -275,6 +280,54 @@ def provider_holds(state: dict) -> list[dict]:
     return holds
 
 
+def _gate_problems(batch: dict, state: dict) -> list[str]:
+    """Answers that cannot be read; one that is misplaced must not be taken for none, or for met."""
+    answers = batch.get("gates")
+    shape = '"gates" maps a gate id to {"state": "met", "unmet" or "unknown", "basis": "<fact or quote>"}'
+    if answers is None:
+        return []
+    if not isinstance(answers, dict):
+        return [shape]
+    known = [gate["id"] for gate in state.get("gates") or []]
+    problems = []
+    for key, answer in answers.items():
+        if key not in known:
+            problems.append(f'gates: "{key}" is not a gate of this policy (gates: {", ".join(known) or "none"})')
+        elif not isinstance(answer, dict) or answer.get("state") not in ANSWERS:
+            problems.append(f'gates: "{key}" needs a state; {shape}')
+    return problems
+
+
+def _gates(state: dict, answers: dict) -> tuple:
+    """(holds, [id, scope, state]) for the policy's gates. Only met with a basis clears one."""
+    holds, states = [], []
+    for gate in state.get("gates") or []:
+        answer = answers.get(gate["id"]) or {}
+        basis = answer.get("basis")
+        basis = _text(basis).rstrip(".") if isinstance(basis, str) else ""
+        said = answer.get("state", "unknown") if gate["listed"] else "unknown"
+        status = "unknown" if said == "met" and not basis else said
+        states.append([gate["id"], gate["scope"], status])
+        if status == "met":
+            continue
+        text = gate["text"].rstrip(".")
+        why = f"The policy requires: {text}."
+        clear = f'Once it holds, answer gates "{gate["id"]}" as met with the fact that shows it.'
+        if not gate["listed"]:
+            why = "The section has no list items, so its conditions cannot be checked."
+            clear = "Write each condition in that section of the policy as a list item, then take again."
+        elif not answer:
+            why += " Not answered."
+        elif said == "met":
+            why += " Answered met without a basis."
+        elif basis:
+            why += f" Found: {basis}."
+        short = text if len(text) <= 80 else text[:77] + "..."
+        holds.append(_hold(gate["scope"], "held" if status == "unmet" else "unknown",
+                           f"{gate['scope'].capitalize()} gate {gate['id']} {status}: {short}", why, clear))
+    return holds, states
+
+
 def decide(state: dict, batch: dict, facts: dict) -> dict:
     """Code verdict, eligibility and holds, from typed items and facts only."""
     items = batch.get("items") or []
@@ -315,16 +368,20 @@ def decide(state: dict, batch: dict, facts: dict) -> dict:
         elif item["type"] == "gate":
             holds.append(_hold(item["scope"], "held", _text(item["title"]), _text(item["basis"]),
                                _text(item["clear"])))
+    gate_holds, gate_states = _gates(state, batch.get("gates") or {})
+    holds.extend(gate_holds)
     # Approval judges the code; only what the review itself found can refuse it.
     review_holds = [h for h in holds if h["scope"] == "merge"]
     holds.extend(provider_holds(state))
     merge = max((h["level"] for h in holds if h["scope"] == "merge"), key=RANK.get, default="eligible")
     delivery = max([merge] + [h["level"] for h in holds if h["scope"] == "delivery"], key=RANK.get)
+    if delivery == "eligible" and not any(scope == "delivery" for _, scope, _ in gate_states):
+        delivery = "not assessed"  # no stated delivery gate: nothing here says it may be released
     target = (f"{state.get('project')}!{state.get('iid')}" if state.get("mode") == "gitlab"
               else f"local {state.get('repo')}")
     return {
         "target": target, "head": (state.get("refs") or {}).get("head_sha", ""), "code_verdict": verdict,
-        "merge": merge, "delivery": delivery, "holds": holds,
+        "merge": merge, "delivery": delivery, "holds": holds, "gates": gate_states,
         "findings": [i for i in items if i["type"] in ("defect", "question")],
         "advisories": [i for i in items if i["type"] == "advisory"],
         "coverage": ("complete" if not gaps else "incomplete") + f" ({len(state.get('files') or [])} changed files)",
@@ -339,7 +396,7 @@ def group(results: list) -> None:
     own = [r["delivery"] for r in results]  # before any round is changed, so no hold cites itself back
     for result in results:
         for other, level in zip(results, own):
-            if other is result or level == "eligible":
+            if other is result or level in ("eligible", "not assessed"):
                 continue
             result["holds"].append(_hold("delivery", level, f"Group waits for {other['target']}",
                                          f"{other['target']} is {level} for delivery.",
@@ -483,7 +540,10 @@ def evaluate(rounds: list, connect, reread: bool = False) -> tuple:
         except snapshot.SnapshotError as error:
             problems.append(f"{out}: {error}")
             continue
-        found = lint(batch.get("items"), state) + _other_head(batch, state)
+        if state.get("policy") and "gates" not in state:
+            problems.append(f"{out}: this snapshot was taken before policy gates were read; run take again")
+            continue
+        found = lint(batch.get("items"), state) + _other_head(batch, state) + _gate_problems(batch, state)
         found += _dropped(out, batch.get("items"))
         found += _open_merge_requests(out, batch)
         unread = " ".join(str(u) for u in batch.get("unread") or [])

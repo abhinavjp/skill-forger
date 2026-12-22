@@ -118,7 +118,7 @@ class Decide(unittest.TestCase):
 
     def test_clean_review_is_ready_to_merge(self):
         result = decide([])
-        self.assertEqual((result["merge"], result["delivery"], result["ready_to_merge"]), ("eligible", "eligible", True))
+        self.assertEqual((result["merge"], result["delivery"], result["ready_to_merge"]), ("eligible", "not assessed", True))
 
     def test_only_a_mergeable_status_is_ready_and_publish_reads_it_the_same(self):
         statuses = (("mergeable", "eligible", "mergeable"), ("can_be_merged", "eligible", "mergeable"),

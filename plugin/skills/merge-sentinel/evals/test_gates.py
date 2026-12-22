@@ -1,16 +1,20 @@
 """A gate a project policy states must reach the computed result and the write path."""
 from __future__ import annotations
 
+import io
+import json
 import os
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from reviewlib import policy, snapshot  # noqa: E402
+import publish  # noqa: E402
+from reviewlib import policy, snapshot, verdict  # noqa: E402
 from test_evidence import Command  # noqa: E402
 from test_snapshot import HEAD  # noqa: E402
 
@@ -207,6 +211,183 @@ class LocalSource(Gated):
         status, _, errors = self.local("--policy", self.local_policy())
         self.assertEqual(status, 0, errors)
         self.assertEqual(self.texts(), ["A load test ran."])
+
+
+class Reviewed(Gated):
+    """A take with the default policy, printed, with helpers to answer its gates."""
+
+    TEXT = POLICY
+
+    def setUp(self):
+        super().setUp()
+        real = self.fake.request
+        # no approval outstanding, so merge is held only by what a test states
+        self.fake.request = lambda method, path, *a, **k: (
+            b'{"approvals_left": 0}' if method == "GET" and path.endswith("/approvals") else real(method, path, *a, **k))
+        if self.TEXT is not None:
+            self.target(self.TEXT)
+        self.taken()
+        self.run_cli("show", self.out, "--policy")
+
+    def ids(self):
+        return [g["id"] for g in snapshot.load(self.out)["gates"]]
+
+    def answers(self, *states, basis="CI job 12 shows it."):
+        return {i: {"state": s, "basis": basis} for i, s in zip(self.ids(), states) if s}
+
+    def result(self, **batch):
+        code, problems, result = self.judge(**batch)
+        self.assertEqual(problems, "")
+        return result
+
+
+class Computed(Reviewed):
+    def test_an_unanswered_merge_gate_holds_the_merge_and_refuses_approval(self):
+        result = self.result()
+        rollback, owner, flag = self.ids()
+        self.assertEqual((result["code_verdict"], result["merge"], result["delivery"]),
+                         ("approve", "unknown", "unknown"))
+        self.assertFalse(result["ready_to_merge"])
+        self.assertFalse(result["approve_allowed"])
+        blockers = "; ".join(result["approve_blockers"])
+        self.assertIn(rollback, blockers)
+        self.assertIn(owner, blockers)
+        self.assertNotIn(flag, blockers)
+        block = verdict.render(result)
+        self.assertIn(f"Merge gate {rollback} unknown: A rollback script exists", block)
+        self.assertIn(f"Delivery gate {flag} unknown", block)
+
+    def test_met_merge_gates_allow_the_merge_and_delivery_stays_separate(self):
+        for state, level in (("met", "eligible"), ("unmet", "held"), ("unknown", "unknown"), (None, "unknown")):
+            result = self.result(gates=self.answers("met", "met", state))
+            self.assertEqual((result["merge"], result["delivery"]), ("eligible", level), state)
+            self.assertTrue(result["ready_to_merge"], state)
+            self.assertTrue(result["approve_allowed"], state)
+
+    def test_unmet_holds_and_met_needs_a_basis(self):
+        result = self.result(gates=self.answers("unmet", "met", "met"))
+        self.assertEqual((result["merge"], result["approve_allowed"]), ("held", False))
+        self.assertIn("CI job 12 shows it.", verdict.render(result))
+        for basis in ("", "  ", None, True):
+            result = self.result(gates=self.answers("met", "met", "met", basis=basis))
+            self.assertEqual((result["merge"], result["delivery"], result["approve_allowed"]),
+                             ("unknown", "unknown", False), repr(basis))
+            self.assertIn("without a basis", verdict.render(result))
+
+    def test_a_malformed_or_stray_answer_is_a_problem(self):
+        first = self.ids()[0]
+        for gates, said in (([], '"gates"'), ({first: "met"}, first), ({first: {"state": "yes"}}, first),
+                            ({"deadbeef": {"state": "met", "basis": "x"}}, "deadbeef")):
+            code, problems, _ = self.judge(gates=gates)
+            self.assertIsNone(code, gates)
+            self.assertIn(said, problems, gates)
+
+    def test_a_snapshot_that_holds_a_policy_but_no_gates_is_taken_again(self):
+        state = snapshot.load(self.out)
+        del state["gates"]
+        (self.out / "snapshot.json").write_text(json.dumps(state), encoding="utf-8")
+        code, problems, _ = self.judge()
+        self.assertIsNone(code)
+        self.assertIn("run take again", problems)
+
+    def test_a_group_waits_only_for_what_was_assessed(self):
+        held = self.result()
+        clear = dict(held, target="other", delivery="not assessed", holds=[])
+        verdict.group([held, clear])
+        self.assertEqual(clear["delivery"], "unknown")
+        eligible = dict(held, delivery="eligible", holds=[])
+        other = dict(held, target="other", delivery="not assessed", holds=[])
+        verdict.group([eligible, other])
+        self.assertEqual((eligible["delivery"], other["delivery"], eligible["holds"] + other["holds"]),
+                         ("eligible", "not assessed", []))
+
+
+class NoPolicy(Reviewed):
+    TEXT = None
+
+    def test_delivery_is_not_assessed_and_merge_is_unchanged(self):
+        result = self.result()
+        self.assertEqual((result["merge"], result["delivery"], result["ready_to_merge"], result["approve_allowed"]),
+                         ("eligible", "not assessed", True, True))
+        self.assertIn("Delivery: not assessed", verdict.render(result))
+
+
+class WithoutGateSections(Reviewed):
+    TEXT = "# Rules\n\n## Do not flag\n- Generated clients.\n"
+
+    def test_a_policy_without_gates_stays_valid(self):
+        result = self.result()
+        self.assertEqual((result["merge"], result["delivery"], result["holds"]), ("eligible", "not assessed", []))
+
+
+class Unlisted(Reviewed):
+    TEXT = "## Merge gates\nThe tests must pass.\n"
+
+    def test_no_answer_meets_a_gate_that_is_not_a_list_item(self):
+        result = self.result(gates=self.answers("met"))
+        self.assertEqual((result["merge"], result["approve_allowed"]), ("unknown", False))
+        self.assertIn("no list items", verdict.render(result))
+
+
+class Unreadable(Reviewed):
+    TEXT = "a\0b"
+
+    def test_an_unreadable_default_policy_is_never_eligible(self):
+        _, _, result = self.judge()
+        self.assertEqual((result["merge"], result["delivery"], result["ready_to_merge"], result["approve_allowed"]),
+                         ("unknown", "unknown", False, False))
+
+
+class Written(Reviewed):
+    TEXT = None
+
+    def setUp(self):
+        super().setUp()
+        self.take_cli("--policy", self.local_policy(POLICY))
+        self.run_cli("show", self.out, "--policy")
+        self.grant("top-level-note", "approve")
+
+    def send(self, **batch):
+        document = dict({"snapshot": str(self.out), "head": HEAD, "relies_on": [], "items": [], "operations": [
+            {"kind": "top-level-note", "summary": True}, {"kind": "approve"}]}, **batch)
+        path = self.root / "review.json"
+        path.write_text(json.dumps(document), encoding="utf-8")
+        buffer, errors = io.BytesIO(), io.StringIO()
+        with mock.patch.object(publish, "connect", lambda *a, **k: self.fake), mock.patch.object(sys, "stderr", errors), \
+                mock.patch.object(sys, "stdout", mock.Mock(buffer=buffer)):
+            status = publish.main(["--input", str(path), "--ledger", str(self.ledger)])
+        return status, buffer.getvalue().decode("utf-8") + errors.getvalue()
+
+    def approvals(self):
+        return [p for p, _ in self.fake.writes if p.endswith("/approve")]
+
+    def notes(self):
+        return [b["body"] for p, b in self.fake.writes if p.endswith("/notes")]
+
+    def test_approval_is_not_sent_past_a_merge_gate(self):
+        rollback = self.ids()[0]
+        for gates in ({}, self.answers("met", "unmet", "met"), self.answers("met", "met", "met", basis="")):
+            status, text = self.send(gates=gates)
+            self.assertEqual((status, self.approvals()), (2, []), text)
+            self.assertIn("approve refused", text)
+        self.assertIn(rollback, self.send()[1])
+
+    def test_approval_is_sent_when_merge_gates_are_met_whatever_delivery_says(self):
+        status, text = self.send(gates=self.answers("met", "met", "unmet"))
+        self.assertEqual((status, len(self.approvals())), (0, 1), text)
+        self.assertIn("**Delivery: held**", self.notes()[0])
+        self.assertIn(self.ids()[2], self.notes()[0])
+
+    def test_a_changed_gate_answer_posts_a_new_summary_without_local_paths(self):
+        note = [{"kind": "top-level-note", "summary": True}]
+        self.assertEqual(self.send(operations=note)[0], 0)
+        self.assertEqual(self.send(operations=note, gates=self.answers("met", "met"))[0], 0)
+        self.assertEqual(len(self.notes()), 2)
+        self.assertEqual(self.send(operations=note, gates=self.answers("met", "met"))[0], 0)
+        self.assertEqual(len(self.notes()), 2)
+        for body in self.notes():
+            self.assertNotIn("my-rules", body)
+            self.assertNotIn(str(self.root), body)
 
 
 if __name__ == "__main__":

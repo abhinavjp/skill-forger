@@ -160,7 +160,8 @@ def summary_identity(summary: object, batch: dict, head: str) -> str:
     return json.dumps([head, result["code_verdict"],
                        sorted([str(i.get(k, "")) for k in ("type", "severity", "title", "mr", "path")]
                               for i in batch.get("items") or []),
-                       extra.get("fixed"), extra.get("notes"), batch.get("unread")], sort_keys=True)
+                       extra.get("fixed"), extra.get("notes"), batch.get("unread")]
+                      + ([result["gates"]] if result.get("gates") else []), sort_keys=True)
 
 
 def _title_of(body: str) -> str:
