@@ -55,6 +55,8 @@ class Fake(gitlab.Transport):
         for suffix, items in (("/diffs", self.diffs), ("/discussions", self.discussions), ("/commits", [])):
             if path.endswith(suffix):
                 return json.dumps(items[(page - 1) * 100:page * 100]).encode()
+        if path == "user":
+            return b'{"username": "reviewer"}'
         if path.endswith("/approvals"):
             return b'{"approvals_left": 1}'
         return json.dumps({
@@ -71,7 +73,8 @@ class Fake(gitlab.Transport):
                         entry["resolved"] = path.endswith("true")
             return {}
         number = len(self.writes)
-        note = {"id": 900 + number, "body": (body or {}).get("body", ""), "position": (body or {}).get("position")}
+        note = {"id": 900 + number, "body": (body or {}).get("body", ""), "position": (body or {}).get("position"),
+                "author": {"username": "reviewer"}, "resolvable": path.endswith("/discussions"), "resolved": False}
         self.discussions.append({"id": f"d{number}", "notes": [note]})
         return {"id": f"d{number}" if path.endswith("/discussions") else note["id"]}
 
@@ -306,6 +309,70 @@ class ApprovalGoesLast(Base):
         self.assertTrue(fake.writes[-1][0].endswith("/approve"), fake.writes)
 
 
+class Lifecycle(Base):
+    FINDING = {"type": "defect", "severity": "High", "title": "Retry never stops", "path": "src/f0.py", "line": 3,
+               "issue": "The loop has no limit.", "why": "A failing call runs forever.", "fix": "Stop after 3."}
+    SUMMARY = {"kind": "top-level-note", "summary": True}
+
+    def round(self, fake, items, *operations):
+        self.take(fake)
+        return self.send(fake, *operations, items=items, relies_on=[], head=fake.head)
+
+    def summaries(self, fake):
+        return [body["body"].split("**")[1] for path, body in fake.writes if path.endswith("/notes")]
+
+    def test_a_returning_defect_is_said_again(self):
+        fake = Fake()
+        self.grant("top-level-note")
+        for head in (HEAD, "c" * 40):
+            fake.head = head
+            for items in ([self.FINDING], [], [self.FINDING]):  # the last one repeats the first one's words
+                self.assertEqual(self.round(fake, items, self.SUMMARY)[1], 0)
+                lines = self.round(fake, items, self.SUMMARY)[0]  # the same run again posts nothing
+                self.assertIn("skipped top-level-note", lines[0])
+        said = ["Code review: do not approve", "Code review: approve", "Code review: do not approve"]
+        self.assertEqual(self.summaries(fake), said * 2)
+
+    def test_only_the_reviewers_own_markers_count(self):
+        fake = Fake()
+        self.grant("top-level-note", "inline-discussion")
+        inline = {"kind": "inline-discussion", "item": 1}
+        self.round(fake, [self.FINDING], inline, self.SUMMARY)
+        copied = [dict(n, author={"username": "dev"}) for d in fake.discussions for n in d["notes"]]
+        other = Fake(notes=[{"id": f"m{i}", "notes": [n]} for i, n in enumerate(copied)])
+        self.ledger.unlink()
+        self.grant("top-level-note", "inline-discussion")
+        lines, status = self.round(other, [self.FINDING], inline, self.SUMMARY)
+        self.assertEqual((status, len(other.writes)), (0, 2), lines)
+
+    def thread(self, **note_changes):
+        note = {"id": 1, "body": "**High: Retry never stops**\n\n<!-- merge-sentinel:fp=abcdef0123 -->",
+                "author": {"username": "reviewer"}, "resolvable": True, "resolved": False,
+                "position": {"new_path": "src/f0.py", "new_line": 3}}
+        return {"id": "t1", "notes": [dict(note, **note_changes)]}
+
+    def test_resolve_needs_a_reason_an_unchanged_thread_and_a_closed_finding(self):
+        fake = Fake(notes=[self.thread()])
+        self.grant("resolve")
+        resolve = {"kind": "resolve", "thread": "T1", "reason": "the loop now stops after 3 tries"}
+        with self.assertRaisesRegex(ValidationError, "reason"):
+            self.round(fake, [], {"kind": "resolve", "thread": "T1"})
+        with self.assertRaisesRegex(ValidationError, "still listed"):
+            self.round(fake, [self.FINDING], resolve)
+        with self.assertRaisesRegex(ValidationError, "still listed"):  # reworded, same place
+            self.round(fake, [dict(self.FINDING, title="Loop is unbounded")], resolve)
+        self.take(fake)
+        later = {"id": 2, "body": "Still happens. Do not merge.", "author": {"username": "dev"}}
+        fake.discussions[0]["notes"].append(later)
+        with self.assertRaisesRegex(ValidationError, "newer reply"):
+            self.send(fake, resolve, items=[], relies_on=[])
+        self.assertEqual(fake.writes, [])
+        fake.discussions[0]["notes"].append(dict(later, id=3, author={"username": "reviewer"}))
+        lines, status = self.round(fake, [], resolve)  # the new snapshot has seen it
+        self.assertEqual(status, 0, lines)
+        self.assertIn("the loop now stops after 3 tries", lines[0])
+
+
 class QuickActions(Base):
     """A line starting with "/" in a note is a command GitLab runs as the reviewer's account."""
 
@@ -397,9 +464,9 @@ class ReviewedDefects(Base):
         self.take(fake)
         self.grant("resolve")
         fake.fail = ValueError("not json")
-        _, status = self.send(fake, {"kind": "resolve", "thread": "T1"})
+        _, status = self.send(fake, {"kind": "resolve", "thread": "T1", "reason": "fixed"})
         self.assertEqual(status, 5)
-        _, status = self.send(fake, {"kind": "resolve", "thread": "T1"})
+        _, status = self.send(fake, {"kind": "resolve", "thread": "T1", "reason": "fixed"})
         self.assertEqual((status, len(fake.writes)), (0, 1))
 
     def test_free_form_fingerprint_is_still_recognised_after_a_push(self):

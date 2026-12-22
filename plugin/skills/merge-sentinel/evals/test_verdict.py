@@ -372,9 +372,9 @@ class PublishEnforces(Base):
             {"id": 1, "body": "x", "resolvable": True, "resolved": False}]})
         self.take(self.fake)
         for kind in ("resolve", "reopen", "resolve"):
-            self.assertEqual(self.send({"kind": kind, "thread": "T1"}, items=[])[1], 0)
+            self.assertEqual(self.send({"kind": kind, "thread": "T1", "reason": "fixed"}, items=[])[1], 0)
         self.assertEqual([path.rsplit("=", 1)[1] for path, _ in self.fake.writes], ["true", "false", "true"])
-        self.send({"kind": "resolve", "thread": "T1"}, items=[])
+        self.send({"kind": "resolve", "thread": "T1", "reason": "fixed"}, items=[])
         self.assertEqual(len(self.fake.writes), 3)
 
     def test_threads_raise_items_and_the_note_is_computed(self):

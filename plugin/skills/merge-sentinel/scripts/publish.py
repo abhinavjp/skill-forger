@@ -154,10 +154,10 @@ def summary_body(summary: object, batch: dict, head: str) -> str:
     return "\n\n".join(out)
 
 
-def summary_identity(summary: object, batch: dict) -> str:
+def summary_identity(summary: object, batch: dict, head: str) -> str:
     """What the reviewer judged. Provider facts change on their own; they must not repost the note."""
     result, extra = batch["_result"], summary if isinstance(summary, dict) else {}
-    return json.dumps([result["code_verdict"],
+    return json.dumps([head, result["code_verdict"],
                        sorted([str(i.get(k, "")) for k in ("type", "severity", "title", "mr", "path")]
                               for i in batch.get("items") or []),
                        extra.get("fixed"), extra.get("notes"), batch.get("unread")], sort_keys=True)
@@ -178,6 +178,35 @@ def _already_raised(request: dict, open_threads: list) -> str:
         if (title and title == _title_of(request["body"])) or (line and here and abs(line - here) <= 2):
             return thread_id
     return ""
+
+
+def _author(note: dict) -> object:
+    return (note.get("author") or {}).get("username")
+
+
+def _may_resolve(out: Path, request: dict, notes: list, items: list, me: str) -> None:
+    """Resolving hides a thread: it must be the thread that was read, about nothing the review still lists."""
+    states = [n.get("resolved") for n in notes if n.get("resolvable")]
+    if not notes or (states and all(states)):
+        return
+    raw = json.loads((out / "raw" / "discussions.json").read_text(encoding="utf-8"))
+    seen = {(n.get("id"), n.get("body"))
+            for d in raw if str(d.get("id")) == request["thread"] for n in d.get("notes") or []}
+    if any(_author(n) != me and not n.get("system") and (n.get("id"), n.get("body")) not in seen for n in notes):
+        raise ValidationError(f"{request['label']} refused: the thread has a newer reply than the snapshot saw; "
+                              "take the snapshot again and answer it")
+    first = notes[0]
+    where, title = first.get("position") or {}, _title_of(first.get("body", ""))
+    at = where.get("new_line") or where.get("old_line")
+    for number, item in enumerate(items, 1):
+        if item.get("type") not in ("defect", "question"):
+            continue
+        line = item.get("line", item.get("old_line"))
+        near = (_author(first) == me and item.get("path") == where.get("new_path")
+                and isinstance(line, int) and at and abs(at - line) <= 2)
+        if near or (title and title == _text(item.get("title")).lower()):
+            raise ValidationError(f"{request['label']} refused: item {number} is this thread's finding, still "
+                                  "listed as open; drop the item if it is fixed or withdrawn")
 
 
 def _digest(*parts: object) -> str:
@@ -288,7 +317,11 @@ def plan(out: Path, state: dict, batch: dict) -> list[dict]:
         if said:
             raise ValidationError(f'"{said}" contradicts the computed result (not ready to merge); remove it')
         request = {"kind": kind, "body": body, "thread": "", "position": None,
-                   "distinct": bool(item.get("distinct"))}
+                   "distinct": bool(item.get("distinct")),
+                   "summary": kind == "top-level-note" and "summary" in item}
+        reason = _text(item.get("reason"))
+        if kind == "resolve" and not reason:
+            raise ValidationError('resolve needs "reason": what settles the thread')
         if kind in ("reply", "resolve", "reopen"):
             request["thread"] = threads.get(str(item.get("thread")))
             if not request["thread"]:
@@ -299,8 +332,8 @@ def plan(out: Path, state: dict, batch: dict) -> list[dict]:
             request["position"] = _position(out, state, item)
         anchor = request["thread"] or item.get("path", "")
         words = " ".join(request["body"].split()).lower()
-        if kind == "top-level-note" and "summary" in item:
-            words = summary_identity(item["summary"], batch)
+        if request["summary"]:
+            words = summary_identity(item["summary"], batch, state["refs"]["head_sha"])
         given = str(item.get("finding_fingerprint") or "")
         if given and not re.fullmatch(r"[0-9a-f]{8,64}", given):
             given = _digest(given)  # the marker read back from the remote is hex
@@ -312,6 +345,8 @@ def plan(out: Path, state: dict, batch: dict) -> list[dict]:
                                                  opposite, anchor, "")
         request["label"] = kind + (f" {item.get('path')}:{item.get('line', item.get('old_line'))}"
                                    if kind == "inline-discussion" else f" {item.get('thread', '')}".rstrip())
+        if kind == "resolve":
+            request["label"] += f" ({reason})"
         _no_quick_action(request["label"], request["body"])
         planned.append(request)
     return planned
@@ -352,7 +387,7 @@ def _record(ledger_path: Path, key: str, state: str, remote_id: str = "", error:
         atomic_write_json(ledger_path, ledger)
 
 
-def _already_applied(transport, base: str, request: dict, found: dict) -> str:
+def _already_applied(transport, base: str, request: dict, found: dict, me: str) -> str:
     """The remote id of this write if the remote shows it happened, else ""."""
     kind = request["kind"]
     if request["fingerprint"]:
@@ -364,13 +399,12 @@ def _already_applied(transport, base: str, request: dict, found: dict) -> str:
                 done = bool(states) and all(bool(s) == (kind == "resolve") for s in states)
                 return request["thread"] if done else ""
     if kind == "approve":
-        me = transport.get_json("user").get("username")
         by = transport.get_json(base + "/approvals").get("approved_by") or []
-        return "approval" if me and any((a.get("user") or {}).get("username") == me for a in by) else ""
+        return "approval" if any((a.get("user") or {}).get("username") == me for a in by) else ""
     return ""
 
 
-def _settle(transport, base: str, ledger: dict, planned: list, found: dict) -> None:
+def _settle(transport, base: str, ledger: dict, planned: list, found: dict, me: str) -> None:
     """Resolve earlier unconfirmed writes from what the remote shows.
 
     Writes this script reserved belong to a finished run (the publish lock is
@@ -381,7 +415,7 @@ def _settle(transport, base: str, ledger: dict, planned: list, found: dict) -> N
         entry = ledger["operations"].get(request["key"])
         if not entry or entry["state"] not in ("intended", "attempted", "uncertain"):
             continue
-        seen = _already_applied(transport, base, request, found)
+        seen = _already_applied(transport, base, request, found, me)
         if seen or entry.get("via") == "publish":
             result = {"idempotency_key": request["key"], "state": "confirmed" if seen else "failed",
                       "remote_object_id": seen}
@@ -439,27 +473,46 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failur
     if refs.get("head_sha") != head:
         raise ValidationError(f"stale head: reviewed {head[:12]}, live {str(refs.get('head_sha'))[:12]}; "
                               "take the snapshot again and review what changed")
+    me = transport.get_json("user").get("username")
+    if not me:
+        raise ValidationError("cannot tell which account is writing: the provider gave no user name")
     found: dict[str, str] = {}
     settled: dict[str, str] = {}  # fingerprints whose thread was resolved
     open_threads: list = []  # this reviewer's unresolved inline threads
+    summaries: list = []  # this reviewer's review notes: (note id, fingerprints)
+    live: dict[str, list] = {}
     for discussion in transport.pages(base + "/discussions"):
-        first = (discussion.get("notes") or [{}])[0]
+        notes = live[str(discussion.get("id"))] = discussion.get("notes") or []
+        first = (notes or [{}])[0]
         where = first.get("position") or {}
-        if where and MARKER.search(first.get("body", "")) and not first.get("resolved"):
+        if where and _author(first) == me and MARKER.search(first.get("body", "")) and not first.get("resolved"):
             open_threads.append((str(discussion.get("id")), where.get("new_path"),
                                  where.get("new_line") or where.get("old_line"), _title_of(first.get("body", ""))))
-        for note in discussion.get("notes") or []:
+        for note in [n for n in notes if _author(n) == me]:  # a marker anyone else wrote proves nothing
+            marks = MARKER.findall(note.get("body", ""))
             if note.get("resolved"):
-                settled.update({mark: str(discussion.get("id")) for mark in MARKER.findall(note.get("body", ""))})
-            for mark in MARKER.findall(note.get("body", "")):
+                settled.update({mark: str(discussion.get("id")) for mark in marks})
+            for mark in marks:
                 found[mark] = str(discussion.get("id") if note.get("position") else note.get("id"))
+            if str(note.get("body", "")).startswith("**Code review:"):
+                summaries.append((note.get("id"), marks))
+    for request in planned:
+        if request["kind"] == "resolve":
+            _may_resolve(out, request, live.get(request["thread"]) or [], batch.get("items") or [], me)
 
     lines, pending = [], []
     with file_lock(ledger_path):
         ledger = guard._load_ledger(ledger_path)
         if "grant" in batch:
             _grant(state, batch["grant"], ledger)
-        _settle(transport, base, ledger, planned, found)
+        newest = max(summaries, key=lambda s: s[0])[1] if summaries else None
+        for request in planned:
+            # Only the newest own summary counts as already said: after A then B, A is news again.
+            if request["summary"] and newest is not None and request["fingerprint"] not in newest:
+                found.pop(request["fingerprint"], None)
+                if ledger["operations"].get(request["key"], {}).get("state") == "confirmed":
+                    del ledger["operations"][request["key"]]
+        _settle(transport, base, ledger, planned, found, me)
         document = {
             "schema_version": 1,
             "target": {"repository": state["project"], "merge_request": state["iid"]},
