@@ -10,7 +10,7 @@ import re
 import urllib.parse
 from pathlib import Path
 
-from . import snapshot
+from . import shown, snapshot
 from .gitlab import TransportError
 from .models import atomic_write_json
 
@@ -29,7 +29,7 @@ def _candidates(text: str) -> list[str]:
 
 def _head_text(out: Path, path: str, transport) -> str | None:
     try:
-        return snapshot.file_text(out, path, "head", transport, mark=False)
+        return snapshot.file_text(out, path, "head", transport)
     except (snapshot.SnapshotError, TransportError, OSError):
         return None
 
@@ -88,7 +88,7 @@ def collect(out: Path, transport) -> None:
             if text:
                 cite(text, entry["path"], entry["path"])
     refs = _open_references(state, transport)
-    sources, shown = [], 0
+    sources, used = [], 0
     for path, where in citing.items():
         if path in changed or len(sources) >= MAX_SOURCES:
             continue
@@ -96,10 +96,10 @@ def collect(out: Path, transport) -> None:
         if not text:
             continue
         number = len(sources) + 1
-        inline = len(text) <= INLINE_EACH and shown + len(text) <= INLINE_TOTAL
-        shown += len(text) if inline else 0
+        inline = len(text) <= INLINE_EACH and used + len(text) <= INLINE_TOTAL
+        used += len(text) if inline else 0
         sources.append({"id": f"S{number}", "path": path, "cited_by": sorted(set(where))[:3], "chars": len(text),
-                        "inline": inline})
+                        "key": snapshot.text_key(path, text), "inline": inline})
     save(out, sources, refs)
 
 
@@ -121,27 +121,10 @@ def references(out: Path) -> list[dict]:
     return _stored(out, "refs")
 
 
-def read_paths(out: Path) -> set[str]:
-    path = Path(out) / "reads.json"
-    try:
-        return set(json.loads(path.read_text(encoding="utf-8")))
-    except (OSError, ValueError):
-        return set()
-
-
-def mark_read(out: Path, path: str) -> None:
-    try:
-        seen = read_paths(out)
-        if path not in seen:
-            (Path(out) / "reads.json").write_text(json.dumps(sorted(seen | {path})), encoding="utf-8")
-    except OSError:
-        pass
-
-
 def unread(out: Path) -> list[str]:
-    """Cited documents neither shown in the index nor opened with the file command."""
-    seen = read_paths(out)
-    return [s["path"] for s in load(out) if not s["inline"] and s["path"] not in seen]
+    """Cited documents printed neither in the index nor with the file command."""
+    keys = shown.seen(out)
+    return [s["path"] for s in load(out) if s["key"] not in keys]
 
 
 def index_items(out: Path) -> list[str]:
@@ -153,14 +136,14 @@ def index_items(out: Path) -> list[str]:
                      'or "not relevant: <why>":\n' + "\n".join(f"{r['id']} {r['mr']}: {r['title']}" for r in refs))
     if not sources:
         return items
-    seen = read_paths(out)
+    keys = shown.seen(out)
     items.append("Requirement sources this change cites (read them before approving):")
     for s in sources:
         label = f"{s['id']} {s['path']} (cited by {', '.join(s['cited_by'])}, {s['chars']} chars)"
         if s["inline"]:
-            text = snapshot.file_text(out, s["path"], "head", None, mark=False)
-            items.append(f"--- {label}\n{text.rstrip()}")
+            text = snapshot.file_text(out, s["path"], "head", None)
+            items.append(snapshot.keyed(f"--- {label}\n{text.rstrip()}", snapshot.text_key(s["path"], text)))
         else:
-            state = "read" if s["path"] in seen else f"not shown: read it with: snapshot.py file {out} {s['path']}"
+            state = "read" if s["key"] in keys else f"not shown: read it with: snapshot.py file {out} {s['path']}"
             items.append(f"--- {label}: {state}")
     return items

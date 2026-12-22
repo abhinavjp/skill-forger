@@ -32,7 +32,7 @@ def _read(out: Path, state: dict, at: str, transport) -> str | None:
     texts = [snapshot.diff_text(out, f) for f in state["files"] if name in (f["path"], f["old_path"])]
     for ref in ("head", "base"):
         try:
-            texts.append(snapshot.file_text(out, name, ref, transport, mark=False))
+            texts.append(snapshot.file_text(out, name, ref, transport))
             break
         except (snapshot.SnapshotError, TransportError, OSError, ValueError):
             continue

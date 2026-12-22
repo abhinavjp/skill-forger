@@ -145,28 +145,9 @@ def lint(items: object, state: dict) -> list[str]:
     return problems
 
 
-def _searched_path(out: Path) -> Path:
-    return Path(out) / "searched.json"
-
-
-def searched(out: Path) -> dict:
-    path = _searched_path(out)
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-
-
-def remember_search(out: Path, term: str, hits: int) -> None:
-    """Terms already shown to the reviewer, by any command."""
-    try:
-        seen = searched(out)
-        seen[term] = hits
-        _searched_path(out).write_text(json.dumps(seen, sort_keys=True), encoding="utf-8")
-    except (OSError, ValueError):
-        pass
-
-
 def gather(out: Path, state: dict, items: list, transport) -> dict:
     """The facts that need the provider or the repository: dependency states and search hits."""
-    facts = {"deps": {}, "search": {}, "seen": searched(out), "unread": sources.unread(out)}
+    facts = {"deps": {}, "search": {}, "seen": shown.terms(out, state), "unread": sources.unread(out)}
     for item in items:
         if item.get("type") == "dependency":
             name = _mr(item["mr"], state)
@@ -506,9 +487,7 @@ def evaluate(rounds: list, connect, reread: bool = False) -> tuple:
         found += _dropped(out, batch.get("items"))
         found += _open_merge_requests(out, batch)
         unread = " ".join(str(u) for u in batch.get("unread") or [])
-        found += [f"F{f['id']} {f['path']}: its diff was never printed. Read it (snapshot.py diff {out} F{f['id']}), "
-                  'or list it in "unread" with the reason.'
-                  for f in shown.missing(out, state) if f["path"] not in unread]
+        found += shown.missing(out, state, unread)
         problems.extend(f"{out}: {p}" for p in found)
         loaded.append((out, state, batch, not found))
     targets = [(s.get("host"), str(s.get("project")).lower(), str(s.get("iid")))
@@ -549,9 +528,7 @@ def evaluate(rounds: list, connect, reread: bool = False) -> tuple:
                 transport = None
         facts = gather(out, state, batch["items"], transport)
         found = check_questions(batch["items"], facts)
-        for term, hits in facts["search"].items():
-            if hits is not None:
-                remember_search(out, term, len(hits))
+        shown.remember(out, [snapshot.search_key(state, t) for t, hits in facts["search"].items() if hits is not None])
         if found:
             problems.extend(f"{out}: {p}" for p in found)
             continue

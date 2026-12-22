@@ -7,7 +7,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
 from unittest import mock
 from pathlib import Path
 
@@ -239,8 +238,8 @@ class SearchBeforeAsking(Base):
         self.assertTrue(problems)
 
     def test_a_term_searched_with_the_snapshot_command_counts(self):
-        with redirect_stdout(io.StringIO()):
-            snapshot_cli.main(["search", str(self.out), "AMOUNT_UNIT"])
+        with mock.patch.object(sys, "stdout", mock.Mock(buffer=io.BytesIO())):
+            self.assertEqual(snapshot_cli.main(["search", str(self.out), "AMOUNT_UNIT"]), 0)
         _, problems = self.evaluate(dict(QUESTION, search=["AMOUNT_UNIT"], hits_checked="names the unit"))
         self.assertEqual(problems, [])
 

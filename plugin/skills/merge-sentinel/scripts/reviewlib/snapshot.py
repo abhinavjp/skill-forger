@@ -48,6 +48,51 @@ class SnapshotError(Exception):
     pass
 
 
+class Item(str):
+    """A piece of output, with the names of the evidence it holds whole."""
+
+    keys: tuple = ()
+
+
+def keyed(text: str, *keys: str) -> Item:
+    item = Item(text)
+    item.keys = keys
+    return item
+
+
+def _content(state: dict, entry: dict) -> str:
+    """Names a changed file's content: a diff fixes the new file only together with its base."""
+    return _hash(entry["hash"] + state["refs"]["base_sha"])
+
+
+def version(state: dict) -> str:
+    """The code under review: the head commit, or that commit and the changes in the working tree."""
+    head = state["refs"]["head_sha"]
+    return _hash(head + "".join(f["hash"] for f in state["files"])) if state.get("worktree") else head
+
+
+def entry_keys(state: dict, entry: dict) -> tuple:
+    """Either one says the change to this file was read: its diff, or the new file."""
+    return "diff:" + entry["hash"], f"file:{_content(state, entry)}"
+
+
+def text_key(path: str, text: str) -> str:
+    return f"text:{_hash(text)}:{path}"
+
+
+def search_key(state: dict, term: str) -> str:
+    return f"search:{version(state)}:{term}"
+
+
+def description_key(state: dict) -> str:
+    return "description:" + _hash(state["description"])
+
+
+def policy_key(out: Path) -> str:
+    path = Path(out) / "policy.md"
+    return "policy:" + _hash(_read(path) if path.exists() else "")
+
+
 def _write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(text.encode("utf-8"))
@@ -328,8 +373,8 @@ def _store(out: Path, state: dict, diffs: list, threads: dict, policy: str, raw:
         _write(out / "policy.md", policy)
     elif (out / "policy.md").exists():
         (out / "policy.md").unlink()
-    current = {f["path"]: f["hash"] for f in state["files"]}
-    current["head"] = state["refs"]["head_sha"]
+    current = {f["path"]: _content(state, f) for f in state["files"]}
+    current["head"] = version(state)
     current["policy"] = _hash(policy)
     _json(out / "current.json", {"schema_version": 1, "current": current})
     _json(out / "snapshot.json", state)
@@ -361,13 +406,14 @@ def fetch_local(repo: str, base: str, head: str | None, out: Path) -> dict | Non
             position += 2
         diff = _git(repo, "diff", "-M", *span, "--", *({old, new}))
         binary = "\n@@" not in diff and "\nBinary files " in diff
+        content = diff if binary else ""  # names both blobs
         diff = diff[diff.find("\n@@") + 1:] if "\n@@" in diff else ""
         kind = kinds.get(code, "modified")
         added, removed, hunks = _count(diff)
         files.append({"id": len(files) + 1, "path": new, "old_path": old, "kind": kind, "added": added,
                       "removed": removed, "hunks": hunks, "bytes": len(diff),
                       "source": "unavailable" if binary else "git",
-                      "hash": _hash(kind + old + new + diff), "generated": bool(GENERATED.search(new))})
+                      "hash": _hash(kind + old + new + diff + content), "generated": bool(GENERATED.search(new))})
         diffs.append(diff)
     if not head:
         for new in filter(None, _git(repo, "ls-files", "--others", "--exclude-standard", "-z").split("\0")):
@@ -378,7 +424,7 @@ def fetch_local(repo: str, base: str, head: str | None, out: Path) -> dict | Non
             files.append({"id": len(files) + 1, "path": new, "old_path": new, "kind": "untracked", "added": added,
                           "removed": removed, "hunks": hunks, "bytes": len(diff),
                           "source": "unavailable" if binary else "git",
-                          "hash": _hash(new + diff), "generated": bool(GENERATED.search(new))})
+                          "hash": _hash(new + (diff or hashlib.sha256(data).hexdigest())), "generated": bool(GENERATED.search(new))})
             diffs.append(diff)
     head_sha = _git(repo, "rev-parse", head or "HEAD").strip()
     try:
@@ -470,7 +516,7 @@ def index(out: Path, full: bool = False) -> list[str]:
     if state["mode"] == "gitlab":
         text = state["description"]
         items.append(f"Title: {state['mr']['title']}")
-        items.append(f"Description:\n{text}" if len(text) <= INLINE_DESCRIPTION
+        items.append(keyed(f"Description:\n{text}", description_key(state)) if len(text) <= INLINE_DESCRIPTION
                      else f"Description: {len(text)} chars -> show --description")
         references = sorted(set(REFERENCE.findall(
             text + " " + state["mr"]["title"] + " " + " ".join(thread_text(out, t) for t in state["threads"]))))
@@ -492,7 +538,7 @@ def index(out: Path, full: bool = False) -> list[str]:
     for thread in human:
         text = thread_text(out, thread)
         if inline or (thread in open_ and len(text) <= INLINE_DISCUSSION):  # whole, or a labelled pointer
-            items.append(f"--- {_label(thread)}\n{text}")
+            items.append(keyed(f"--- {_label(thread)}\n{text}", f"thread:{thread['hash']}"))
         else:
             opening = text.split("\n", 1)[1].split("\n", 1)[0] if "\n" in text else ""
             items.append(f"--- {_label(thread)} | {thread['notes']} notes, {thread['bytes']}c | "
@@ -508,12 +554,18 @@ def index(out: Path, full: bool = False) -> list[str]:
     return items
 
 
-def paginate(items: list[str], budget: int) -> list[str]:
-    """Group whole items into pages; split an oversized one on lines, labelled."""
-    pieces: list[str] = []
+def pages_of(items: list[str], budget: int) -> list[tuple]:
+    """(text, parts) of each page: whole items grouped, an oversized one split on lines and labelled.
+
+    parts holds (key, digest, n, of) for evidence on that page. The digest covers the text and the budget,
+    so only parts of one and the same split add up to a whole.
+    """
+    pieces: list[tuple] = []
     for item in items:
+        keys = getattr(item, "keys", ())
+        digest = _hash(f"{budget}\0{item}") if keys else ""
         if len(item) <= budget:
-            pieces.append(item)
+            pieces.append((item, [(key, digest, 1, 1) for key in keys]))
             continue
         chunk: list[str] = []
         size, parts = 0, []
@@ -529,16 +581,21 @@ def paginate(items: list[str], budget: int) -> list[str]:
         parts.append("\n".join(chunk))
         first = item.split("\n", 1)[0]
         name = first if len(first) <= 120 else "long item"
-        pieces.extend(f"[part {n}/{len(parts)} of: {name}]\n{part}" for n, part in enumerate(parts, 1))
+        pieces.extend((f"[part {n}/{len(parts)} of: {name}]\n{part}", [(key, digest, n, len(parts)) for key in keys])
+                      for n, part in enumerate(parts, 1))
     pages, current, size = [], [], 0
     for piece in pieces:
-        if current and size + len(piece) > budget:
-            pages.append("\n".join(current))
+        if current and size + len(piece[0]) > budget:
+            pages.append(current)
             current, size = [], 0
         current.append(piece)
-        size += len(piece) + 1
-    pages.append("\n".join(current))
-    return pages
+        size += len(piece[0]) + 1
+    pages.append(current)
+    return [("\n".join(text for text, _ in pieces), [part for _, held in pieces for part in held]) for pieces in pages]
+
+
+def paginate(items: list[str], budget: int) -> list[str]:
+    return [text for text, _ in pages_of(items, budget)]
 
 
 def page(items: list[str], number: int, budget: int, command: str) -> str:
@@ -574,7 +631,7 @@ def diff_items(out: Path, names: list[str]) -> list[str]:
     items = []
     for entry in select_files(state, names):
         body = diff_text(out, entry).rstrip("\n") or "(no text change)"
-        items.append(f"### {_file_line(entry)}\n{body}")
+        items.append(keyed(f"### {_file_line(entry)}\n{body}", entry_keys(state, entry)[0]))
     skipped = [f"F{f['id']} {f['path']}" for f in state["files"] if f["generated"]]
     if not names and skipped:
         items.append("Not printed (generated or lock files; name them to read): " + ", ".join(skipped))
@@ -587,7 +644,34 @@ def thread_items(out: Path, names: list[str]) -> list[str]:
               if (f"T{t['number']}" in names or t["id"] in names) or (not names and not t["system"])]
     if names and len(chosen) != len(set(names)):
         raise SnapshotError("unknown thread; use the T numbers from the index")
-    return [f"--- {_label(t)}\n{thread_text(out, t)}" for t in chosen]
+    return [keyed(f"--- {_label(t)}\n{thread_text(out, t)}", f"thread:{t['hash']}") for t in chosen]
+
+
+def show_items(out: Path, policy: bool) -> list[str]:
+    state = load(out)
+    if policy:
+        return [keyed(_read(Path(out) / "policy.md"), policy_key(out)) if state["policy"] else "no project policy"]
+    return [keyed(state["description"] or "(empty description)", description_key(state))]
+
+
+def file_item(out: Path, path: str, ref: str, transport: Transport | None, project: str | None = None) -> str:
+    """A whole file with line numbers. At head it counts as reading the file once it was printed."""
+    state = load(out)
+    text = file_text(out, path, ref, transport, project)
+    numbered = "\n".join(f"{n}: {line}" for n, line in enumerate(lines_of(text), 1))
+    keys = []
+    if not project and (ref == "head" or (_revision(state, ref) == state["refs"]["head_sha"] and not state.get("worktree"))):
+        keys = [text_key(path, text)] + [entry_keys(state, f)[1] for f in state["files"]
+                                         if f["path"] == path and f["kind"] != "deleted"]
+    return keyed(f"### {path} at {ref}\n{numbered}", *keys)
+
+
+def search_item(out: Path, term: str, ref: str, transport: Transport | None, project: str | None = None,
+                label: bool = False) -> str:
+    """Every hit for one term. A question on a term is allowed once its hits at head were printed."""
+    hits = search(out, term, ref, transport, project)
+    text = "\n".join(([f"### {term}"] if label else []) + hits)
+    return keyed(text, *([search_key(load(out), term)] if ref == "head" and not project else []))
 
 
 def _revision(state: dict, ref: str) -> str:
@@ -601,13 +685,9 @@ def _revision(state: dict, ref: str) -> str:
     return ref
 
 
-def file_text(out: Path, path: str, ref: str, transport: Transport | None, project: str | None = None,
-              mark: bool = True) -> str:
+def file_text(out: Path, path: str, ref: str, transport: Transport | None, project: str | None = None) -> str:
     """A whole file at base or head. Committed revisions are cached in the snapshot."""
     state = load(out)
-    if mark and not project:
-        from . import sources
-        sources.mark_read(out, path)
     if project and ref in ("base", "head"):
         raise SnapshotError("another project needs its own --ref: a tag, branch or commit id")
     sha = _revision(state, ref)

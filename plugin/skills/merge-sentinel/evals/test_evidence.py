@@ -121,5 +121,172 @@ class Finished(Command):
             transport.get_json("x")
 
 
+class Printed(Command):
+    """What counts as read: retrieved whole, printed whole, and still the same content."""
+
+    def setUp(self):
+        super().setUp()
+        self.long = "".join(f"line {n}\n" for n in range(1500)).encode()
+
+    def refused(self):
+        code, problems, _ = self.judge()
+        self.assertIsNone(code, problems)
+        return problems
+
+    def test_a_failed_a_base_and_a_partial_read_do_not_count(self):
+        self.take_cli("--brief")
+        self.assertIn("F1 src/f0.py: its diff was never printed", self.refused())
+        self.assertEqual(self.run_cli("file", self.out, "src/f0.py")[0], 2)  # 404
+        self.refused()
+        self.fake.raw[("src/f0.py", BASE)] = b"old\n"
+        self.assertEqual(self.run_cli("file", self.out, "src/f0.py", "--ref", "base")[0], 0)
+        self.refused()
+        self.fake.raw[("src/f0.py", HEAD)] = self.long
+        printed = self.run_cli("file", self.out, "src/f0.py", "--budget", 5000)[1]
+        pages = int(printed.split("=== page 1 of ")[1].split(" ")[0])
+        self.assertGreater(pages, 2)
+        for number in range(2, pages + 1):
+            self.refused()
+            self.run_cli("file", self.out, "src/f0.py", "--budget", 5000, "--page", number)
+        self.assertEqual(self.judge()[:2], ("approve", ""))
+
+    def test_a_long_first_line_does_not_make_one_part_the_whole(self):
+        name = "src/" + "deep/" * 30 + "f.py"
+        self.fake.diffs = [{"old_path": name, "new_path": name, "diff": DIFF + "+x\n" * 3000}]
+        self.take_cli("--brief")
+        self.run_cli("diff", self.out, "--budget", 4000)
+        self.refused()
+
+    def test_pages_of_different_sizes_do_not_add_up(self):
+        self.fake.diffs[0]["diff"] = DIFF + "+x\n" * 3000
+        self.take_cli("--brief")
+        self.run_cli("diff", self.out, "--budget", 7000, "--page", 1)
+        self.run_cli("diff", self.out, "--budget", 6000, "--page", 2)
+        self.refused()
+
+    def test_a_push_makes_only_what_changed_unread(self):
+        self.fake.diffs = [{"old_path": f"src/f{n}.py", "new_path": f"src/f{n}.py", "diff": DIFF} for n in (0, 1)]
+        self.fake.count = "2"
+        self.take_cli("--brief")
+        for n in (0, 1):
+            self.fake.raw[(f"src/f{n}.py", HEAD)] = b"one\n"
+        self.run_cli("file", self.out, "src/f0.py", "src/f1.py")
+        self.assertEqual(self.judge()[:2], ("approve", ""))
+        self.fake.head = "c" * 40
+        self.fake.diffs[0]["diff"] = DIFF + "+more\n"
+        self.take_cli("--brief")
+        problems = self.refused()
+        self.assertIn("src/f0.py", problems)
+        self.assertNotIn("src/f1.py", problems)
+
+    def test_parallel_pages_are_all_kept(self):
+        import subprocess
+        self.fake.diffs[0]["diff"] = DIFF + "+x\n" * 9000
+        self.take_cli("--brief")
+        command = [sys.executable, str(SCRIPTS / "snapshot.py"), "diff", str(self.out), "--budget", "2000", "--page"]
+        total = int(self.run_cli("diff", self.out, "--budget", 2000)[1].split("=== page 1 of ")[1].split(" ")[0])
+        self.assertGreater(total, 8)
+        running = [subprocess.Popen(command + [str(n)], stdout=subprocess.DEVNULL) for n in range(2, total + 1)]
+        self.assertEqual({p.wait() for p in running}, {0})
+        self.assertEqual(self.judge()[:2], ("approve", ""))
+
+    def test_nothing_is_recorded_when_the_output_was_not_written(self):
+        class Closed(io.BytesIO):
+            def flush(self):
+                raise BrokenPipeError("closed")
+
+        self.take_cli("--brief")
+        broken = mock.Mock(buffer=Closed())
+        self.assertEqual(self.run_cli("diff", self.out, stdout=broken)[0], 1)
+        self.refused()
+
+    def test_a_page_larger_than_a_host_shows_is_an_error(self):
+        self.assertEqual(self.run_cli("take", "--mr", "group/app!5", "--out", self.out, "--budget", 10 ** 6)[0], 2)
+
+    def test_a_damaged_page_record_counts_as_unread(self):
+        self.take_cli()
+        for path in (self.out / "seen").glob("*.json"):
+            path.write_text("{", encoding="utf-8")
+        self.refused()
+
+    def test_the_description_discussions_and_policy_must_have_been_printed(self):
+        self.fake.info["description"] = "Rule. " * 1000
+        self.fake.discussions = [note("a", "please keep the guard " * 700)]
+        self.fake.raw[(".merge-sentinel/policy.md", "main")] = b"No floats.\n"
+        self.take_cli("--brief")
+        self.run_cli("diff", self.out)
+        problems = self.refused()
+        for command in ("show {} --description", "threads {} T1", "show {} --policy"):
+            self.assertIn("snapshot.py " + command.format(self.out), problems)
+        self.run_cli("show", self.out, "--description")
+        self.run_cli("threads", self.out)
+        self.run_cli("show", self.out, "--policy")
+        self.assertEqual(self.judge()[:2], ("approve", ""))
+        self.fake.info["description"] += "One more."
+        self.take_cli()
+        self.assertIn("--description", self.refused())
+
+    def test_a_cited_document_counts_only_when_its_text_was_printed(self):
+        self.fake.info["description"] = "Per docs/fees.md."
+        self.fake.raw[("docs/fees.md", HEAD)] = b"rule\n" * 1000
+        self.take_cli()
+        self.assertEqual(self.judge()[0], "incomplete")
+        self.run_cli("file", self.out, "docs/missing.md", "docs/fees.md", "--budget", 3000)
+        self.assertEqual(self.judge()[0], "incomplete")
+        self.run_cli("file", self.out, "docs/fees.md")
+        self.assertEqual(self.judge()[0], "approve")
+        self.fake.head = "c" * 40
+        self.fake.raw[("docs/fees.md", self.fake.head)] = b"rule\n" * 1000
+        self.take_cli()
+        self.assertEqual(self.judge()[0], "approve", "unchanged text was read already")
+        self.fake.head = "d" * 40
+        self.fake.raw[("docs/fees.md", self.fake.head)] = b"other rule\n" * 1000
+        self.take_cli()
+        self.assertEqual(self.judge()[0], "incomplete")
+
+    def test_a_search_counts_for_the_version_it_was_made_on(self):
+        self.take_cli()
+        hit = [{"path": "src/x.py", "startline": 1, "data": "AMOUNT = 1"}]
+        real = self.fake.request
+        self.fake.request = lambda method, path, params=None, body=None: (
+            json.dumps(hit).encode() if path.endswith("/search") else real(method, path, params, body))
+        ask = {"type": "question", "title": "Which unit?", "issue": "Unclear.", "why": "It decides.", "fix": "Say so.",
+               "decides": True, "search": ["AMOUNT"], "hits_checked": "It names no unit."}
+        self.run_cli("search", self.out, "AMOUNT")
+        self.assertEqual(self.judge(items=[ask])[1], "")
+        self.fake.head = "c" * 40
+        self.take_cli()
+        self.assertIn("the repository has matches", self.judge(items=[ask])[1])
+
+    def test_a_conclusion_does_not_outlive_the_content_it_was_drawn_from(self):
+        def current():
+            return json.loads((self.out / "current.json").read_text(encoding="utf-8"))["current"]
+
+        self.take_cli()
+        first = current()
+        real = self.fake.request
+        self.fake.request = lambda method, path, params=None, body=None: real(method, path, params, body).replace(
+            BASE.encode(), b"e" * 40)  # the same diff on another base is another file
+        self.take_cli()
+        self.assertNotEqual(first["src/f0.py"], current()["src/f0.py"])
+
+    def test_two_working_trees_on_one_commit_are_two_versions(self):
+        import subprocess
+        repo = self.root / "repo"
+        repo.mkdir()
+        run = lambda *a: subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.test",
+                                         *a], check=True, capture_output=True)
+        run("init", "-q")
+        (repo / "a.py").write_text("a = 1\n", encoding="utf-8")
+        run("add", "-A")
+        run("commit", "-qm", "one")
+        heads = []
+        for value in (2, 3):
+            (repo / "a.py").write_text(f"a = {value}\n", encoding="utf-8")
+            self.run_cli("take", "--local", "--base", "HEAD", "--repo", repo, "--out", self.out)
+            heads.append(json.loads((self.out / "current.json").read_text(encoding="utf-8"))["current"]["head"])
+        self.assertNotEqual(*heads)
+
+
 if __name__ == "__main__":
     unittest.main()

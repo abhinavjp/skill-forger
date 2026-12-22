@@ -50,6 +50,8 @@ class Sources(Base):
     def test_a_document_the_description_cites_is_shown(self):
         self.assertEqual([(s["path"], s["inline"]) for s in sources.load(self.out)], [("docs/fees.md", True)])
         self.assertIn("The fee is 64.", "\n".join(snapshot.index(self.out)))
+        self.assertEqual(sources.unread(self.out), ["docs/fees.md"])
+        self.show(self.out)
         self.assertEqual(sources.unread(self.out), [])
 
     def test_a_git_lfs_pointer_is_not_review_evidence(self):
@@ -72,7 +74,9 @@ class Sources(Base):
         results, _ = self.evaluate(ADVISORY)
         self.assertEqual((results[0]["approve_allowed"], results[0]["code_verdict"]), (False, "incomplete"))
         self.assertIn("docs/fees.md (cited as a requirement, not read)", results[0]["holds"][0]["why"])
-        snapshot.file_text(self.out, "docs/fees.md", "head", self.fake)
+        opened = [snapshot.file_item(self.out, "docs/fees.md", "head", self.fake)]
+        self.assertFalse(self.evaluate(ADVISORY)[0][0]["approve_allowed"], "fetched, not printed")
+        shown.record([self.out], opened, snapshot.BUDGET, 1)
         results, _ = self.evaluate(ADVISORY)
         self.assertTrue(results[0]["approve_allowed"])
 
@@ -164,13 +168,14 @@ class Evidence(Base):
     def shows(self, fake, budget=20000):
         items = snapshot.index(self.out, True)
         for number in range(1, len(snapshot.paginate(items, budget)) + 1):
-            shown.record([self.out], snapshot.paginate(items, budget), number)
+            shown.record([self.out], items, budget, number)
 
     def test_a_result_needs_every_diff_printed_or_opened(self):
         fake = Fake()
         self.take(fake)
+        shutil.rmtree(self.out / "seen")
         items = snapshot.index(self.out, False)
-        shown.record([self.out], snapshot.paginate(items, 20000), 1)  # the map only, no diffs
+        shown.record([self.out], items, 20000, 1)  # the map only, no diffs
         _, problems = verdict.evaluate(self.rounds([], relies_on=[]), lambda s: fake)
         self.assertIn("diff was never printed", problems[0])
         self.shows(fake)

@@ -24,7 +24,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from reviewlib import shown, snapshot, sources, usages, verdict
+from reviewlib import shown, snapshot, sources, usages
 from reviewlib.gitlab import TransportError, connect
 
 
@@ -42,7 +42,7 @@ def main(argv: list[str] | None = None) -> int:
         command = commands.add_parser(name)
         command.add_argument("--page", type=int, default=1)
         command.add_argument("--budget", type=int, default=snapshot.BUDGET,
-                             help="characters per page; set to this host's shell-output limit")
+                             help="characters per page, when this host's shell shows fewer than %(default)s")
         command.add_argument("--host")
         command.add_argument("--token-env")
         command.add_argument("--glab", action="store_true")
@@ -74,8 +74,8 @@ def main(argv: list[str] | None = None) -> int:
             command.add_argument("--policy", action="store_true")
     args = parser.parse_args(argv)
     try:
-        if args.budget < 1000:
-            raise snapshot.SnapshotError("--budget must be at least 1000")
+        if not 1000 <= args.budget <= snapshot.BUDGET:  # a longer page would be cut before the reviewer sees it
+            raise snapshot.SnapshotError(f"--budget must be from 1000 to {snapshot.BUDGET}")
         if args.command == "take":
             full = not args.brief
             if args.out is None:
@@ -125,39 +125,27 @@ def main(argv: list[str] | None = None) -> int:
             elif args.command == "grep":
                 items = [line for term in args.term for line in snapshot.grep(out, term)]
             elif args.command == "show":
-                if args.policy:
-                    path = out / "policy.md"
-                    items = [path.read_text(encoding="utf-8") if state["policy"] else "no project policy"]
-                else:
-                    items = [state["description"] or "(empty description)"]
+                items = snapshot.show_items(out, args.policy)
             else:
                 cached = args.command == "file" and state["mode"] == "local"
                 transport = None if cached else _connection(args, state)
                 items = []
                 for term in args.term:
                     if args.command == "search":
-                        if len(args.term) > 1:
-                            items.append(f"### {term}")
-                        hits = snapshot.search(out, term, args.ref, transport, args.project)
-                        items.extend(hits)
-                        if args.ref == "head" and not args.project:  # a question on these terms was searched
-                            verdict.remember_search(out, term, len(hits))
+                        items.append(snapshot.search_item(out, term, args.ref, transport, args.project,
+                                                          label=len(args.term) > 1))
                         continue
                     try:
-                        text = snapshot.file_text(out, term, args.ref, transport, args.project)
+                        items.append(snapshot.file_item(out, term, args.ref, transport, args.project))
                     except snapshot.SnapshotError as error:
                         if len(args.term) == 1:
                             raise
                         items.append(f"### {term} at {args.ref}: NOT READ: {error}")
-                        continue
-                    numbered = "\n".join(f"{n}: {line}" for n, line in enumerate(snapshot.lines_of(text), 1))
-                    items.append(f"### {term} at {args.ref}\n{numbered}")
         output = snapshot.page(items, args.page, args.budget, command.strip())
-        if args.command in ("take", "index", "diff"):
-            outs = [o for o, _ in targets] if args.command == "take" else (
-                args.dir if args.command == "index" else [args.dir])
-            shown.record(outs, snapshot.paginate(items, args.budget), args.page)
         sys.stdout.buffer.write(output.encode("utf-8") + b"\n")
+        sys.stdout.buffer.flush()  # only what left this process counts as shown
+        outs = [o for o, _ in targets] if args.command == "take" else args.dir if args.command == "index" else [args.dir]
+        shown.record(outs, items, args.budget, args.page)
         return 0
     except (snapshot.SnapshotError, TransportError) as error:
         sys.stderr.write(f"{error}\n")
