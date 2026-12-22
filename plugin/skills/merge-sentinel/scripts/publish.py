@@ -529,14 +529,25 @@ def _settle(transport, base: str, ledger: dict, planned: list, found: dict, me: 
 
 
 def _grant(state: dict, given: dict, ledger: dict) -> None:
-    """Record the authority the user gave for this merge request. A revoked grant stays revoked."""
+    """Record the authority the user gave for this merge request.
+
+    The scope of a revoked grant stays revoked, however its source is worded.
+    """
     if not isinstance(given, dict):
         raise ValidationError("grant must be an object with operations and source")
     scope = {k: given[k] for k in ("operations", "source", "conditions", "head_sha") if k in given}
     grant_id = "g" + _digest(state["project"], state["iid"], json.dumps(scope, sort_keys=True))
-    if not ledger.get("grants", {}).get(grant_id, {}).get("revoked"):
-        guard.add_grant(dict(scope, schema_version=1, grant_id=grant_id, repository=state["project"],
-                             merge_requests=[state["iid"]]), ledger)
+    checked = {}  # a malformed grant is refused before it is compared
+    guard.add_grant(dict(scope, schema_version=1, grant_id=grant_id, repository=state["project"],
+                         merge_requests=[state["iid"]]), checked)
+    new = checked["grants"][grant_id]
+    if not any(old["revoked"] and old["repository"] == new["repository"]
+               and set(new["merge_requests"]) <= set(old["merge_requests"])
+               and set(new["operations"]) == set(old["operations"])
+               and set(new.get("conditions", [])) == set(old.get("conditions", []))
+               and new.get("head_sha") == old.get("head_sha")
+               for old in ledger.get("grants", {}).values()):
+        ledger.setdefault("grants", {})[grant_id] = new
 
 
 def with_result(transport, out: Path, batch: dict) -> dict:

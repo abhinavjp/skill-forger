@@ -294,6 +294,22 @@ class Publish(Base):
             self.send(self.fake, {"kind": "top-level-note", "body": "other"}, grant=grant)
         self.assertEqual(len(self.fake.writes), 1)
 
+    def test_a_revoked_grant_does_not_return_under_other_words(self):
+        grant = {"operations": ["top-level-note", "reply"], "source": "user said post"}
+        self.send(self.fake, {"kind": "top-level-note", "body": "s"}, grant=grant)
+        ledger = json.loads(self.ledger.read_text(encoding="utf-8"))
+        for record in ledger["grants"].values():
+            record["revoked"] = True
+        self.ledger.write_text(json.dumps(ledger), encoding="utf-8")
+        for changed in ({"source": "user said go ahead"},
+                        {"source": "other words", "operations": ["reply", "top-level-note"]}):
+            with self.assertRaisesRegex(ValidationError, "no grant covers", msg=changed):
+                self.send(self.fake, {"kind": "top-level-note", "body": "other"}, grant=dict(grant, **changed))
+        self.assertEqual(len(self.fake.writes), 1)
+        self.send(self.fake, {"kind": "top-level-note", "body": "other"},  # less was allowed again
+                  grant={"operations": ["top-level-note"], "source": "user said the note only"})
+        self.assertEqual(len(self.fake.writes), 2)
+
     def test_approve_needs_a_clean_computed_verdict(self):
         self.grant("approve")
         for extra in ({}, {"code_verdict": "approve"}):
