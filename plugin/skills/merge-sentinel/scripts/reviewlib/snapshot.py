@@ -302,7 +302,7 @@ def _review_policy(out: Path, command: str, named: str, files: list, read, ref: 
     try:
         text, source = _policy(named, files, read, ref)
     except SnapshotError as error:
-        repair = f"snapshot.py take {command} --out {_quoted(out)}"
+        repair = f"snapshot.py take {command} --out {quoted(out)}"
         Path(out).mkdir(parents=True, exist_ok=True)
         _receipt(out, False, repair, named)
         raise SnapshotError(f"{error}. Nothing was taken; fix it and run again: {repair}") from None
@@ -362,8 +362,8 @@ def fetch(transport: Transport, mr: str, out: Path, policy_path: str = "") -> di
     jobs, traces, unread_jobs, notes = _jobs(transport, project, info.get("head_pipeline") or {})
     problems += unread_jobs
     target = info.get("target_branch", "")
-    command = f"--mr {_quoted(project + '!' + iid)} --host {transport.host}" + (
-        f" --policy {_quoted(policy_path)}" if policy_path else "")
+    command = f"--mr {quoted(project + '!' + iid)} --host {transport.host}" + (
+        f" --policy {quoted(policy_path)}" if policy_path else "")
     policy, policy_source, gates = _review_policy(
         out, command, policy_path, files,
         lambda name: _raw_file(transport, project, name, target) if target else ABSENT, target)
@@ -459,8 +459,9 @@ def _job_items(out: Path, state: dict) -> list[str]:
     return items
 
 
-def _quoted(value: object) -> str:
-    return f'"{value}"' if " " in str(value) else str(value)
+def quoted(value: object) -> str:
+    """An argument of a printed command, safe to paste where it has spaces or backslashes."""
+    return f'"{value}"' if re.search(r"[^\w./:@=!-]", str(value)) else str(value)
 
 
 def _receipt(out: Path, finished: bool, command: str, policy: str | None = None) -> None:
@@ -495,7 +496,7 @@ def unfinished(out: Path) -> str:
         except SnapshotError:
             pass
     why = "take did not finish" if receipt.get("finished") is False else "a record of what take did is missing or unreadable"
-    command = receipt.get("command") or f"snapshot.py take (the options used before) --out {_quoted(out)}"
+    command = receipt.get("command") or f"snapshot.py take (the options used before) --out {quoted(out)}"
     return f"{why}, so nothing may be concluded from this folder. Run again: {command}"
 
 
@@ -510,7 +511,7 @@ def load_finished(out: Path) -> dict:
 def _store(out: Path, state: dict, diffs: list, threads: dict, policy: str, raw: dict, command: str,
            previous: dict | None) -> None:
     out.mkdir(parents=True, exist_ok=True)
-    _receipt(out, False, f"snapshot.py take {command} --out {_quoted(out)}", state["policy_named"])
+    _receipt(out, False, f"snapshot.py take {command} --out {quoted(out)}", state["policy_named"])
     for number, diff in enumerate(diffs, 1):
         _write(out / "diffs" / f"{number:04d}.diff", diff)
     for number, meta in enumerate(state["threads"], 1):
@@ -600,8 +601,8 @@ def fetch_local(repo: str, base: str, head: str | None, out: Path, policy_path: 
             add(_entry("untracked", new, new, diff, "unavailable" if why else "git", why, [],
                        hashlib.sha256(data or b"").hexdigest()), diff, "120000" if link else "")
     head_sha = _git(repo, "rev-parse", head or "HEAD").strip()
-    command = f"--local --base {base}{' --head ' + head if head else ''} --repo {_quoted(Path(repo).resolve())}" + (
-        f" --policy {_quoted(policy_path)}" if policy_path else "")
+    command = f"--local --base {base}{' --head ' + head if head else ''} --repo {quoted(Path(repo).resolve())}" + (
+        f" --policy {quoted(policy_path)}" if policy_path else "")
     policy, policy_source, gates = _review_policy(
         out, command, policy_path, files, lambda name: _base_file(repo, base, name), base)
     if policy is None:

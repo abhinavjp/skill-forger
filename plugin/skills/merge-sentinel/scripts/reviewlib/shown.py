@@ -72,7 +72,7 @@ def _read(keys: set, state: dict, entry: dict) -> bool:
 
 def missing(out: Path, state: dict, unread: str) -> list[str]:
     """What the reviewer never saw and did not list as unread, each with the command that prints it."""
-    keys, found = seen(out), []
+    keys, found, folder = seen(out), [], snapshot.quoted(out)
 
     def need(what: str, command: str, name: str) -> None:
         found.append(f"{what} never printed. Read it (snapshot.py {command}), or list {name} in \"unread\" "
@@ -81,27 +81,27 @@ def missing(out: Path, state: dict, unread: str) -> list[str]:
     for entry in state["files"]:
         if (not entry["generated"] and entry["source"] != "unavailable" and entry["bytes"]
                 and entry["path"] not in unread and not _read(keys, state, entry)):
-            need(f"F{entry['id']} {entry['path']}: its diff was", f"diff {out} F{entry['id']}", "it")
+            need(f"F{entry['id']} {entry['path']}: its diff was", f"diff {folder} F{entry['id']}", "it")
     for job in state.get("jobs") or []:
         if job["status"] != "failed" or not (Path(out) / "jobs" / f"{job['id']}.log").exists():
             continue
         if snapshot.log_key(job, snapshot.log_text(out, job["id"])) not in keys and str(job["name"]) not in unread:
-            need(f"the log of failed job {job['name']} was", f"log {out} {job['id']}", "it")
+            need(f"the log of failed job {job['name']} was", f"log {folder} {job['id']}", "it")
     guessed = [e for e in state["files"] if e["generated"] and e["source"] != "unavailable" and e["bytes"]
                and not snapshot.SURELY_GENERATED.search(e["path"]) and not _listed(e["path"], unread)
                and not _read(keys, state, e)]
     if guessed:
         ids = " ".join(f"F{e['id']}" for e in guessed)
         need(f"{', '.join(e['path'] for e in guessed)}: only the name or the provider's flag says generated, and the "
-             "diff was", f"diff {out} {ids}", 'them or their folder, such as "dist/",')
+             "diff was", f"diff {folder} {ids}", 'them or their folder, such as "dist/",')
     if state["description"] and snapshot.description_key(state) not in keys and "description" not in unread:
-        need("the whole description was", f"show {out} --description", '"description"')
+        need("the whole description was", f"show {folder} --description", '"description"')
     threads = [f"T{t['number']}" for t in state["threads"] if not t["system"] and f"thread:{t['hash']}" not in keys]
     threads = [t for t in threads if not re.search(rf"\b{t}\b", unread)]
     if threads:
-        need(f"discussions {', '.join(threads)} were", f"threads {out} {' '.join(threads)}", "them")
+        need(f"discussions {', '.join(threads)} were", f"threads {folder} {' '.join(threads)}", "them")
     if state["policy"] and snapshot.policy_key(out) not in keys and "policy" not in unread:
-        need("the project policy was", f"show {out} --policy", '"policy"')
+        need("the project policy was", f"show {folder} --policy", '"policy"')
     return found
 
 

@@ -45,8 +45,8 @@ def _command(args) -> str:
             words += ["--" + option.replace("_", "-"), str(value)]
     words += ["--" + flag for flag in ("glab", "description", "policy", "full") if getattr(args, flag, False)]
     folders = args.dir if isinstance(args.dir, list) else [args.dir]
-    return " ".join([f"snapshot.py {args.command}", *map(str, folders),
-                     *(f'"{w}"' if re.search(r"[^\w./:@=-]", w) else w for w in words if w)])
+    return " ".join([f"snapshot.py {args.command}", *map(snapshot.quoted, folders),
+                     *(snapshot.quoted(w) for w in words if w)])
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -76,7 +76,7 @@ class Finished(Command):
         verdict_, problems, _ = self.judge(first)
         self.assertIsNone(verdict_)
         self.assertIn("take did not finish", problems)
-        self.assertIn(f"snapshot.py take --mr group/app!5 --host gitlab.test --out {first}", problems)
+        self.assertIn(f"snapshot.py take --mr group/app!5 --host gitlab.test --out {snapshot.quoted(first)}", problems)
         self.assertIn("take did not finish", self.run_cli("index", first)[1])
         self.assertEqual(self.run_cli("take", "--mr", "group/app!5", "--out", first)[0], 0)
         self.assertEqual(self.judge(first)[:2], ("approve", ""))
@@ -247,7 +247,7 @@ class Printed(Command):
         self.run_cli("diff", self.out)
         problems = self.refused()
         for command in ("show {} --description", "threads {} T1", "show {} --policy"):
-            self.assertIn("snapshot.py " + command.format(self.out), problems)
+            self.assertIn("snapshot.py " + command.format(snapshot.quoted(self.out)), problems)
         self.run_cli("show", self.out, "--description")
         self.run_cli("threads", self.out)
         self.run_cli("show", self.out, "--policy")
@@ -521,7 +521,7 @@ class Stated(Command):
         self.take_cli("--brief", "--budget", 1000)  # the log is on a later page
         problems = self.judge()[1]
         self.assertIn("log of failed job lint was never printed", problems)
-        self.assertIn(f"snapshot.py log {self.out} 1", problems)
+        self.assertIn(f"snapshot.py log {snapshot.quoted(self.out)} 1", problems)
         self.run_cli("diff", self.out)
         self.run_cli("show", self.out, "--description")
         self.run_cli("log", self.out, "1")
@@ -588,7 +588,7 @@ class Stated(Command):
         for name in names[:3]:
             self.assertIn(name, problems)
         self.assertNotIn("package-lock.json", problems)
-        self.assertIn(f"diff {self.out} F1 F2 F3", problems)
+        self.assertIn(f"diff {snapshot.quoted(self.out)} F1 F2 F3", problems)
         self.assertEqual(self.judge(unread=["src/Vendor/ is third party", "src/Orders.Designer.cs", "src/auth.py"])[0],
                          "incomplete")
         self.assertIsNone(self.judge(unread=["the vendor code"])[0])
@@ -626,7 +626,7 @@ class Stated(Command):
         long = "\n".join(f"line {n}" for n in range(400)).encode()
         self.fake.raw.update({("a b.py", BASE): long, ("c.py", BASE): long})
         text = self.run_cli("file", self.out, "a b.py", "c.py", "--ref", "base", "--budget", "2000")[1]
-        self.assertIn(f"`snapshot.py file {self.out} \"a b.py\" c.py --ref base --budget 2000`", text)
+        self.assertIn(f"`snapshot.py file {snapshot.quoted(self.out)} \"a b.py\" c.py --ref base --budget 2000`", text)
 
     def test_twenty_projects_found_may_not_be_all(self):
         self.take_cli()
@@ -647,6 +647,22 @@ class Stated(Command):
         rest = gitlab.RestTransport("gitlab.test", "x")
         rest._open = opened
         self.assertEqual(rest.pages("projects"), [1, 2, 3])
+
+
+class Spaced(Command):
+    def test_printed_commands_quote_a_folder_with_a_space(self):
+        self.out = self.root / "my snap"
+        self.fake.raw[("src/other file.py", HEAD)] = b"RATE = 12 per cent\n"
+        self.fake.diffs[0]["diff"] = "@@ -0,0 +1,3000 @@\n" + "".join(f"+rule number {n} allows\n" for n in range(3000))
+        printed = self.take_cli("--brief")[1]
+        printed += self.run_cli("diff", self.out)[1]
+        printed += self.judge()[1]
+        printed += self.judge(unread=["src/f0.py"], relies_on=[
+            {"fact": "f", "at": "src/other file.py:1", "quote": "RATE = 12"}])[1]
+        folder = f'"{self.out}"'
+        self.assertIn(f"snapshot.py diff {folder} F1", printed)
+        self.assertIn(f'snapshot.py file {folder} "src/other file.py"', printed)
+        self.assertNotRegex(printed, "snapshot.py \\w+ " + re.escape(str(self.out)))
 
 
 class Quoted(Command):
@@ -679,7 +695,7 @@ class Quoted(Command):
 
     def test_an_unopened_file_is_not_evidence(self):
         said = self.quote("src/other.py:1", "RATE = 12 per cent")
-        self.assertIn(f"snapshot.py file {self.out} src/other.py", said)
+        self.assertIn(f"snapshot.py file {snapshot.quoted(self.out)} src/other.py", said)
         self.run_cli("search", self.out, "RATE")
         self.assertIn("never printed", self.quote("src/other.py:1", "RATE = 12 per cent"))
         self.run_cli("file", self.out, "src/other.py")

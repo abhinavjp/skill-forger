@@ -110,7 +110,7 @@ def _check(out: Path, state: dict, at: str, quote: str, transport) -> str:
     held = {n: lines[n] for source in sources for n in shown.printed(seen, source) if n in lines}
     if not _wrong(_places(held, quote), first, last, at):
         return ""
-    return (f"those lines of {name} were never printed. Read them first (snapshot.py file {out} {name}"
+    return (f"those lines of {name} were never printed. Read them first (snapshot.py file {snapshot.quoted(out)} {snapshot.quoted(name)}"
             f"{' --ref base' if side == 'base' else ''})")
 
 
