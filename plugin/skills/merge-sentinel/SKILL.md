@@ -13,7 +13,7 @@ Every review is adversarial by default: try to falsify the change, then keep onl
 
 ```text
 python <skill>/scripts/snapshot.py take --mr group/app!12 --mr group/lib!7   # --token-env NAME, --host H or --glab
-python <skill>/scripts/snapshot.py take --local --base main
+python <skill>/scripts/snapshot.py take --local --base main   # --policy PATH for review rules the user names
 ```
 
 It prints state, files, every discussion, every reviewable diff, where changed names are used elsewhere, and failed job logs, so do not fetch these again. Check those uses against the change. Output is paged: never cut it with `head`; request all unread pages together.
@@ -41,7 +41,7 @@ Write every raised item into one file with your file tool, then run `python <ski
   {"type": "advisory", "title": "...", "not_blocking_because": "..."}]}]}
 ```
 
-`relies_on` lists every value, unit, rule or behaviour of other code that this change is only right if, and that its own lines do not show: quote where it is settled (`base:<path>:12` for the old version), or mark it `{"fact": "...", "status": "open", "item": 1}` when nothing you can read settles it (a plausible choice is not settled), and raise it as a defect or a deciding question, never a gate. `decides` is true when the answer decides whether the changed code is right. A `dependency` goes in the round of the merge request that waits. A `gate` needs a written rule that requires it (policy, issue, description or user); good practice you would prefer is an advisory. The script computes the code verdict, merge and delivery eligibility, holds and whether approval is allowed, from the items and the provider's state. If it lists problems, fix them and run it again. Report its block as written, then each finding, file coverage and the reviewed head. A later round supersedes an earlier summary.
+`relies_on` lists every value, unit, rule or behaviour of other code that this change is only right if, and that its own lines do not show: quote where it is settled (`base:<path>:12` for the old version), or mark it `{"fact": "...", "status": "open", "item": 1}` when nothing you can read settles it (a plausible choice is not settled), and raise it as a defect or a deciding question, never a gate. `decides` is true when the answer decides whether the changed code is right. A `dependency` goes in the round of the merge request that waits. A `gate` needs a written rule that requires it (policy, issue, description or user); good practice you would prefer is an advisory. The script computes the code verdict, merge and delivery eligibility, holds and whether approval is allowed, from the items and the provider's state. If it lists problems, fix them and run it again. Report its block as written, then each finding, file coverage and the reviewed head. A later round supersedes an earlier summary. Answer each gate the index lists, in its round and not as a `gate` item: `"gates": {"<id>": {"state": "met", "basis": "<fact or quote>"}}` (`met`, `unmet` or `unknown`; unanswered, or met without a basis, is `unknown`).
 
 ## Write for the developer
 
@@ -62,4 +62,4 @@ Operations: `{"kind": "inline-discussion", "item": 1}` (a defect or question), `
 
 ## Only when needed
 
-`references/review-patterns.md` (subtle contract or concurrency change), `references/risk-overlays.md` (auth, tenancy, money, data, migration), `references/implementation-compliance.md` (an issue or specification is in scope), `references/project-policy.md` (the index says a policy exists), `references/rereview.md` (checking earlier findings), `references/publication.md` (a write failed or must go through a connector).
+`references/review-patterns.md` (subtle contract or concurrency change), `references/risk-overlays.md` (auth, tenancy, money, data, migration), `references/implementation-compliance.md` (an issue or specification is in scope), `references/project-policy.md` (the index or the user names a policy), `references/rereview.md` (checking earlier findings), `references/publication.md` (a write failed or must go through a connector).
