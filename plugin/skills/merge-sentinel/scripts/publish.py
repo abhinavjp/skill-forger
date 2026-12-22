@@ -134,7 +134,7 @@ def summary_body(summary: object, batch: dict, head: str) -> str:
         out.append("**Not blocking**\n" + "\n".join(advisories))
     fixed = extra.get("fixed") or []
     for item in result["findings"]:
-        if any(_names(entry, item.get("title")) for entry in fixed):
+        if any(_bare(entry, item) == _bare(item.get("title"), item) for entry in fixed):
             raise ValidationError(f'summary fixed names "{_text(item.get("title"))}", which the items still list; '
                                   "remove it from fixed or from the items")
     dropped = batch.get("_unchanged") or ()
@@ -171,6 +171,15 @@ def _title_of(body: str) -> str:
 def _names(entry: object, title: object) -> bool:
     title = _text(title).lower()
     return bool(title) and bool(re.search(rf"(?<!\w){re.escape(title)}(?!\w)", _text(entry).lower()))
+
+
+def _bare(text: object, item: dict) -> str:
+    """text without the item's own place: one that only holds the title names some other finding."""
+    text, path = _text(text).lower(), _text(item.get("path")).lower()
+    if path:
+        text = re.sub(rf"[\s(\[`]*(?:\b(?:in|at) +`?)?(?<![\w./-]){re.escape(path)}(?![\w/-])(?::\d+(?:-\d+)?)?[`)\]]*",
+                      "", text)
+    return text.strip(" .:;,-")
 
 
 def _moved(before: list | None, after: list | None, line: int, back: bool = False) -> int | None:
