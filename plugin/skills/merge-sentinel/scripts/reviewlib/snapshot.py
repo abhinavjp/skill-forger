@@ -763,7 +763,8 @@ def file_text(out: Path, path: str, ref: str, transport: Transport | None, proje
             raise Absent(f"not a file in the repository: {path}")
         return target.read_bytes().decode("utf-8", "replace")
     cache = Path(out) / "files" / (_hash((project or "") + "\0" + sha + "\0" + path) + ".txt")
-    if cache.exists():
+    fixed = ref in ("base", "head") or re.fullmatch(r"[0-9a-f]{40}([0-9a-f]{24})?", ref)  # a branch can move
+    if fixed and cache.exists():
         return _read(cache).split("\n", 1)[1]
     if state["mode"] == "local":
         try:
@@ -778,7 +779,8 @@ def file_text(out: Path, path: str, ref: str, transport: Transport | None, proje
             raise Absent(f"{path} is absent at {ref}")
         if text is None:
             raise SnapshotError(f"{path} is binary or unreadable at {ref}")
-    _write(cache, f"{ref} {path}\n{text}")
+    if fixed:
+        _write(cache, f"{ref} {path}\n{text}")
     return text
 
 

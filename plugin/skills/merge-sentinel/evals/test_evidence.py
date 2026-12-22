@@ -654,6 +654,11 @@ class Quoted(Command):
         self.run_cli("show", self.out, "--policy")
         self.assertEqual(self.quote(".merge-sentinel/policy.md:1", "Fees need two reviewers."), "")
 
+    def test_a_branch_name_is_read_again_each_time(self):
+        for text in ("TIMEOUT = 30", "TIMEOUT = 45"):
+            self.fake.raw[("api.py", "main")] = text.encode()
+            self.assertIn(text, self.run_cli("file", self.out, "api.py", "--ref", "main")[1])
+
     def test_two_missing_blob_ids_are_not_the_same_blob(self):
         candidate = {"path": "a.py", "line": 3, "context_lines": ["x", "y", "z"]}
         result = anchors.resolve_anchor({
