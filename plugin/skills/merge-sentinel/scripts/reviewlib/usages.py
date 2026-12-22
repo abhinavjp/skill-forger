@@ -11,6 +11,9 @@ MAX_NAMES = 8
 MAX_HITS = 6
 MAX_DIRS = 5
 MAX_NEIGHBOURS = 15
+MAX_TREE = 500  # entries asked for before a repository counts as large
+MAX_LISTED = 150  # files named one by one
+MAX_FOLDERS = 40
 CODE = re.compile(r"\.(?:[cm]?[jt]sx?|vue|svelte|py|rb|go|rs|java|kt|cs|php|swift|scala|sql)$")
 OTHER_CODE = re.compile(r"\.(?:[ch]|cc|cpp|cxx|hh|hpp|mm?|dart|razor|cshtml|vb|fs|lua|pl|pm|exs?|erl|hs|clj|groovy|jl|r|"
                         r"sh|ps1|sol|zig)$", re.I)
@@ -90,37 +93,75 @@ def _hits(out: Path, state: dict, name: str, transport: Transport | None) -> tup
     return kept, more
 
 
-def neighbours(out: Path, state: dict, transport: Transport | None) -> list[str]:
-    """Unchanged files beside the changed ones: notes, fixtures and siblings that no diff or name points to."""
+def _listed(state: dict, transport: Transport | None, folder: str, recursive: bool) -> tuple[list[str], bool]:
+    """Paths at head (folders end in /), and whether that is all of them. A recursive listing stops at MAX_TREE."""
+    if state["mode"] == "local":
+        spec = state["refs"]["head_sha"] + ("" if recursive else f":{folder}")
+        rows = snapshot._git(state["repo"], "ls-tree", *(["-r"] if recursive else []), spec).splitlines()
+        found = [(kind.split()[1], name) for kind, name in (row.split("\t", 1) for row in rows)]
+        if folder:
+            found = [(kind, f"{folder}/{name}") for kind, name in found]
+        more = False
+    else:
+        path = f"projects/{snapshot._project(state['project'])}/repository/tree"
+        params = {"path": folder, "ref": state["refs"]["head_sha"]}
+        if recursive:
+            rows, more = [], True
+            for page in range(1, MAX_TREE // 100 + 1):
+                batch = transport.get_json(path, dict(params, recursive="true", per_page=100, page=page))
+                if not isinstance(batch, list):
+                    raise TransportError("the tree gave no list")
+                rows += batch
+                more = len(batch) >= 100 if transport.next_page is None else bool(transport.next_page)
+                if not more:
+                    break
+        else:
+            rows, more = transport.pages(path, params), False
+        found = [(i.get("type"), str(i.get("path"))) for i in rows]
+    return [name + ("/" if kind == "tree" else "") for kind, name in found
+            if kind == "blob" or kind == "tree" and not recursive], not more
+
+
+def layout(out: Path, state: dict, transport: Transport | None) -> list[str]:
+    """The unchanged files by folder. A large repository: the changed folders, the root and the other folders' names."""
     changed = {e["path"] for e in state["files"]} | {e.get("old_path") for e in state["files"]}
     wanted = sorted((e for e in state["files"] if not e["generated"] and e["kind"] != "removed"),
                     key=lambda e: e["kind"] not in ("added", "untracked"))  # a new file has no history to lean on
-    folders = list(dict.fromkeys(e["path"].rpartition("/")[0] for e in wanted))
-    lines = []
-    for folder in folders[:MAX_DIRS]:
+    near = list(dict.fromkeys([e["path"].rpartition("/")[0] for e in wanted]))
+    skipped, near = len(near[MAX_DIRS:]), list(dict.fromkeys(near[:MAX_DIRS] + [""]))
+    folders: dict[str, list[str]] = {}
+    lines, others = [], []
+    try:
+        paths, complete = _listed(state, transport, "", True)
+    except (TransportError, snapshot.SnapshotError):
+        paths, complete = [], False
+    if complete:
+        for path in paths:
+            folders.setdefault(path.rpartition("/")[0], []).append(path)
+        if len(paths) > MAX_LISTED:
+            others = sorted((f for f in folders if f not in near), key=lambda f: (f.count("/"), f))
+        else:
+            near, skipped = list(dict.fromkeys(near + sorted(folders))), 0
+    for folder in near:
         try:
-            if state["mode"] == "local":
-                spec = f"{state['refs']['head_sha']}:{folder}"
-                found = [f"{folder}/{n}" if folder else n for kind, n in
-                         (row.split("\t", 1) for row in snapshot._git(state["repo"], "ls-tree", spec).splitlines())
-                         if " blob " in kind]
-            else:
-                found = [str(i.get("path")) for i in transport.pages(
-                    f"projects/{snapshot._project(state['project'])}/repository/tree",
-                    {"path": folder, "ref": state["refs"]["head_sha"]}) if i.get("type") == "blob"]
+            found = folders.get(folder, []) if complete else _listed(state, transport, folder, False)[0]
         except (TransportError, snapshot.SnapshotError):
             lines.append(f"{folder or '.'}/: could not be listed")
             continue
-        names_ = [p.rpartition("/")[2] for p in found if p not in changed]
+        names_ = [p[len(folder) + 1 if folder else 0:] for p in found if p not in changed]
         if names_:
             more = len(names_) - MAX_NEIGHBOURS
             lines.append(f"{folder or '.'}/: " + ", ".join(names_[:MAX_NEIGHBOURS])
                          + (f" and {more} more" if more > 0 else ""))
-    if len(folders) > MAX_DIRS:
-        lines.append(f"{len(folders) - MAX_DIRS} more changed folders not listed")
+    if others:
+        lines.append("Other folders (files in each): " + ", ".join(f"{f}/ {len(folders[f])}" for f in others[:MAX_FOLDERS])
+                     + (f" and {len(others) - MAX_FOLDERS} more folders" if len(others) > MAX_FOLDERS else ""))
+    if skipped:
+        lines.append(f"{skipped} more changed folders not listed")
     if lines:
-        lines.insert(0, "Unchanged files beside the changed ones (names only; one may record how the changed code "
-                        "has to behave):")
+        whole = complete and len(paths) <= MAX_LISTED
+        lines.insert(0, f"Unchanged files in the {'whole repository' if whole else 'root and the changed folders'} "
+                        "(names only; one may record how the changed code has to behave):")
     return lines
 
 
@@ -177,6 +218,6 @@ def collect(out: Path, transport: Transport | None) -> None:
                      + (f" and {len(unparsed) - 8} more" if len(unparsed) > 8 else ""))
     if lines:
         lines.insert(0, "Uses of changed names outside the changed lines (may still expect the old behaviour):")
-    lines += neighbours(out, state, transport)
+    lines += layout(out, state, transport)
     if lines:
         snapshot._write(target, "\n".join(lines))

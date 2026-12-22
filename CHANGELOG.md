@@ -65,7 +65,8 @@
 - A question that decides whether a change is correct now blocks approval.
 - `take` makes its own snapshot folder, so reviews running side by side cannot
   overwrite each other; `--out` is only for snapshotting the same change again.
-- The snapshot names unchanged files beside the changed ones.
+- The snapshot names the unchanged files by folder; a large repository lists the
+  root, the changed folders and the other folders' file counts.
 - The reviewer is told to search before asking, to treat a broken written
   requirement as a defect, to reopen an unfixed resolved thread, and to hold
   only the merge request that must wait in a merge order.

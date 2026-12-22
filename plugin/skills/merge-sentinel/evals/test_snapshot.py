@@ -570,16 +570,54 @@ class Folders(Base):
         self.addCleanup(lambda: [shutil.rmtree(d, ignore_errors=True) for d in made])
         self.assertNotEqual(made[0], made[1])
 
-    def test_unchanged_neighbours_of_changed_files_are_named(self):
+    def layout(self, paths, changed=1):
+        """What the index says about the unchanged files of a repository holding these paths."""
         class Listed(Fake):
-            def pages(self, path, params=None):
-                if path.endswith("repository/tree"):
-                    return [{"type": "blob", "path": "src/f0.py"}, {"type": "blob", "path": "src/notes.md"},
-                            {"type": "tree", "path": "src/deep"}]
-                return super().pages(path, params)
+            asked = 0
 
-        fake = Listed(files=1)
+            def tree(self, params):
+                prefix = params["path"] + "/" if params["path"] else ""
+                inside = [p for p in paths if p.startswith(prefix)]
+                if params.get("recursive"):
+                    return [{"type": "blob", "path": p} for p in inside]
+                tops = dict.fromkeys(p[len(prefix):].split("/")[0] + ("/" if "/" in p[len(prefix):] else "")
+                                     for p in inside)
+                return [{"type": "tree" if t.endswith("/") else "blob", "path": prefix + t.rstrip("/")} for t in tops]
+
+            def pages(self, path, params=None):
+                return self.tree(params) if path.endswith("repository/tree") else super().pages(path, params)
+
+            def get_json(self, path, params=None):
+                if not path.endswith("repository/tree"):
+                    return super().get_json(path, params)
+                self.asked += 1
+                start = (params["page"] - 1) * 100
+                return self.tree(params)[start:start + 100]
+
+        fake = Listed(files=changed)
         self.take(fake)
+        fake.asked = 0
         usages.collect(self.out, fake)
-        text = (self.out / "usages.txt").read_text(encoding="utf-8")
-        self.assertIn("src/: notes.md\n", text + "\n")
+        return (self.out / "usages.txt").read_text(encoding="utf-8"), fake.asked
+
+    def test_every_unchanged_file_of_a_small_repository_is_named(self):
+        text, _ = self.layout(["README.md", "src/f0.py", "src/notes.md", "ops/a/run.yaml"])
+        self.assertIn("in the whole repository", text)
+        for line in ("./: README.md", "src/: notes.md", "ops/a/: run.yaml"):
+            self.assertIn(line + "\n", text + "\n")
+
+    def test_a_larger_repository_names_its_other_folders(self):
+        text, _ = self.layout(["README.md", "src/f0.py", "src/notes.md"]
+                              + [f"lib{n}/deep/{m}.py" for n in range(60) for m in range(3)])
+        self.assertIn("in the root and the changed folders", text)
+        self.assertIn("./: README.md", text)
+        self.assertIn("lib0/deep/ 3", text)
+        self.assertIn("and 20 more folders", text)
+        self.assertLess(len(text), 2000)
+
+    def test_a_huge_repository_is_not_walked(self):
+        text, asked = self.layout(["README.md", "src/f0.py", "src/notes.md"] + [f"lib/{n}.py" for n in range(3000)])
+        self.assertEqual(asked, 5)
+        self.assertIn("in the root and the changed folders", text)
+        self.assertIn("./: README.md, src/, lib/", text)
+        self.assertIn("src/: notes.md", text)
