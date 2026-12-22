@@ -35,7 +35,7 @@ from pathlib import Path
 import validate_publication as guard
 from reviewlib import snapshot
 from reviewlib import verdict as rules
-from reviewlib.gitlab import TransportError, connect
+from reviewlib.gitlab import TransportError, _netloc, connect
 from reviewlib.models import (LockedError, ValidationError, atomic_write_json, file_lock, load_json)
 
 MARKER = re.compile(r"<!-- merge-sentinel:fp=([0-9a-f]{8,64}) -->")
@@ -541,17 +541,24 @@ def main(argv: list[str] | None = None) -> int:
         rounds = document.get("rounds") or [document]
         if not isinstance(rounds, list):
             raise ValidationError("rounds must be a list")
+        for batch in rounds:
+            batch.pop("_result", None)  # only this run computes it
         if args.snapshot:
             for batch in rounds:
-                batch.setdefault("snapshot", str(args.snapshot))
-        untyped = [batch.get("snapshot") for batch in rounds if batch.get("items") is None and any(
-            op.get("kind") in ("inline-discussion", "top-level-note", "approve") for op in batch.get("operations") or [])]
-        if untyped:  # a thread, note or approval always carries the computed result
-            raise ValidationError('every round with a thread, note or approval needs "items" ([] when nothing was '
-                                  "found): " + ", ".join(map(str, untyped)))
+                if Path(batch.setdefault("snapshot", str(args.snapshot))).resolve() != args.snapshot.resolve():
+                    raise ValidationError("nothing sent: --snapshot is not the round's \"snapshot\"; drop the flag")
+        untyped = [batch.get("snapshot") for batch in rounds if batch.get("items") is None and batch.get("operations")]
+        if untyped:  # every write is bound to a computed result
+            raise ValidationError('every round that writes needs "items" ([] when nothing was found): '
+                                  + ", ".join(map(str, untyped)))
         typed = [batch for batch in rounds if batch.get("items") is not None]
-        if not args.snapshot and not all(batch.get("snapshot") for batch in rounds):
+        if not all(batch.get("snapshot") for batch in rounds):
             raise ValidationError("name the snapshot directory")
+        for batch in rounds if args.host else []:
+            reviewed = snapshot.load(Path(batch["snapshot"])).get("host")
+            if _netloc(args.host) != reviewed:
+                raise ValidationError(f"nothing sent: --host {args.host} is not the host this was reviewed on "
+                                      f"({reviewed})")
 
         def connector(state):
             return connect(args.host or state["host"] or None, args.token_env, args.glab)
@@ -566,7 +573,7 @@ def main(argv: list[str] | None = None) -> int:
                 batch["_result"] = result
         for batch in rounds:  # a quick action in any round stops the writes of all of them
             if batch.get("operations"):
-                out = args.snapshot or Path(batch["snapshot"])
+                out = Path(batch["snapshot"])
                 try:
                     plan(out, snapshot.load(out), batch)
                 except QuickAction:
@@ -575,7 +582,7 @@ def main(argv: list[str] | None = None) -> int:
                     pass  # reported under its own round below
         status, reports = 0, []
         for batch in rounds:
-            out = args.snapshot or Path(batch["snapshot"])
+            out = Path(batch["snapshot"])
             lines = ["nothing to send: the round has no operations"]
             try:
                 if batch.get("operations") or not batch.get("_result"):

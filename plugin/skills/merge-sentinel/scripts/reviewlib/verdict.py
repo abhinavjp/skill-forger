@@ -442,6 +442,18 @@ def _reread(state: dict, transport) -> dict:
                 approvals=dict(state.get("approvals") or {}, left=approvals.get("approvals_left")))
 
 
+def _other_head(batch: dict, state: dict) -> list:
+    """A round that writes says which commit it reviewed, so an old file cannot speak for a new push."""
+    given = batch.get("head")
+    if given is None and not batch.get("operations"):
+        return []
+    head = (state.get("refs") or {}).get("head_sha", "")
+    if isinstance(given, str) and len(given) >= 8 and head.startswith(given.lower()):
+        return []
+    return ['"head" must be the head printed by the snapshot output you reviewed. It is missing or this snapshot '
+            'is of another commit: read what the snapshot command printed as changed, review it, then set "head".']
+
+
 def evaluate(rounds: list, connect, reread: bool = False) -> tuple:
     """Lint, gather and decide every round. Returns (results, problems); nothing is decided if any problem."""
     loaded, problems = [], []
@@ -452,7 +464,7 @@ def evaluate(rounds: list, connect, reread: bool = False) -> tuple:
         except snapshot.SnapshotError as error:
             problems.append(f"{out}: {error}")
             continue
-        found = lint(batch.get("items"), state)
+        found = lint(batch.get("items"), state) + _other_head(batch, state)
         found += _dropped(out, batch.get("items"))
         found += _open_merge_requests(out, batch)
         unread = " ".join(str(u) for u in batch.get("unread") or [])
@@ -461,6 +473,10 @@ def evaluate(rounds: list, connect, reread: bool = False) -> tuple:
                   for f in shown.missing(out, state) if f["path"] not in unread]
         problems.extend(f"{out}: {p}" for p in found)
         loaded.append((out, state, batch, not found))
+    targets = [(s.get("host"), str(s.get("project")).lower(), str(s.get("iid")))
+               for _, s, _, _ in loaded if s.get("mode") == "gitlab"]
+    if len(set(targets)) != len(targets):
+        problems.append("two rounds are for the same merge request: put its items and operations in one round")
     if not problems and len(loaded) > 1 and not any(
             i.get("type") == "dependency" for _, _, b, _ in loaded for i in b["items"]) and not any(
             _text(b.get("order")) for _, _, b, _ in loaded):

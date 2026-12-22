@@ -271,6 +271,9 @@ class Run:
     def round_file(self, name: str, document: dict) -> Path:
         for round_ in document.get("rounds") or [document]:
             round_.setdefault("relies_on", [])  # these rounds rest on nothing outside their own lines
+            state = json.loads((Path(round_["snapshot"]) / "snapshot.json").read_text(encoding="utf-8"))
+            round_.setdefault("head", state["refs"]["head_sha"])
+            round_.setdefault("items", [])
         path = self.work / f"{name}.json"
         path.write_text(json.dumps(document, indent=1), encoding="utf-8")
         return path

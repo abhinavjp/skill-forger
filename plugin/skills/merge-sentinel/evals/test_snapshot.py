@@ -103,7 +103,7 @@ class Base(unittest.TestCase):
         self.ledger.write_text(json.dumps(ledger), encoding="utf-8")
 
     def send(self, fake, *operations, **extra):
-        return publish.publish(fake, self.out, self.ledger, dict({"operations": list(operations)}, **extra))
+        return publish.publish(fake, self.out, self.ledger, dict({"operations": list(operations), "head": HEAD}, **extra))
 
 
 class Snapshot(Base):
