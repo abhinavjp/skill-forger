@@ -25,7 +25,7 @@ MOVED = "b" * 40
 def request(**overrides):
     data = {
         "schema_version": 1, "operation_id": "op-1", "idempotency_key": "key-1",
-        "operation": "top-level-note", "target": {"repository": "group/app", "merge_request": "12"},
+        "operation": "top-level-note", "body": "Looks fine.", "target": {"repository": "group/app", "merge_request": "12"},
         "snapshot": {"head_sha": HEAD, "diff_version": "1"},
         "remote": {"head_sha": HEAD, "diff_version": "1", "mergeability": "mergeable"},
     }
@@ -113,10 +113,27 @@ class ScopedAuthority(Workspace):
         self.assertEqual(self.entries(), {})
         self.assertEqual(self.publication("validate", request(body="Run `/approve` yourself."))[0], 0)
 
+    def test_a_connector_note_without_its_text_is_refused_and_reserves_nothing(self):
+        self.publication("grant", grant(operations=["top-level-note", "reply", "inline-discussion"]))
+        missing = request()
+        del missing["body"]
+        batch = dict(request(), operations=[{"operation_id": "n", "idempotency_key": "n",
+                                             "operation": "top-level-note"}])
+        bad = [request(body=body) for body in ("", "  \n", ["/approve"], {"text": "/approve"}, None, 0)]
+        for document in [missing, batch, request(operation="reply", body="")] + bad:
+            code, _, error = self.publication("validate", document)
+            self.assertEqual(code, 2, document)
+            self.assertIn("body", error)
+        self.assertEqual(self.entries() if self.ledger.exists() else {}, {})
+        ledger = {"schema_version": 1, "revision": 0, "operations": {}}
+        guard.add_grant(grant(), ledger)
+        with self.assertRaisesRegex(ValidationError, "body"):
+            guard.validate_document(request(body=["/approve"]), ledger)
+
     def test_a_connector_write_never_approves(self):
         self.publication("grant", grant(operations=["approve", "top-level-note"]))
         approve = request(operation="approve", code_verdict="approve", operation_id="a", idempotency_key="a")
-        note = {"operation_id": "n", "idempotency_key": "n", "operation": "top-level-note"}
+        note = {"operation_id": "n", "idempotency_key": "n", "operation": "top-level-note", "body": "ok"}
         batch = dict(request(), operations=[note, {"operation_id": "a", "idempotency_key": "a",
                                                   "operation": "approve"}])
         with mock.patch.dict(os.environ, {"MERGE_SENTINEL_APPROVAL": "allow"}):
@@ -163,8 +180,8 @@ class PartialSuccess(Workspace):
         document = request()
         del document["operation_id"], document["idempotency_key"], document["operation"]
         document["operations"] = [
-            {"operation_id": "a", "idempotency_key": "a", "operation": "top-level-note"},
-            {"operation_id": "b", "idempotency_key": "b", "operation": "top-level-note"},
+            {"operation_id": "a", "idempotency_key": "a", "operation": "top-level-note", "body": "one"},
+            {"operation_id": "b", "idempotency_key": "b", "operation": "top-level-note", "body": "two"},
         ]
         return document
 
@@ -281,8 +298,8 @@ class ReviewRegressions(Workspace):
         base = request()
         del base["operation_id"], base["idempotency_key"], base["operation"]
         for items in (
-            [{"operation_id": "a", "idempotency_key": "k", "operation": "top-level-note"}] * 2,
-            [{"operation_id": x, "idempotency_key": x, "operation": "top-level-note",
+            [{"operation_id": "a", "idempotency_key": "k", "operation": "top-level-note", "body": "ok"}] * 2,
+            [{"operation_id": x, "idempotency_key": x, "operation": "top-level-note", "body": "ok",
               "finding_fingerprint": "f" * 24} for x in ("a", "b")],
         ):
             self.assertEqual(self.publication("validate", dict(base, operations=items))[0], 2)

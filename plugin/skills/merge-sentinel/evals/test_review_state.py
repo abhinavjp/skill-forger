@@ -12,7 +12,7 @@ VALIDATOR = SCRIPTS_DIR / "validate_publication.py"
 
 def publication_input(**overrides):
  data = {
-  "schema_version": 1, "operation_id": "op-1", "operation": "top-level-note",
+  "schema_version": 1, "operation_id": "op-1", "operation": "top-level-note", "body": "Looks fine.",
   "target": {"repository": "group/app", "merge_request": "12"}, "snapshot": {"head_sha": "a" * 40, "diff_version": "1"},
   "remote": {"head_sha": "a" * 40, "diff_version": "1", "mergeability": "mergeable"},
   "position": {"base_sha": "", "start_sha": "", "head_sha": "", "path": "", "new_line": 0, "commentable": False},

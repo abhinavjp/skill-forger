@@ -31,6 +31,7 @@ from reviewlib.models import (
 
 
 OPERATIONS = {"top-level-note", "reply", "inline-discussion", "resolve", "reopen", "approve"}
+NOTES = {"top-level-note", "reply", "inline-discussion"}  # the operations that write text
 MAX_ATTEMPTS = 3  # the same write may fail this many times before a person looks
 STATES = {"intended", "attempted", "confirmed", "failed", "uncertain"}
 TRANSITIONS = {
@@ -171,7 +172,10 @@ def _validate_request(document: dict[str, object], ledger: dict[str, object]) ->
     if snapshot["diff_version"] != remote["diff_version"]:
         _fail("stale diff version")
     grant_id = _authorize(document, ledger, operation)
-    no_quick_action(f"body of {operation_id}", str(document.get("body") or ""))
+    body = document.get("body", "")
+    if not isinstance(body, str):
+        _fail(f"body of {operation_id} must be a string")
+    no_quick_action(f"body of {operation_id}", body)
     if remote.get("mergeability") not in MERGEABILITY:
         _fail("invalid mergeability")
     if operation == "approve":
@@ -305,6 +309,16 @@ def _refuse_connector_approval(document: dict[str, object]) -> None:
               "approve only with publish.py")
 
 
+def _require_bodies(document: dict[str, object]) -> None:
+    """A connector note is checked for quick actions only when its text is given."""
+    items = document.get("operations", [document])
+    for item in items if isinstance(items, list) else []:
+        if isinstance(item, dict) and item.get("operation") in NOTES:
+            body = item.get("body")
+            if not isinstance(body, str) or not body.strip():
+                _fail(f"nothing sent: a {item['operation']} needs its text as a non-empty string \"body\"")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
@@ -323,6 +337,7 @@ def main(argv: list[str] | None = None) -> int:
             elif args.command == "validate":
                 document = load_json(args.input)
                 _refuse_connector_approval(document)
+                _require_bodies(document)
                 result, changed = validate_document(document, ledger)
             else:
                 handler = {"grant": add_grant, "revoke": revoke_grant, "record": record}[args.command]
