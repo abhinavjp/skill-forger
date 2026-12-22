@@ -349,7 +349,8 @@ def reached_outside(events, roots, hidden=(), names=()):
     out = []
     for event in events:
         kind = {"assistant": "tool_use", "user": "tool_result"}.get(event.get("type"))
-        content = (event.get("message") or {}).get("content")
+        message = event.get("message")  # a plain string in some system events
+        content = message.get("content") if isinstance(message, dict) else None
         for block in content if kind and isinstance(content, list) else []:
             if not (isinstance(block, dict) and block.get("type") == kind):
                 continue
