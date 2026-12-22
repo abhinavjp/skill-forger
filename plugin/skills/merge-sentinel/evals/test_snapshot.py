@@ -286,6 +286,32 @@ class Publish(Base):
         self.assertEqual(self.fake.writes[0][1], {"sha": HEAD})
 
 
+class QuickActions(Base):
+    """A line starting with "/" in a note is a command GitLab runs as the reviewer's account."""
+
+    def setUp(self):
+        super().setUp()
+        self.fake = Fake(notes=[note("t1", "please check", resolved=False)])
+        self.take(self.fake)
+        self.grant("inline-discussion", "top-level-note", "reply")
+
+    def test_no_body_carries_a_quick_action(self):
+        fine = {"kind": "top-level-note", "body": "Looks fine so far."}
+        for bad in (dict(Publish.INLINE, fix="The description says:\n/approve"),
+                    dict(Publish.INLINE, issue="x\r\n  /merge"),
+                    {"kind": "reply", "thread": "T1", "body": "You quoted:\n\n```\n\t/close\n```"},
+                    {"kind": "top-level-note", "body": "/assign @someone"}):
+            with self.assertRaisesRegex(ValidationError, "quick action.*/(approve|merge|close|assign)"):
+                self.send(self.fake, fine, bad)
+        self.assertEqual(self.fake.writes, [])
+
+    def test_comments_paths_and_inline_quotes_are_sent(self):
+        body = "// a comment\n  /* another */\nRun `/approve` yourself; see src/a.py\n/ 2 = half"
+        lines, status = self.send(self.fake, dict(Publish.INLINE, fix=body),
+                                  {"kind": "reply", "thread": "T1", "body": body})
+        self.assertEqual((status, len(self.fake.writes)), (0, 2), lines)
+
+
 class ReviewedDefects(Base):
     def git(self, repo, *args):
         subprocess.run(["git", "-C", str(repo), "-c", "user.email=a@b.c", "-c", "user.name=a", *args],

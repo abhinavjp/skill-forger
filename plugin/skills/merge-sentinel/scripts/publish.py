@@ -40,6 +40,19 @@ from reviewlib.models import (LockedError, ValidationError, atomic_write_json, f
 
 MARKER = re.compile(r"<!-- merge-sentinel:fp=([0-9a-f]{8,64}) -->")
 HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+QUICK_ACTION = re.compile(r"\s*/[A-Za-z]")  # GitLab runs such a line of a note as the writer's command
+
+
+class QuickAction(ValidationError):
+    """A body that would act on the merge request; the whole batch is refused."""
+
+
+def _no_quick_action(label: str, body: str) -> None:
+    for line in body.splitlines():
+        if QUICK_ACTION.match(line):
+            raise QuickAction(f"nothing sent: the {label} has a line GitLab would run as a quick action: "
+                              f"{line.strip()[:80]!r}. Reword it so no line starts with \"/\": put words before "
+                              "it, or quote it inside backticks on the same line")
 
 
 SEVERITIES = ("Blocker", "Critical", "High", "Medium", "Low", "Question")
@@ -298,6 +311,7 @@ def plan(out: Path, state: dict, batch: dict) -> list[dict]:
                                                  opposite, anchor, "")
         request["label"] = kind + (f" {item.get('path')}:{item.get('line', item.get('old_line'))}"
                                    if kind == "inline-discussion" else f" {item.get('thread', '')}".rstrip())
+        _no_quick_action(request["label"], request["body"])
         planned.append(request)
     return planned
 
@@ -550,6 +564,15 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
             for batch, result in zip(typed, results):
                 batch["_result"] = result
+        for batch in rounds:  # a quick action in any round stops the writes of all of them
+            if batch.get("operations"):
+                out = args.snapshot or Path(batch["snapshot"])
+                try:
+                    plan(out, snapshot.load(out), batch)
+                except QuickAction:
+                    raise
+                except (ValidationError, snapshot.SnapshotError):
+                    pass  # reported under its own round below
         status, reports = 0, []
         for batch in rounds:
             out = args.snapshot or Path(batch["snapshot"])

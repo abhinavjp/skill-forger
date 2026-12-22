@@ -414,6 +414,20 @@ class PublishCommand(Base):
         self.assertIn("nothing to send", first)
         self.assertEqual(self.fake.writes, [])
 
+    def test_a_quick_action_in_a_later_round_stops_the_earlier_ones(self):
+        other = self.root / "other"
+        snapshot.fetch(self.fake, "group/app!6", other)
+        self.grant("top-level-note")
+        with mock.patch.object(sys, "stderr", io.StringIO()) as error:
+            status, _ = self.run_main({"rounds": [
+                {"snapshot": str(self.out), "relies_on": [], "order": "Independent.", "items": [],
+                 "operations": [{"kind": "top-level-note", "summary": True}]},
+                {"snapshot": str(other), "relies_on": [], "items": [dict(DEFECT, fix="Then run:\n/approve")],
+                 "operations": [{"kind": "inline-discussion", "item": 1}],
+                 "grant": {"operations": ["inline-discussion"], "source": "user said post"}}]})
+        self.assertEqual((status, self.fake.writes), (2, []))
+        self.assertIn("quick action", error.getvalue())
+
     def test_the_result_is_read_again_after_this_reviews_approval(self):
         self.fake = ApprovingFake()
         self.take(self.fake)
