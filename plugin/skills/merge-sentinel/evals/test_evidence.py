@@ -685,6 +685,39 @@ class Quoted(Command):
         self.run_cli("file", self.out, "src/other.py")
         self.assertEqual(self.quote("src/other.py:1", "RATE = 12 per cent"), "")
 
+    def test_the_lines_on_a_printed_page_count_before_the_rest_is_read(self):
+        text = "".join(f"setting number {n} is {n * 7}\n" for n in range(1, 3001))
+        self.fake.raw[("src/big.py", HEAD)] = text.encode()
+        self.assertIn("page 1 of", self.run_cli("file", self.out, "src/big.py")[1])
+        self.assertEqual(self.quote("src/big.py:3", "setting number 3 is 21"), "")
+        self.assertIn("never printed", self.quote("src/big.py:2999", "setting number 2999 is"))
+
+    def test_the_lines_on_a_printed_page_of_a_diff_count(self):
+        added = "".join(f"+rule number {n} allows {n * 3}\n" for n in range(1, 3001))
+        self.fake.raw[("src/f0.py", HEAD)] = added.replace("+", "").encode()
+        self.fake.diffs[0]["diff"] = "@@ -0,0 +1,3000 @@\n" + added
+        shutil.rmtree(self.out)
+        self.take_cli("--brief")
+        self.assertIn("page 1 of", self.run_cli("diff", self.out)[1])
+
+        def said(at, quote):
+            return self.judge(unread=["src/f0.py: pages 2 on"],
+                              relies_on=[{"fact": "f", "at": at, "quote": quote}])[1]
+
+        self.assertEqual(said("src/f0.py:3", "rule number 3 allows 9"), "")
+        self.assertIn("never printed", said("src/f0.py:2999", "rule number 2999 allows"))
+
+    def test_the_lines_a_search_prints_count(self):
+        self.fake.raw[("src/other.py", HEAD)] = b"# rates\nRATE = 12 per cent\nCAP = 90 per cent\nOFF = 1 per cent\n"
+        hits = [{"path": "src/other.py", "startline": 2, "data": "RATE = 12 per cent\nCAP = 90 per cent\n"}]
+        real = self.fake.request
+        self.fake.request = lambda method, path, params=None, body=None: (
+            json.dumps(hits).encode() if path.endswith("/search") else real(method, path, params, body))
+        self.run_cli("search", self.out, "RATE")
+        self.assertEqual(self.quote("src/other.py:2", "RATE = 12 per cent"), "")
+        self.assertEqual(self.quote("src/other.py:3", "CAP = 90 per cent"), "")
+        self.assertIn("never printed", self.quote("src/other.py:4", "OFF = 1 per cent"))
+
     def test_an_opened_old_version_is_evidence_for_the_old_version_only(self):
         self.fake.raw[("src/was.py", BASE)] = b"timeout is 30 s\n"
         self.run_cli("file", self.out, "src/was.py", "--ref", "base")

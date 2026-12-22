@@ -45,6 +45,13 @@ def seen(out: Path) -> set:
     return {key for (key, _, of), numbers in parts.items() if len(numbers) == of}
 
 
+def printed(keys: set, source: str) -> set:
+    """Line numbers of this source that some printed page held whole."""
+    start = f"lines:{source}:"
+    return {int(n) for key in keys if key.startswith(start) and ":" not in key[len(start):]
+            for n in key[len(start):].split(",")}
+
+
 def terms(out: Path, state: dict) -> set:
     """What was searched for at this version of the code."""
     start = snapshot.search_key(state, "")

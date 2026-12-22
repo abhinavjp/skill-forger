@@ -97,12 +97,19 @@ def _check(out: Path, state: dict, at: str, quote: str, transport) -> str:
             f"; for the old version write base:{name}:<line>" if side == "head" and name in changed else "")
     except (snapshot.SnapshotError, TransportError, OSError, ValueError) as error:
         return f"{at} could not be checked ({error}); run this again"
-    wrong = _wrong(_places(dict(enumerate(snapshot.lines_of(text), 1)), quote), first, last, at)
+    lines = dict(enumerate(snapshot.lines_of(text), 1))
+    wrong = _wrong(_places(lines, quote), first, last, at)
     opened = {snapshot.text_key(name, text, side)}
     if entry and side == "head":
         opened.add(snapshot.entry_keys(state, entry)[1])
     if wrong or opened & seen:
         return wrong
+    # not all of it was printed: the lines on printed pages of the file or diff, and the hits of a search, count
+    sources = [snapshot.text_key(name, text, side), snapshot.hit_source(state, side, name)]
+    sources += [f"{snapshot.entry_keys(state, entry)[0]}:{side}"] if entry else []
+    held = {n: lines[n] for source in sources for n in shown.printed(seen, source) if n in lines}
+    if not _wrong(_places(held, quote), first, last, at):
+        return ""
     return (f"those lines of {name} were never printed. Read them first (snapshot.py file {out} {name}"
             f"{' --ref base' if side == 'base' else ''})")
 

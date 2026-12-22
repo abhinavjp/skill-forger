@@ -170,7 +170,9 @@ def index_items(out: Path) -> list[str]:
             items.append(f"--- {s['id']} {s['path']} (cited by {', '.join(s['cited_by'])}): COULD NOT BE READ")
         elif s["inline"]:
             text = snapshot.file_text(out, s["path"], "head", None)
-            items.append(snapshot.keyed(f"--- {label}\n{text.rstrip()}", snapshot.text_key(s["path"], text)))
+            item = snapshot.keyed(f"--- {label}\n{text.rstrip()}", snapshot.text_key(s["path"], text))
+            item.numbers = snapshot._file_numbers(item.keys[0], text.rstrip())
+            items.append(item)
         else:
             state = "read" if s["key"] in keys else f"not shown: read it with: snapshot.py file {out} {s['path']}"
             items.append(f"--- {label}: {state}")

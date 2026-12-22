@@ -47,6 +47,8 @@ def opaque(item: dict, diff: str) -> str:
     if str(item.get("b_mode")) == "120000":
         return "a symbolic link: what it points at is not in this change"
     return next((reason for pattern, reason in OPAQUE if pattern.search(diff)), "")
+# A line of search output: [commit:]path:line, then the text.
+HIT = re.compile(r"(?:[0-9a-f]{40}(?:[0-9a-f]{24})?:)?(.*?):(\d+):")
 REFERENCE = re.compile(r"(?:[\w.-]+(?:/[\w.-]+)+)?![0-9]+\b|\b[A-Z][A-Z0-9]{1,9}-[0-9]+\b")
 
 
@@ -62,6 +64,7 @@ class Item(str):
     """A piece of output, with the names of the evidence it holds whole."""
 
     keys: tuple = ()
+    numbers: dict = {}  # its line index -> [(source, line number)] of the file lines printed there
 
 
 def keyed(text: str, *keys: str) -> Item:
@@ -88,6 +91,11 @@ def entry_keys(state: dict, entry: dict) -> tuple:
 
 def text_key(path: str, text: str, side: str = "head") -> str:
     return f"{'text' if side == 'head' else 'old text'}:{_hash(text)}:{path}"
+
+
+def hit_source(state: dict, side: str, path: str) -> str:
+    """Names the lines of a file that search printed."""
+    return f"hit:{version(state) if side == 'head' else state['refs']['base_sha']}:{path}"
 
 
 def search_key(state: dict, term: str) -> str:
@@ -731,6 +739,15 @@ def index(out: Path, full: bool = False) -> list[str]:
     return items
 
 
+def _printed(numbers: dict, whole) -> list[tuple]:
+    """Parts naming the file lines a piece holds whole."""
+    found: dict = {}
+    for index in whole:
+        for source, number in numbers.get(index, ()):
+            found.setdefault(source, []).append(number)
+    return [(f"lines:{source}:{','.join(map(str, lines))}", "", 1, 1) for source, lines in found.items()]
+
+
 def pages_of(items: list[str], budget: int) -> list[tuple]:
     """(text, parts) of each page: whole items grouped, an oversized one split on lines and labelled.
 
@@ -740,26 +757,31 @@ def pages_of(items: list[str], budget: int) -> list[tuple]:
     pieces: list[tuple] = []
     for item in items:
         keys = getattr(item, "keys", ())
+        numbers = getattr(item, "numbers", {})
         digest = _hash(f"{budget}\0{item}") if keys else ""
         if len(item) <= budget:
-            pieces.append((item, [(key, digest, 1, 1) for key in keys]))
+            pieces.append((item, [(key, digest, 1, 1) for key in keys] + _printed(numbers, numbers)))
             continue
         chunk: list[str] = []
+        whole: list[int] = []  # lines of the item this chunk holds from start to end
         size, parts = 0, []
-        for line in item.split("\n"):
+        for index, line in enumerate(item.split("\n")):
+            cut = len(line) > budget
             while len(line) > budget:  # a single huge line, such as minified output
-                parts.append("\n".join(chunk + [line[:budget - size]]))
-                line, chunk, size = line[budget - size:], [], 0
+                parts.append(("\n".join(chunk + [line[:budget - size]]), whole))
+                line, chunk, whole, size = line[budget - size:], [], [], 0
             if size + len(line) + 1 > budget and chunk:
-                parts.append("\n".join(chunk))
-                chunk, size = [], 0
+                parts.append(("\n".join(chunk), whole))
+                chunk, whole, size = [], [], 0
             chunk.append(line)
+            whole += [] if cut else [index]
             size += len(line) + 1
-        parts.append("\n".join(chunk))
+        parts.append(("\n".join(chunk), whole))
         first = item.split("\n", 1)[0]
         name = first if len(first) <= 120 else "long item"
-        pieces.extend((f"[part {n}/{len(parts)} of: {name}]\n{part}", [(key, digest, n, len(parts)) for key in keys])
-                      for n, part in enumerate(parts, 1))
+        pieces.extend((f"[part {n}/{len(parts)} of: {name}]\n{part}",
+                       [(key, digest, n, len(parts)) for key in keys] + _printed(numbers, held))
+                      for n, (part, held) in enumerate(parts, 1))
     pages, current, size = [], [], 0
     for piece in pieces:
         if current and size + len(piece[0]) > budget:
@@ -803,6 +825,25 @@ def select_files(state: dict, names: list[str]) -> list[dict]:
     return chosen
 
 
+def _diff_numbers(diff_item: str, key: str) -> dict:
+    """Which old and new line each line of a printed diff shows."""
+    numbers, old, new = {}, None, 0
+    for index, line in enumerate(diff_item.split("\n")):
+        start = re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)", line)
+        if start:
+            old, new = int(start[1]), int(start[2])
+        elif old is not None and line[:1] in (" ", "+", "-"):
+            here = []
+            if line[0] != "+":
+                here.append((f"{key}:base", old))
+                old += 1
+            if line[0] != "-":
+                here.append((f"{key}:head", new))
+                new += 1
+            numbers[index] = here
+    return numbers
+
+
 def diff_items(out: Path, names: list[str]) -> list[str]:
     state = load(out)
     items = []
@@ -810,7 +851,9 @@ def diff_items(out: Path, names: list[str]) -> list[str]:
         body = diff_text(out, entry).rstrip("\n") or (
             f"(NOT READ: {entry['why']})" if entry["source"] == "unavailable"
             else "(no text change)" if entry["kind"] in ("renamed", "modified") else "(empty file)")
-        items.append(keyed(f"### {_file_line(entry)}\n{body}", entry_keys(state, entry)[0]))
+        item = keyed(f"### {_file_line(entry)}\n{body}", entry_keys(state, entry)[0])
+        item.numbers = _diff_numbers(item, item.keys[0])
+        items.append(item)
     skipped = [f for f in state["files"] if f["generated"] and not names]
     for sure, why in ((True, "generated or lock files; name them to read"),
                       (False, "they only look generated; read them by name, or list them in \"unread\"")):
@@ -836,18 +879,35 @@ def show_items(out: Path, policy: bool) -> list[str]:
     return [keyed(state["description"] or "(empty description)", description_key(state))]
 
 
+def _file_numbers(source: str, text: str) -> dict:
+    """For an item that is one header line and then the file's lines."""
+    return {n: [(source, n)] for n in range(1, len(lines_of(text)) + 1)}
+
+
+def _side(state: dict, ref: str, project: str | None) -> str:
+    """"head" or "base" when what is read at ref is that side of this change, else ""."""
+    if project:
+        return ""
+    if ref == "head" or (_revision(state, ref) == state["refs"]["head_sha"] and not state.get("worktree")):
+        return "head"
+    return "base" if _revision(state, ref) == state["refs"]["base_sha"] else ""
+
+
 def file_item(out: Path, path: str, ref: str, transport: Transport | None, project: str | None = None) -> str:
     """A whole file with line numbers. At head it counts as reading the file once it was printed."""
     state = load(out)
     text = file_text(out, path, ref, transport, project)
     numbered = "\n".join(f"{n}: {line}" for n, line in enumerate(lines_of(text), 1))
-    keys = []
-    if not project and (ref == "head" or (_revision(state, ref) == state["refs"]["head_sha"] and not state.get("worktree"))):
+    side, keys = _side(state, ref, project), []
+    if side == "head":
         keys = [text_key(path, text)] + [entry_keys(state, f)[1] for f in state["files"]
                                          if f["path"] == path and f["kind"] != "deleted"]
-    elif not project and _revision(state, ref) == state["refs"]["base_sha"]:
-        keys = [text_key(path, text, "base")]
-    return keyed(f"### {path} at {ref}\n{numbered}", *keys)
+    elif side:
+        keys = [text_key(path, text, side)]
+    item = keyed(f"### {path} at {ref}\n{numbered}", *keys)
+    if keys:
+        item.numbers = _file_numbers(keys[0], text)
+    return item
 
 
 def search_item(out: Path, term: str, ref: str, transport: Transport | None, project: str | None = None,
@@ -855,7 +915,18 @@ def search_item(out: Path, term: str, ref: str, transport: Transport | None, pro
     """Every hit for one term. A question on a term is allowed once its hits at head were printed."""
     hits = search(out, term, ref, transport, project)
     text = "\n".join(([f"### {term}"] if label else []) + hits)
-    return keyed(text, *([search_key(load(out), term)] if ref == "head" and not project else []))
+    state = load(out)
+    item = keyed(text, *([search_key(state, term)] if ref == "head" and not project else []))
+    side = _side(state, ref, project)
+    numbers, at = {}, 1 if label else 0
+    for hit in hits:
+        place = HIT.match(hit)
+        for offset in range(hit.count("\n") + 1):  # one hit of the server can hold several lines
+            if place and side:
+                numbers[at] = [(hit_source(state, side, place[1]), int(place[2]) + offset)]
+            at += 1
+    item.numbers = numbers
+    return item
 
 
 def _revision(state: dict, ref: str) -> str:
