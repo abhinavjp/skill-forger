@@ -469,6 +469,57 @@ class Stated(Command):
 
         self.fake.request = request
 
+    def jobs(self, listing, trace=None, status="success"):
+        self.fake.info["head_pipeline"] = {"id": 3, "status": status, "sha": HEAD}
+
+        def answer(path, params):
+            if path.endswith("/pipelines/3/jobs"):
+                if isinstance(listing, Exception):
+                    raise listing
+                return json.dumps(listing).encode()
+            if path.endswith("/trace"):
+                if isinstance(trace, Exception):
+                    raise trace
+                return trace
+            return None
+
+        self.answer(answer)
+
+    LINT = [{"id": 1, "name": "lint", "status": "failed", "allow_failure": True}]
+
+    def test_an_unreadable_log_or_job_list_that_cannot_block_is_stated_only(self):
+        for listing, trace, words in ((self.LINT, gitlab.TransportError("gone", 404), "log of failed job lint"),
+                                      (gitlab.TransportError("no", 403), None, "jobs could not be listed")):
+            self.jobs(listing, trace)
+            self.take_cli()
+            verdict_, problems, result = self.judge()
+            self.assertEqual((verdict_, problems), ("approve", ""))
+            self.assertIn(words, result["coverage"])
+            self.assertNotIn("Review incomplete", [h["title"] for h in result["holds"]])
+
+    def test_the_log_of_a_failed_job_must_have_been_printed(self):
+        self.jobs(self.LINT, b"lint found: admin is everyone\n")
+        self.fake.info["description"] = "Rule. " * 150
+        self.take_cli("--brief", "--budget", 1000)  # the log is on a later page
+        problems = self.judge()[1]
+        self.assertIn("log of failed job lint was never printed", problems)
+        self.assertIn(f"snapshot.py log {self.out} 1", problems)
+        self.run_cli("diff", self.out)
+        self.run_cli("show", self.out, "--description")
+        self.run_cli("log", self.out, "1")
+        self.assertNotIn("failed job", self.judge()[1])
+
+    def test_a_generated_file_that_was_not_printed_is_stated_and_printing_it_clears_that(self):
+        self.fake.diffs = [{"old_path": "config/keys.map", "new_path": "config/keys.map",
+                            "diff": "@@ -1 +1,2 @@\n a: 1\n+admin: everyone\n"}]
+        self.take_cli()
+        verdict_, problems, result = self.judge()
+        self.assertEqual((verdict_, problems), ("approve", ""))
+        self.assertIn("config/keys.map", result["coverage"])
+        self.assertIn("not read", verdict.render(result))
+        self.run_cli("diff", self.out, "F1")
+        self.assertNotIn("keys.map", self.judge()[2]["coverage"])
+
     def test_every_cited_document_is_listed_and_an_unreadable_one_is_a_gap(self):
         names = [f"docs/d{n}.md" for n in range(12)]
         self.fake.info["description"] = "See " + " ".join(names) + " and docs/gone.md."

@@ -597,6 +597,9 @@ def evaluate(rounds: list, connect, reread: bool = False) -> tuple:
         if reason:
             result["approve_allowed"] = False
             result["approve_blockers"] = result["approve_blockers"] + [reason]
+        result["skipped"] = shown.skipped(out, state, " ".join(str(u) for u in batch.get("unread") or []))
+        if result["skipped"]:
+            result["coverage"] += "; not read: " + "; ".join(result["skipped"])
         for term, error in (facts.get("search_errors") or {}).items():
             result["coverage"] += f"; search {term!r} unavailable ({error})"
         results.append(result)

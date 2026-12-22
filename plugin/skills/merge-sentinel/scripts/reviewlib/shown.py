@@ -75,6 +75,11 @@ def missing(out: Path, state: dict, unread: str) -> list[str]:
         if (not entry["generated"] and entry["source"] != "unavailable" and entry["bytes"]
                 and entry["path"] not in unread and not _read(keys, state, entry)):
             need(f"F{entry['id']} {entry['path']}: its diff was", f"diff {out} F{entry['id']}", "it")
+    for job in state.get("jobs") or []:
+        if job["status"] != "failed" or not (Path(out) / "jobs" / f"{job['id']}.log").exists():
+            continue
+        if snapshot.log_key(job, snapshot.log_text(out, job["id"])) not in keys and str(job["name"]) not in unread:
+            need(f"the log of failed job {job['name']} was", f"log {out} {job['id']}", "it")
     guessed = [e for e in state["files"] if e["generated"] and e["source"] != "unavailable" and e["bytes"]
                and not snapshot.SURELY_GENERATED.search(e["path"]) and not _listed(e["path"], unread)
                and not _read(keys, state, e)]
@@ -90,4 +95,18 @@ def missing(out: Path, state: dict, unread: str) -> list[str]:
         need(f"discussions {', '.join(threads)} were", f"threads {out} {' '.join(threads)}", "them")
     if state["policy"] and snapshot.policy_key(out) not in keys and "policy" not in unread:
         need("the project policy was", f"show {out} --policy", '"policy"')
+    return found
+
+
+def skipped(out: Path, state: dict, unread: str) -> list[str]:
+    """What the result goes without and may: stated in the block, and it blocks nothing."""
+    keys = seen(out)
+    paths = [e["path"] for e in state["files"]
+             if e["generated"] and e["source"] != "unavailable" and e["bytes"]
+             and snapshot.SURELY_GENERATED.search(e["path"]) and not _listed(e["path"], unread)
+             and not _read(keys, state, e)]
+    found = list(state.get("notes") or [])
+    if paths:
+        more = f" and {len(paths) - 8} more" if len(paths) > 8 else ""
+        found.append(f"generated or lock files, diff not printed: {', '.join(paths[:8])}{more}")
     return found

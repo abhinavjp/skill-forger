@@ -131,7 +131,7 @@ def main(argv: list[str] | None = None) -> int:
             state = snapshot.load(out)
             command = _command(args)
             if args.command == "log":
-                items = [snapshot.log_text(out, args.job)]
+                items = [snapshot.log_item(out, args.job)]
             elif args.command == "find":
                 items = [line for term in args.term
                          for line in snapshot.find_projects(out, term, _connection(args, state))]

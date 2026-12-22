@@ -98,6 +98,10 @@ def description_key(state: dict) -> str:
     return "description:" + _hash(state["description"])
 
 
+def log_key(job: dict, text: str) -> str:
+    return f"log:{_hash(text)}:{job.get('name')}"
+
+
 def policy_key(out: Path) -> str:
     path = Path(out) / "policy.md"
     return "policy:" + _hash(_read(path) if path.exists() else "")
@@ -341,7 +345,7 @@ def fetch(transport: Transport, mr: str, out: Path, policy_path: str = "") -> di
     if expected != str(len(files)):
         problems.append(f"provider reports {expected or 'no'} changed files, fetched {len(files)}")
 
-    jobs, traces, unread_jobs = _jobs(transport, project, (info.get("head_pipeline") or {}).get("id"))
+    jobs, traces, unread_jobs, notes = _jobs(transport, project, info.get("head_pipeline") or {})
     problems += unread_jobs
     target = info.get("target_branch", "")
     command = f"--mr {_quoted(project + '!' + iid)} --host {transport.host}" + (
@@ -368,7 +372,7 @@ def fetch(transport: Transport, mr: str, out: Path, policy_path: str = "") -> di
         "files": files, "jobs": jobs,
         "threads": [dict({k: v for k, v in t.items() if k != "text"}, bytes=len(t["text"]),
                          hash=_hash(t["text"] + str(t["resolved"]))) for t in threads],
-        "complete": not problems, "problems": problems, "policy": bool(policy),
+        "complete": not problems, "problems": problems, "notes": notes, "policy": bool(policy),
         "policy_source": policy_source, "gates": gates,
     }
     _store(out, state, diffs, {t["id"]: t["text"] for t in threads}, policy or "",
@@ -379,24 +383,34 @@ def fetch(transport: Transport, mr: str, out: Path, policy_path: str = "") -> di
     return previous
 
 
-def _jobs(transport: Transport, project: str, pipeline_id) -> tuple[list[dict], dict[int, str], list[str]]:
-    """Jobs of the head pipeline, the log of each failed one, and what could not be read."""
-    if not pipeline_id:
-        return [], {}, []
-    jobs, traces, problems = [], {}, []
+def _jobs(transport: Transport, project: str, pipeline: dict) -> tuple[list[dict], dict[int, str], list, list]:
+    """Jobs of the head pipeline, the log of each failed one, and what could not be read.
+
+    What could not be read is a problem, or only a note where it cannot change whether the pipeline passed.
+    """
+    jobs, traces, problems, notes = [], {}, [], []
+    if not pipeline.get("id"):
+        return jobs, traces, problems, notes
     try:
-        listed = transport.pages(f"projects/{_project(project)}/pipelines/{int(pipeline_id)}/jobs")
+        listed = transport.pages(f"projects/{_project(project)}/pipelines/{int(pipeline['id'])}/jobs")
     except (TransportError, ValueError) as error:
-        return [], {}, [f"the pipeline's jobs could not be listed ({error})"]
+        passed = pipeline.get("status") == "success"
+        (notes if passed else problems).append(f"the pipeline's jobs could not be listed ({error})"
+                                               + ("; the pipeline passed" if passed else ""))
+        return jobs, traces, problems, notes
     for job in listed:
-        jobs.append({"id": int(job["id"]), "name": job.get("name"), "status": job.get("status")})
+        allowed = job.get("allow_failure") is True
+        jobs.append({"id": int(job["id"]), "name": job.get("name"), "status": job.get("status"),
+                     "allow_failure": allowed})
         if job.get("status") == "failed":
             try:
                 data = transport.get_bytes(f"projects/{_project(project)}/jobs/{int(job['id'])}/trace")
                 traces[int(job["id"])] = data.decode("utf-8", "replace")
             except TransportError as error:
-                problems.append(f"the log of failed job {job.get('name')} could not be read ({error.status or error})")
-    return jobs, traces, problems
+                (notes if allowed else problems).append(
+                    f"the log of failed job {job.get('name')}{' (allowed to fail)' if allowed else ''} "
+                    f"could not be read ({error.status or error})")
+    return jobs, traces, problems, notes
 
 
 def log_text(out: Path, job: str) -> str:
@@ -409,6 +423,12 @@ def log_text(out: Path, job: str) -> str:
 LOG_TAIL = 30
 
 
+def log_item(out: Path, job: str) -> str:
+    text = log_text(out, job)
+    found = next((j for j in load(out).get("jobs") or [] if j["id"] == int(job)), {})
+    return keyed(text, log_key(found, text))
+
+
 def _job_items(out: Path, state: dict) -> list[str]:
     jobs = state.get("jobs") or []
     if not jobs:
@@ -416,11 +436,12 @@ def _job_items(out: Path, state: dict) -> list[str]:
     items = ["Jobs: " + ", ".join(f"{j['name']} {j['status']}" for j in jobs)]
     for job in jobs:
         if job["status"] == "failed" and (Path(out) / "jobs" / f"{job['id']}.log").exists():
-            lines = lines_of(log_text(out, job["id"]))
+            text = log_text(out, job["id"])
+            lines = lines_of(text)
             head = f"--- log of failed job {job['name']}"
             if len(lines) > LOG_TAIL:
                 head += f" (last {LOG_TAIL} of {len(lines)} lines; all: log <dir> {job['id']})"
-            items.append(head + "\n" + "\n".join(lines[-LOG_TAIL:]))
+            items.append(keyed(head + "\n" + "\n".join(lines[-LOG_TAIL:]), log_key(job, text)))
     return items
 
 
@@ -666,6 +687,8 @@ def index(out: Path, full: bool = False) -> list[str]:
     items.append("Commits:\n" + "\n".join(state["commits"]))
     status = "complete" if state["complete"] else "INCOMPLETE: " + "; ".join(state["problems"])
     items.append(f"Changed files: {len(state['files'])}, evidence {status}")
+    if state.get("notes"):
+        items.append("Not read, and it does not block: " + "; ".join(state["notes"]))
     items.extend(_file_line(f) for f in state["files"])
     from . import sources
     items.extend(sources.index_items(out))

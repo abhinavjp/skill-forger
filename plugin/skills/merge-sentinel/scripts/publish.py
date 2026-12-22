@@ -132,6 +132,7 @@ def summary_body(summary: object, batch: dict, head: str) -> str:
     if said:
         raise ValidationError(f'"{said}" contradicts the computed result (not ready to merge); remove it')
     lists = (("Fixed since last review", extra.get("fixed")), ("Not reviewed", batch.get("unread")),
+             ("Not read, not blocking", result.get("skipped")),
              ("Notes", extra.get("notes")))
     for label, values in lists:
         if values:
