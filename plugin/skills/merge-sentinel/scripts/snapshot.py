@@ -94,6 +94,8 @@ def main(argv: list[str] | None = None) -> int:
             for out, _ in targets:
                 usages.collect(out, None if args.local else transport)
                 sources.collect(out, None if args.local else transport)
+            for out, _ in targets:
+                snapshot.finish(out)
             items = []
             for out, previous in targets:
                 items.append(f"===== snapshot {out}")

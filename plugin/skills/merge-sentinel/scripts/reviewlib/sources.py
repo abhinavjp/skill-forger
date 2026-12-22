@@ -12,6 +12,7 @@ from pathlib import Path
 
 from . import snapshot
 from .gitlab import TransportError
+from .models import atomic_write_json
 
 MAX_FILES = 15  # changed files whose own text is scanned for citations
 MAX_SOURCES = 8
@@ -99,27 +100,25 @@ def collect(out: Path, transport) -> None:
         shown += len(text) if inline else 0
         sources.append({"id": f"S{number}", "path": path, "cited_by": sorted(set(where))[:3], "chars": len(text),
                         "inline": inline})
-    try:
-        (Path(out) / "sources.json").write_text(json.dumps({"sources": sources, "refs": refs}, indent=1),
-                                                encoding="utf-8")
-    except OSError:
-        pass
+    save(out, sources, refs)
+
+
+def save(out: Path, sources: list, refs: list) -> None:
+    """Without this file no result is given, so a failed write is an error."""
+    atomic_write_json(Path(out) / "sources.json",
+                      {"schema_version": snapshot.RECORDS, "sources": sources, "refs": refs})
+
+
+def _stored(out: Path, name: str) -> list:
+    return (snapshot.record_file(Path(out) / "sources.json") or {}).get(name) or []
 
 
 def load(out: Path) -> list[dict]:
-    path = Path(out) / "sources.json"
-    try:
-        return json.loads(path.read_text(encoding="utf-8")).get("sources") or []
-    except (OSError, ValueError):
-        return []
+    return _stored(out, "sources")
 
 
 def references(out: Path) -> list[dict]:
-    path = Path(out) / "sources.json"
-    try:
-        return json.loads(path.read_text(encoding="utf-8")).get("refs") or []
-    except (OSError, ValueError):
-        return []
+    return _stored(out, "refs")
 
 
 def read_paths(out: Path) -> set[str]:

@@ -498,7 +498,7 @@ def evaluate(rounds: list, connect, reread: bool = False) -> tuple:
     for batch in rounds:
         out = Path(str(batch.get("snapshot") or ""))
         try:
-            state = snapshot.load(out)
+            state = snapshot.load_finished(out)
         except snapshot.SnapshotError as error:
             problems.append(f"{out}: {error}")
             continue

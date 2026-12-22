@@ -220,6 +220,7 @@ class SearchBeforeAsking(Base):
         self.git("add", "-A")
         self.git("commit", "-qm", "two")
         snapshot.fetch_local(str(self.repo), "base", "HEAD", self.out)
+        self.finished(self.out)
 
     def evaluate(self, *items):
         return verdict.evaluate([{"snapshot": str(self.out), "relies_on": [], "items": list(items)}], lambda state: None)
@@ -429,6 +430,7 @@ class PublishCommand(Base):
     def test_several_merge_requests_need_a_stated_merge_order(self):
         other = self.root / "other"
         snapshot.fetch(self.fake, "group/app!6", other)
+        self.finished(other)
         rounds = [{"snapshot": str(self.out), "relies_on": [], "items": []}, {"snapshot": str(other), "relies_on": [], "items": []}]
         status, text = self.run_main({"rounds": rounds})
         self.assertEqual(status, 2)
@@ -448,6 +450,7 @@ class PublishCommand(Base):
     def test_rounds_are_one_group_and_the_block_comes_first(self):
         other = self.root / "other"
         snapshot.fetch(self.fake, "group/app!6", other)
+        self.finished(other)
         dependency = {"type": "dependency", "mr": "group/lib!7", "why": "calls lib's parse()"}
         status, text = self.run_main({"rounds": [
             {"snapshot": str(self.out), "relies_on": [], "items": []},

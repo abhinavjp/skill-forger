@@ -6,6 +6,7 @@ content under review.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -86,7 +87,10 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 class Transport:
     def get_json(self, path: str, params: dict[str, object] | None = None):
-        return json.loads(self.request("GET", path, params).decode("utf-8"))
+        try:
+            return json.loads(self.request("GET", path, params).decode("utf-8"))
+        except ValueError:  # a sign-in or proxy page instead of the answer
+            raise TransportError(f"GET {path}: the answer is not JSON")
 
     def get_bytes(self, path: str, params: dict[str, object] | None = None) -> bytes:
         return self.request("GET", path, params)
@@ -133,7 +137,7 @@ class RestTransport(Transport):
                 return response.read()
         except urllib.error.HTTPError as error:
             raise TransportError(f"{method} {path}: HTTP {error.code}", error.code, error.code >= 500)
-        except (urllib.error.URLError, OSError) as error:
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as error:
             raise TransportError(f"{method} {path}: {getattr(error, 'reason', error)}", 0, method != "GET")
 
 

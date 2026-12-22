@@ -20,7 +20,7 @@ sys.path.insert(0, str(SCRIPTS))
 import publish  # noqa: E402
 import snapshot as cli  # noqa: E402
 import validate_publication as guard  # noqa: E402
-from reviewlib import gitlab, snapshot, usages  # noqa: E402
+from reviewlib import gitlab, snapshot, sources, usages  # noqa: E402
 from reviewlib.models import LockedError, ValidationError  # noqa: E402
 
 HEAD, BASE = "h" * 40, "b" * 40
@@ -96,7 +96,13 @@ class Base(unittest.TestCase):
 
     def take(self, fake):
         snapshot.fetch(fake, "group/app!5", self.out)
-        return snapshot.load(self.out)
+        return self.finished(self.out)
+
+    def finished(self, out):
+        """The rest of what the take command does after a fetch, without looking for sources."""
+        sources.save(out, [], [])
+        snapshot.finish(out)
+        return snapshot.load(out)
 
     def grant(self, *operations, **extra):
         ledger = guard._load_ledger(self.ledger)
