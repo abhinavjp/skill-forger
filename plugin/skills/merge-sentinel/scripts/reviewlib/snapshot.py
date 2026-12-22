@@ -9,6 +9,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
+import os
 import re
 import subprocess
 import urllib.parse
@@ -135,16 +136,24 @@ def _split_mr(value: str) -> tuple[str, str]:
     return found.group(1), found.group(2)
 
 
-def _raw_file(transport: Transport, project: str, path: str, ref: str) -> str | None:
-    """File text at ref; "" when absent there, None when binary or unreadable."""
+ABSENT = Item("")  # not there at that revision; an empty file is another ""
+
+
+def _raw_bytes(transport: Transport, project: str, path: str, ref: str):
+    """File content at ref, ABSENT when it is not there, None when it could not be read."""
     try:
-        data = transport.get_bytes(
+        return transport.get_bytes(
             f"projects/{_project(project)}/repository/files/{urllib.parse.quote(path, safe='')}/raw", {"ref": ref})
     except TransportError as error:
-        return "" if error.status == 404 else None
-    if b"\0" in data:
-        return None
-    return data.decode("utf-8", "replace")
+        return ABSENT if error.status == 404 else None
+
+
+def _raw_file(transport: Transport, project: str, path: str, ref: str) -> str | None:
+    """File text at ref; ABSENT (which is empty) when not there, None when binary or unreadable."""
+    data = _raw_bytes(transport, project, path, ref)
+    if data is None or data is ABSENT:
+        return data
+    return None if b"\0" in data else data.decode("utf-8", "replace")
 
 
 def lines_of(text: str) -> list[str]:
@@ -158,27 +167,58 @@ def _computed_diff(old: str, new: str) -> str:
     return "\n".join(lines[2:]) + ("\n" if len(lines) > 2 else "")
 
 
+BINARY = re.compile(r"\s*Binary files .* differ\s*")
+
+
+def _entry(kind: str, old: str, new: str, diff: str, source: str, why: str, modes: list, unread: str,
+           generated: bool = False) -> dict:
+    """One changed file. why says what is missing when there is no diff; unread then names the unseen content."""
+    added, removed, hunks = _count(diff)
+    mode = " -> ".join(modes) if len(modes) == 2 and modes[0] != modes[1] and all(m.strip("0") for m in modes) else ""
+    if not diff and source != "unavailable" and kind == "modified" and not mode:
+        source, why = "unavailable", "it is listed as changed, but both revisions are equal"
+    return {"path": new, "old_path": old, "kind": kind, "added": added, "removed": removed, "hunks": hunks,
+            "bytes": len(diff), "source": source, "why": why, "mode": mode,
+            "hash": _hash(kind + old + new + diff + mode + (unread if source == "unavailable" else "")),
+            "generated": bool(generated or GENERATED.search(new))}
+
+
+def _both(transport, project, refs, kind, old, new) -> tuple[str, str, str]:
+    """(diff, source, why) from the two revisions, for a change that came without a diff."""
+    sides = []
+    for ref, path, needed in (("base", old, kind != "added"), ("head", new, kind != "deleted")):
+        text = _raw_file(transport, project, path, refs[ref + "_sha"]) if needed else ""
+        if text is ABSENT:
+            return "", "unavailable", f"{path} is absent at {ref}, although the change is listed as {kind}"
+        if text is None:
+            return "", "unavailable", f"binary or unreadable at {ref}"
+        sides.append(text)
+    return _computed_diff(*sides), "computed", ""
+
+
 def _diff_entry(transport, project, refs, item) -> tuple[dict, str]:
     old, new = item.get("old_path") or item["new_path"], item.get("new_path") or item["old_path"]
     kind = ("added" if item.get("new_file") else "deleted" if item.get("deleted_file")
             else "renamed" if item.get("renamed_file") else "modified")
-    diff = item.get("diff") or ""
-    source = "api"
-    pure_rename = kind == "renamed" and not diff and not item.get("collapsed") and not item.get("too_large")
-    if item.get("collapsed") or item.get("too_large") or (not diff and not pure_rename):
-        before = "" if kind == "added" else _raw_file(transport, project, old, refs["base_sha"])
-        after = "" if kind == "deleted" else _raw_file(transport, project, new, refs["head_sha"])
-        if before is None or after is None:
-            diff, source = "", "unavailable"
-        else:
-            diff, source = _computed_diff(before, after), "computed"
-    added, removed, hunks = _count(diff)
-    entry = {"path": new, "old_path": old, "kind": kind, "added": added, "removed": removed, "hunks": hunks,
-             "bytes": len(diff), "source": source, "hash": _hash(kind + old + new + diff),
-             "generated": bool(item.get("generated_file") or GENERATED.search(new))}
-    if source == "unavailable":
-        entry["hash"] = _hash(kind + old + new + refs["head_sha"])
-    return entry, diff
+    diff, source, why = item.get("diff") or "", "api", ""
+    if BINARY.fullmatch(diff):
+        diff, source, why = "", "unavailable", "binary"
+    elif item.get("collapsed") or item.get("too_large") or not diff:
+        same = None
+        if kind == "renamed":  # no diff should mean the same content; look, since it may also mean a lost diff
+            same = _raw_bytes(transport, project, old, refs["base_sha"])
+        if not same or same != _raw_bytes(transport, project, new, refs["head_sha"]):
+            diff, source, why = _both(transport, project, refs, kind, old, new)
+    modes = [str(item.get(side) or "") for side in ("a_mode", "b_mode")]
+    return _entry(kind, old, new, diff, source, why, modes, refs["head_sha"], item.get("generated_file")), diff
+
+
+def _unread(entry: dict, item: dict, diff: str) -> list[str]:
+    """What about this file cannot be reviewed from here."""
+    found = [f"{entry['path']} was not reviewed, it is {opaque(item, diff)}"] if opaque(item, diff) else []
+    if entry["source"] == "unavailable":
+        found.append(f"no diff for {entry['path']} ({entry['why']})")
+    return found
 
 
 def _thread(discussion: dict) -> dict:
@@ -216,10 +256,10 @@ def fetch(transport: Transport, mr: str, out: Path) -> dict:
         discussions = transport.pages(base + "/discussions")
         commits = transport.pages(base + "/commits")
         after = transport.get_json(base)
-        if (after.get("diff_refs") or {}).get("head_sha") == refs["head_sha"]:
+        if after.get("diff_refs") == refs and after.get("target_branch") == info.get("target_branch"):
             break
         if attempt == 2:
-            raise SnapshotError("the head keeps moving; snapshot again when it settles")
+            raise SnapshotError("the head or base keeps moving; snapshot again when it settles")
     info = after
     problems: list[str] = []
     try:
@@ -234,15 +274,13 @@ def fetch(transport: Transport, mr: str, out: Path) -> dict:
         entry["id"] = len(files) + 1
         files.append(entry)
         diffs.append(diff)
-        if opaque(item, diff):
-            problems.append(f"{entry['path']} was not reviewed, it is {opaque(item, diff)}")
-        if entry["source"] == "unavailable":
-            problems.append(f"no diff for {entry['path']} (binary or unreadable)")
+        problems.extend(_unread(entry, item, diff))
     expected = str(info.get("changes_count") or "")
     if expected != str(len(files)):
         problems.append(f"provider reports {expected or 'no'} changed files, fetched {len(files)}")
 
-    jobs, traces = _jobs(transport, project, (info.get("head_pipeline") or {}).get("id"))
+    jobs, traces, unread_jobs = _jobs(transport, project, (info.get("head_pipeline") or {}).get("id"))
+    problems += unread_jobs
     target = info.get("target_branch", "")
     policy = _raw_file(transport, project, ".merge-sentinel/policy.md", target) if target else ""
     if policy is None:
@@ -274,20 +312,24 @@ def fetch(transport: Transport, mr: str, out: Path) -> dict:
     return previous
 
 
-def _jobs(transport: Transport, project: str, pipeline_id) -> tuple[list[dict], dict[int, str]]:
-    """Jobs of the head pipeline, with the log of each failed one."""
+def _jobs(transport: Transport, project: str, pipeline_id) -> tuple[list[dict], dict[int, str], list[str]]:
+    """Jobs of the head pipeline, the log of each failed one, and what could not be read."""
     if not pipeline_id:
-        return [], {}
-    jobs, traces = [], {}
+        return [], {}, []
+    jobs, traces, problems = [], {}, []
     try:
-        for job in transport.pages(f"projects/{_project(project)}/pipelines/{int(pipeline_id)}/jobs"):
-            jobs.append({"id": int(job["id"]), "name": job.get("name"), "status": job.get("status")})
-            if job.get("status") == "failed":
+        listed = transport.pages(f"projects/{_project(project)}/pipelines/{int(pipeline_id)}/jobs")
+    except (TransportError, ValueError) as error:
+        return [], {}, [f"the pipeline's jobs could not be listed ({error})"]
+    for job in listed:
+        jobs.append({"id": int(job["id"]), "name": job.get("name"), "status": job.get("status")})
+        if job.get("status") == "failed":
+            try:
                 data = transport.get_bytes(f"projects/{_project(project)}/jobs/{int(job['id'])}/trace")
                 traces[int(job["id"])] = data.decode("utf-8", "replace")
-    except (TransportError, ValueError, KeyError):
-        jobs.append({"id": 0, "name": "job list or log unavailable", "status": "unknown"})
-    return jobs, traces
+            except TransportError as error:
+                problems.append(f"the log of failed job {job.get('name')} could not be read ({error.status or error})")
+    return jobs, traces, problems
 
 
 def log_text(out: Path, job: str) -> str:
@@ -380,6 +422,9 @@ def _store(out: Path, state: dict, diffs: list, threads: dict, policy: str, raw:
     _json(out / "snapshot.json", state)
 
 
+PLAIN = ("--no-color", "--no-ext-diff", "--no-textconv")  # the user's own git settings must not change the evidence
+
+
 def _git(repo: str, *args: str) -> str:
     done = subprocess.run(["git", "-C", repo, "--literal-pathspecs", "-c", "core.quotepath=false", *args], capture_output=True, timeout=300)
     if done.returncode:
@@ -394,8 +439,15 @@ def fetch_local(repo: str, base: str, head: str | None, out: Path) -> dict | Non
     merge_base = _git(repo, "merge-base", base, head or "HEAD").strip()
     span = [merge_base] + ([head] if head else [])
     previous = _previous(out, mode="local", repo=str(Path(repo).resolve()))
-    status = _git(repo, "diff", "--name-status", "-M", "-z", *span).split("\0")
-    files, diffs, position = [], [], 0
+    status = _git(repo, "diff", *PLAIN, "--name-status", "-M", "-z", *span).split("\0")
+    files, diffs, problems, position = [], [], [], 0
+
+    def add(entry: dict, diff: str, mode: str) -> None:
+        entry["id"] = len(files) + 1
+        files.append(entry)
+        diffs.append(diff)
+        problems.extend(_unread(entry, {"b_mode": mode}, diff))
+
     kinds = {"A": "added", "D": "deleted", "R": "renamed", "C": "added"}
     while position < len(status) - 1:
         code = status[position][0]
@@ -404,39 +456,36 @@ def fetch_local(repo: str, base: str, head: str | None, out: Path) -> dict | Non
         else:
             old = new = status[position + 1]
             position += 2
-        diff = _git(repo, "diff", "-M", *span, "--", *({old, new}))
-        binary = "\n@@" not in diff and "\nBinary files " in diff
-        content = diff if binary else ""  # names both blobs
-        diff = diff[diff.find("\n@@") + 1:] if "\n@@" in diff else ""
+        whole = _git(repo, "diff", *PLAIN, "--submodule=short", "-M", *span, "--", *({old, new}))
+        header, _, body = whole.partition("\n@@")
+        diff = "@@" + body if body else ""
         kind = kinds.get(code, "modified")
-        added, removed, hunks = _count(diff)
-        files.append({"id": len(files) + 1, "path": new, "old_path": old, "kind": kind, "added": added,
-                      "removed": removed, "hunks": hunks, "bytes": len(diff),
-                      "source": "unavailable" if binary else "git",
-                      "hash": _hash(kind + old + new + diff + content), "generated": bool(GENERATED.search(new))})
-        diffs.append(diff)
+        why = ""
+        if not diff and "\nBinary files " in whole:
+            why = "binary"
+        elif not diff and kind == "renamed" and "\nsimilarity index 100%" not in whole:
+            why = "git shows no diff for it"
+        found = dict(re.findall(r"(?m)^(old|new|deleted|new file) mode (\d{6})$", header))
+        modes = [found.get("old", ""), found.get("new", "")]
+        modes[1] = modes[1] or found.get("new file", "") or "".join(re.findall(r"(?m)^index \S+ (\d{6})$", header))
+        add(_entry(kind, old, new, diff, "unavailable" if why else "git", why, modes, whole), diff, modes[1])
     if not head:
         for new in filter(None, _git(repo, "ls-files", "--others", "--exclude-standard", "-z").split("\0")):
-            data = (Path(repo) / new).read_bytes()
-            binary = b"\0" in data
-            diff = "" if binary else _computed_diff("", data.decode("utf-8", "replace"))
-            added, removed, hunks = _count(diff)
-            files.append({"id": len(files) + 1, "path": new, "old_path": new, "kind": "untracked", "added": added,
-                          "removed": removed, "hunks": hunks, "bytes": len(diff),
-                          "source": "unavailable" if binary else "git",
-                          "hash": _hash(new + (diff or hashlib.sha256(data).hexdigest())), "generated": bool(GENERATED.search(new))})
-            diffs.append(diff)
+            path = Path(repo) / new
+            link = path.is_symlink()
+            data = os.readlink(path).encode() if link else path.read_bytes() if path.is_file() else None
+            why = "not a file" if data is None else "binary" if b"\0" in data else ""
+            diff = "" if why else _computed_diff("", data.decode("utf-8", "replace"))
+            add(_entry("untracked", new, new, diff, "unavailable" if why else "git", why, [],
+                       hashlib.sha256(data or b"").hexdigest()), diff, "120000" if link else "")
     head_sha = _git(repo, "rev-parse", head or "HEAD").strip()
-    try:
-        policy = _git(repo, "show", f"{base}:.merge-sentinel/policy.md")
-    except SnapshotError:
-        policy = ""
-    problems = [f"no diff for {f['path']} (binary)" for f in files if f["source"] == "unavailable"]
+    policy = ".merge-sentinel/policy.md"
+    policy = _git(repo, "show", *PLAIN, f"{base}:{policy}") if _git(repo, "ls-tree", base, "--", policy) else ""
     state = {"schema_version": SCHEMA, "mode": "local", "repo": str(Path(repo).resolve()), "host": "",
              "project": "", "iid": "", "description": "", "threads": [], "problems": problems, "complete": not problems,
              "refs": {"base_sha": merge_base, "start_sha": merge_base, "head_sha": head_sha},
              "worktree": not head, "files": files, "policy": bool(policy),
-             "commits": _git(repo, "log", "--oneline", f"{merge_base}..{head or 'HEAD'}").splitlines()}
+             "commits": _git(repo, "log", *PLAIN, "--oneline", f"{merge_base}..{head or 'HEAD'}").splitlines()}
     _store(out, state, diffs, {}, policy, {},
            f"--local --base {base}{' --head ' + head if head else ''} --repo {_quoted(state['repo'])}")
     return previous
@@ -490,6 +539,8 @@ def _file_line(entry: dict) -> str:
         flags.append("NO DIFF")
     if entry["kind"] == "renamed":
         flags.append(f"from {entry['old_path']}")
+    if entry["mode"]:
+        flags.append(f"mode {entry['mode']}")
     note = f"  [{'; '.join(flags)}]" if flags else ""
     return (f"F{entry['id']} {entry['kind'][0].upper()} +{entry['added']}/-{entry['removed']} "
             f"{entry['bytes']}c {entry['path']}{note}")
@@ -630,7 +681,9 @@ def diff_items(out: Path, names: list[str]) -> list[str]:
     state = load(out)
     items = []
     for entry in select_files(state, names):
-        body = diff_text(out, entry).rstrip("\n") or "(no text change)"
+        body = diff_text(out, entry).rstrip("\n") or (
+            f"(NOT READ: {entry['why']})" if entry["source"] == "unavailable"
+            else "(no text change)" if entry["kind"] in ("renamed", "modified") else "(empty file)")
         items.append(keyed(f"### {_file_line(entry)}\n{body}", entry_keys(state, entry)[0]))
     skipped = [f"F{f['id']} {f['path']}" for f in state["files"] if f["generated"]]
     if not names and skipped:
@@ -701,11 +754,11 @@ def file_text(out: Path, path: str, ref: str, transport: Transport | None, proje
     if cache.exists():
         return _read(cache).split("\n", 1)[1]
     if state["mode"] == "local":
-        text = _git(state["repo"], "show", f"{sha}:{path}")
+        text = _git(state["repo"], "show", *PLAIN, f"{sha}:{path}")
     else:
         text = _raw_file(transport, project or state["project"], path, sha)
-        if not text:
-            raise SnapshotError(f"{path} is absent, binary or unreadable at {ref}")
+        if text is ABSENT or text is None:
+            raise SnapshotError(f"{path} is {'absent' if text is ABSENT else 'binary or unreadable'} at {ref}")
     _write(cache, f"{ref} {path}\n{text}")
     return text
 
@@ -719,7 +772,7 @@ def search(out: Path, pattern: str, ref: str, transport: Transport | None, proje
     sha = _revision(state, ref)
     if state["mode"] == "local":
         target = ["--untracked"] if ref == "head" and state["worktree"] else [sha]
-        done = subprocess.run(["git", "-C", state["repo"], "grep", "-n", "-I", "-i", "-F", *([] if target != ["--untracked"] else target),
+        done = subprocess.run(["git", "-C", state["repo"], "grep", "--no-color", "-n", "-I", "-i", "-F", *([] if target != ["--untracked"] else target),
                                "-e", pattern, *(target if target != ["--untracked"] else [])],
                               capture_output=True, timeout=120)
         if done.returncode > 1:

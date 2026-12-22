@@ -288,5 +288,161 @@ class Printed(Command):
         self.assertNotEqual(*heads)
 
 
+class Retrieved(Command):
+    """A failed retrieval is a stated problem, never an empty or unchanged file."""
+
+    def change(self, **item):
+        base = {"old_path": "src/f0.py", "new_path": "src/f0.py", "diff": ""}
+        self.fake.diffs = [dict(base, **item)]
+        status, text, _ = self.take_cli()
+        self.assertEqual(status, 0)
+        return snapshot.load(self.out), text
+
+    def incomplete(self, state, words):
+        self.assertFalse(state["complete"])
+        self.assertIn(words, "; ".join(state["problems"]))
+        self.assertEqual(self.judge()[0], "incomplete")
+
+    def test_a_file_missing_where_the_change_needs_it_is_a_problem(self):
+        self.fake.raw[("src/f0.py", HEAD)] = b"a = 1\n"
+        self.incomplete(self.change()[0], "src/f0.py is absent at base")
+        self.fake.raw = {("src/f0.py", BASE): b"a = 1\n"}
+        self.incomplete(self.change(too_large=True)[0], "src/f0.py is absent at head")
+        self.fake.raw = {}
+        state, text = self.change(new_file=True)
+        self.incomplete(state, "src/f0.py is absent at head")
+        self.assertNotIn("(no text change)", text)
+        self.incomplete(self.change(deleted_file=True)[0], "src/f0.py is absent at base")
+
+    def test_equal_revisions_of_a_file_said_to_change_are_a_problem(self):
+        self.fake.raw = {("src/f0.py", BASE): b"a\n", ("src/f0.py", HEAD): b"a\n"}
+        self.incomplete(self.change()[0], "both revisions are equal")
+
+    def test_an_empty_file_and_a_mode_change_are_whole_evidence(self):
+        self.fake.raw = {("src/f0.py", HEAD): b""}
+        state, text = self.change(new_file=True, a_mode="0", b_mode="100644")
+        self.assertTrue(state["complete"])
+        self.assertIn("(empty file)", text)
+        self.fake.raw = {("src/f0.py", BASE): b"a\n", ("src/f0.py", HEAD): b"a\n"}
+        state, text = self.change(a_mode="100644", b_mode="100755")
+        self.assertTrue(state["complete"], state["problems"])
+        self.assertIn("mode 100644 -> 100755", text)
+
+    def test_a_rename_without_a_diff_is_checked(self):
+        names = {"old_path": "a.py", "new_path": "b.py", "renamed_file": True}
+        self.fake.raw = {("a.py", BASE): b"same\0", ("b.py", HEAD): b"same\0"}
+        self.assertTrue(self.change(**names)[0]["complete"])
+        self.fake.raw = {("a.py", BASE): b"one\n", ("b.py", HEAD): b"two\n"}
+        self.assertTrue(self.change(**names)[0]["complete"])
+        self.assertIn("+two", self.run_cli("diff", self.out)[1])
+
+    def test_the_words_binary_files_differ_are_not_a_diff(self):
+        self.incomplete(self.change(diff="Binary files a/src/f0.py and b/src/f0.py differ\n")[0], "binary")
+
+    def test_an_empty_file_can_be_read(self):
+        self.fake.raw[("src/empty.py", HEAD)] = b""
+        self.take_cli()
+        self.assertEqual(self.run_cli("file", self.out, "src/empty.py")[0], 0)
+
+    def test_one_unreadable_job_log_is_a_problem_and_hides_no_other_job(self):
+        self.fake.info["head_pipeline"] = {"id": 3, "status": "failed"}
+        real = self.fake.request
+
+        def request(method, path, params=None, body=None):
+            if path.endswith("/pipelines/3/jobs"):
+                return json.dumps([{"id": n, "name": f"job{n}", "status": "failed"} for n in (1, 2)]).encode()
+            if path.endswith("/jobs/1/trace"):
+                raise gitlab.TransportError("no", 403)
+            if path.endswith("/jobs/2/trace"):
+                return b"boom two"
+            return real(method, path, params, body)
+
+        self.fake.request = request
+        text = self.take_cli()[1]
+        self.assertIn("job1 failed, job2 failed", text)
+        self.assertIn("boom two", text)
+        self.incomplete(snapshot.load(self.out), "log of failed job job1")
+
+    def test_a_base_that_moves_while_fetching_is_fetched_again(self):
+        real, count = self.fake.request, []
+
+        def request(method, path, params=None, body=None):
+            data = real(method, path, params, body)
+            if path.endswith("/merge_requests/5"):
+                count.append(1)
+                if len(count) > 1:
+                    data = data.replace(BASE.encode(), b"e" * 40)
+            return data
+
+        self.fake.request = request
+        self.take_cli()
+        self.assertEqual(snapshot.load(self.out)["refs"]["base_sha"], "e" * 40)
+
+
+class LocalGit(Command):
+    def setUp(self):
+        super().setUp()
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        self.git("init", "-q")
+        self.put("a.py", "a = 1\n")
+        self.commit("one")
+        self.git("tag", "base")
+
+    def git(self, *args):
+        import subprocess
+        subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.test", *args],
+                       check=True, capture_output=True)
+
+    def put(self, name, text):
+        (self.repo / name).write_text(text, encoding="utf-8", newline="")
+
+    def commit(self, text):
+        self.git("add", "-A")
+        self.git("commit", "-qm", text)
+
+    def local(self, *head):
+        status, text, errors = self.run_cli("take", "--local", "--base", "base", *head, "--repo", self.repo,
+                                            "--out", self.out)
+        self.assertEqual(status, 0, errors)
+        return snapshot.load(self.out), text
+
+    def test_the_users_git_settings_do_not_change_the_evidence(self):
+        self.put("a.py", "a = 2\n")
+        self.commit("two")
+        for name, value in (("color.ui", "always"), ("color.diff", "always"), ("color.grep", "always"),
+                            ("diff.external", "true")):
+            self.git("config", name, value)
+        state, text = self.local("--head", "HEAD")
+        self.assertIn("+a = 2", text)
+        self.assertTrue(state["complete"])
+        self.assertNotIn("\x1b", text + self.run_cli("search", self.out, "a = 2")[1])
+
+    def test_a_pointer_to_content_elsewhere_is_not_evidence(self):
+        self.put("t.bin", "version https://git-lfs.github.com/spec/v1\noid sha256:" + "a" * 64 + "\nsize 4096\n")
+        self.commit("two")
+        self.assertIn("Git LFS pointer", "; ".join(self.local("--head", "HEAD")[0]["problems"]))
+
+    def test_an_untracked_pointer_is_not_evidence_either(self):
+        self.put("t.bin", "version https://git-lfs.github.com/spec/v1\noid sha256:" + "a" * 64 + "\nsize 4096\n")
+        self.assertIn("Git LFS pointer", "; ".join(self.local()[0]["problems"]))
+
+    def test_renames_modes_and_empty_files(self):
+        self.git("mv", "a.py", "b.py")
+        self.put("empty.py", "")
+        self.git("add", "-A")
+        self.git("update-index", "--chmod=+x", "empty.py")
+        self.git("commit", "-qm", "two")
+        state, text = self.local("--head", "HEAD")
+        self.assertTrue(state["complete"], state["problems"])
+        self.assertIn("(empty file)", text)
+        self.git("update-index", "--chmod=+x", "b.py")
+        self.git("commit", "-qm", "three")
+        self.git("tag", "-f", "base", "HEAD~1")
+        state, text = self.local("--head", "HEAD")
+        self.assertTrue(state["complete"], state["problems"])
+        self.assertIn("mode 100644 -> 100755", text)
+
+
 if __name__ == "__main__":
     unittest.main()
