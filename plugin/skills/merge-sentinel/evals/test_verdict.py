@@ -464,6 +464,7 @@ class PublishCommand(Base):
     def test_a_quick_action_in_a_later_round_stops_the_earlier_ones(self):
         other = self.root / "other"
         snapshot.fetch(self.fake, "group/app!6", other)
+        self.finished(other)
         self.grant("top-level-note")
         with mock.patch.object(sys, "stderr", io.StringIO()) as error:
             status, _ = self.run_main({"rounds": [
@@ -495,6 +496,7 @@ class PublishCommand(Base):
     def test_a_write_is_bound_to_what_was_reviewed(self):
         other = self.root / "other"
         snapshot.fetch(self.fake, "group/app!5", other)
+        self.finished(other)
         self.grant("top-level-note")
         note = {"snapshot": str(self.out), "head": HEAD, "relies_on": [], "items": [],
                 "operations": [{"kind": "top-level-note", "summary": True}]}
