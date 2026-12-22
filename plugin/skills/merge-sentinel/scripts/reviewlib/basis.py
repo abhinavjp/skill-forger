@@ -71,7 +71,8 @@ def _check(out: Path, state: dict, at: str, quote: str, transport) -> str:
     changed = {p for f in state["files"] for p in (f["path"], f["old_path"])}
     word = None if name in changed else re.fullmatch(r"(description|title|commit)s?(?:\s[^./\\]*)?", name, re.I)
     thread = None if name in changed else re.fullmatch(r"(?:thread )?T(\d+)", name, re.I)
-    if word or thread or name in ("policy", POLICY) and state["policy"]:
+    named = (state.get("policy_source") or {}).get("path", POLICY)
+    if word or thread or name in ("policy", named) and state["policy"]:
         if word:
             text = {"d": state.get("description") or "", "t": (state.get("mr") or {}).get("title") or "",
                     "c": "\n".join(state.get("commits") or [])}[name[0].lower()]

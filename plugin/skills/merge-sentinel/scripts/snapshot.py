@@ -2,6 +2,7 @@
 
     take    --mr GROUP/PROJECT!IID [--mr ...] [--host H] [--token-env NAME | --glab] [--out DIR] [--brief]
     take    --local --base REF [--head REF] [--repo PATH] [--out DIR]
+    take    ... --policy PATH        a review policy the user named: absolute is a local file, else target branch
     index   DIR... [--full]          reprint what take printed
     log     DIR JOB_ID               full log of a failed job
     find    DIR NAME                 projects, e.g. where a dependency lives
@@ -66,6 +67,8 @@ def main(argv: list[str] | None = None) -> int:
             command.add_argument("--base")
             command.add_argument("--head")
             command.add_argument("--repo", default=".")
+            command.add_argument("--policy", help="a review policy the user named: an absolute path is a local "
+                                 "file, a relative one is read from the target branch")
             command.add_argument("--out", type=Path, help="only to snapshot again into the same folder")
             continue
         if name == "index":
@@ -96,14 +99,14 @@ def main(argv: list[str] | None = None) -> int:
             if args.local:
                 if not args.base:
                     raise snapshot.SnapshotError("--local needs --base")
-                targets = [(args.out, snapshot.fetch_local(args.repo, args.base, args.head, args.out))]
+                targets = [(args.out, snapshot.fetch_local(args.repo, args.base, args.head, args.out, args.policy))]
             else:
                 if not args.mr:
                     raise snapshot.SnapshotError("name the merge request with --mr, or use --local")
                 transport, targets = _connection(args), []
                 for mr in args.mr:
                     out = args.out if len(args.mr) == 1 else args.out / re.sub(r"[^A-Za-z0-9.-]+", "_", mr)
-                    targets.append((out, snapshot.fetch(transport, mr, out)))
+                    targets.append((out, snapshot.fetch(transport, mr, out, args.policy)))
             for out, _ in targets:
                 usages.collect(out, None if args.local else transport)
                 sources.collect(out, None if args.local else transport)
