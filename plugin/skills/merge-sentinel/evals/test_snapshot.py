@@ -359,8 +359,10 @@ class Lifecycle(Base):
             self.round(fake, [], {"kind": "resolve", "thread": "T1"})
         with self.assertRaisesRegex(ValidationError, "still listed"):
             self.round(fake, [self.FINDING], resolve)
-        with self.assertRaisesRegex(ValidationError, "still listed"):  # reworded, same place
+        with self.assertRaisesRegex(ValidationError, "still listed.*remove this resolve"):  # reworded, same place
             self.round(fake, [dict(self.FINDING, title="Loop is unbounded")], resolve)
+        with self.assertRaisesRegex(ValidationError, "still listed"):  # same title, the code moved
+            self.round(fake, [dict(self.FINDING, line=10)], resolve)
         self.take(fake)
         later = {"id": 2, "body": "Still happens. Do not merge.", "author": {"username": "dev"}}
         fake.discussions[0]["notes"].append(later)

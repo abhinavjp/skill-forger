@@ -206,7 +206,7 @@ def _may_resolve(out: Path, request: dict, notes: list, items: list, me: str) ->
                 and isinstance(line, int) and at and abs(at - line) <= 2)
         if near or (title and title == _text(item.get("title")).lower()):
             raise ValidationError(f"{request['label']} refused: item {number} is this thread's finding, still "
-                                  "listed as open; drop the item if it is fixed or withdrawn")
+                                  "listed as open; remove this resolve and leave the thread open, or reply on it")
 
 
 def _digest(*parts: object) -> str:
