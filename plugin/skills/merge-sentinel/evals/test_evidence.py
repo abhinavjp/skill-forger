@@ -664,6 +664,15 @@ class Spaced(Command):
         self.assertIn(f'snapshot.py file {folder} "src/other file.py"', printed)
         self.assertNotRegex(printed, "snapshot.py \\w+ " + re.escape(str(self.out)))
 
+    def test_a_name_a_shell_would_expand_is_printed_literally(self):
+        self.fake.raw[("src/$id(x).py", HEAD)] = b"RATE = 12 per cent\n"
+        self.take_cli()
+        said = self.judge(relies_on=[{"fact": "f", "at": "src/$id(x).py:1", "quote": "RATE = 12"}])[1]
+        self.assertIn("'src/$id(x).py'", said)
+        self.assertNotIn('"src/$id(x).py"', said)
+        self.assertTrue(snapshot.quoted("it's $here").startswith("'it'"))
+        self.assertEqual(snapshot.quoted("it's here"), '"it\'s here"')
+
 
 class Quoted(Command):
     """A quote is evidence only at the side and line it names, in text the reviewer was shown."""

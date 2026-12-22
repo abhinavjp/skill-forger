@@ -460,8 +460,16 @@ def _job_items(out: Path, state: dict) -> list[str]:
 
 
 def quoted(value: object) -> str:
-    """An argument of a printed command, safe to paste where it has spaces or backslashes."""
-    return f'"{value}"' if re.search(r"[^\w./:@=!-]", str(value)) else str(value)
+    """An argument of a printed command. Names come from the change, so none may expand in a shell."""
+    text = str(value)
+    if not re.search(r"[^\w./:@=!-]", text):
+        return text
+    if not re.search(r'[$`"\u201c-\u201e]', text):
+        return f'"{text}"'
+    # POSIX cannot hold ' inside single quotes; PowerShell doubles it, and has curly ones too
+    if os.name != "nt":
+        return "'" + text.replace("'", "'\"'\"'") + "'"
+    return "'" + re.sub("['\u2018-\u201b]", lambda quote: quote[0] * 2, text) + "'"
 
 
 def _receipt(out: Path, finished: bool, command: str, policy: str | None = None) -> None:
