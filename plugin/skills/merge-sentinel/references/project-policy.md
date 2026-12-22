@@ -18,7 +18,7 @@ All are optional. Plain prose or lists under these headings:
 | `Publication` | Where and how to post: threads, summary, signature, language |
 | `Sources` | Other rule files to read, and when |
 
-`take` prints each list item of the two gate sections with an id, and the round answers it in `gates`: `state` and, for `met`, the fact or quote as `basis`. A merge gate that is not met holds the merge and approval; a delivery gate holds only delivery. A gate section without list items is one gate that no answer meets. With no delivery gate, delivery is "not assessed".
+`take` prints each list item of the two gate sections with an id, and the round answers it in `gates`: `state` and, for `met`, the fact or quote as `basis`. A merge gate that is not met holds the merge and approval; a delivery gate holds only delivery. Any heading that names gates counts. A gate section without list items, other text in one (a colon-ended lead-in aside), and a line such as `Merge gate: ...` elsewhere are each a gate that no answer meets. With no delivery gate, delivery is "not assessed".
 
 ## Precedence
 

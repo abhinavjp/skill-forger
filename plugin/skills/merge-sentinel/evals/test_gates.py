@@ -52,8 +52,8 @@ class Parser(unittest.TestCase):
         self.assertNotEqual(first["id"], policy.gates("## Merge gates\n- Tests pass on the branch\n")[0]["id"])
 
     def test_wrapped_and_nested_lines_belong_to_their_item(self):
-        text = "## Merge gates\nThe following hold:\n- One\n  - part\nlazy line\n\n  more\n\nA closing remark.\n- Two\n"
-        self.assertEqual(shape(text), [("merge", "One - part lazy line more"), ("merge", "Two")])
+        text = "## Merge gates\nThe following hold:\n\n- One\n  - part\nlazy line\n\n  more\n\n- Two\n---\n- Three\n* * *\n"
+        self.assertEqual(shape(text), [("merge", "One - part lazy line more"), ("merge", "Two"), ("merge", "Three")])
 
     def test_a_gate_section_without_list_items_is_one_gate_nobody_can_answer(self):
         for text in ("## Merge gates\nThe tests must pass.\n", "## Merge gates\n\n## Severity\n- x\n"):
@@ -65,6 +65,50 @@ class Parser(unittest.TestCase):
     def test_a_policy_without_gate_sections_states_no_gate(self):
         self.assertEqual(policy.gates("# Rules\n\n## Do not flag\n- Generated clients.\n"), [])
         self.assertEqual(policy.gates(""), [])
+
+    def test_text_in_a_gate_section_that_is_no_list_item_is_a_gate_nobody_can_answer(self):
+        for extra in ("\n{}\n", "\n{}\n---\n", "\n**{}**\n", "\n| Gate |\n|---|\n| {} |\n", "\n```\n{}\n```\n"):
+            text = "## Merge gates\n- a\n" + extra.format("A security sign-off is needed.")
+            listed = [(g["scope"], g["listed"]) for g in policy.gates(text)]
+            self.assertEqual(listed, [("merge", True), ("merge", False)], text)
+            self.assertIn("security sign-off", policy.gates(text)[1]["text"])
+        before = policy.gates("## Merge gates\nA security sign-off is needed.\n\n- a\n")
+        self.assertEqual([g["listed"] for g in before], [True, False])
+
+    def test_the_ways_a_gate_heading_is_written(self):
+        for heading in ("## 3. Merge gates", "## :lock: Merge gates", "## \U0001f512 Merge gates", "## Gates for merge",
+                        "## Merge gating", "## Merge-gates", "Merge gates\n-----------",
+                        "**Merge gates**", "__Merge gates:__", "Merge gates:", "Merge gates", "##Merge gates",
+                        "<h2>Merge gates</h2>", "## Gates", "## Required gates before merging"):
+            text = f"{heading}\n- CI green\n\n## Severity\n- x\n"
+            self.assertEqual(shape(text), [("merge", "CI green")], heading)
+        for heading in ("## Merge and delivery gates", "## Merge / Delivery gates", "**Delivery & merge gates**"):
+            self.assertEqual(shape(f"{heading}\n- a\n"), [("merge", "a"), ("delivery", "a")], heading)
+        self.assertEqual(shape("## Release gates\n- a\n"), [("delivery", "a")])
+        self.assertEqual(shape("## Delivery gates\n### Extra gates\n- a\n"), [("delivery", "a")])
+        self.assertEqual(shape("# Quality gates\n## Merge gates\n- a\n## Delivery gates\n- b\n"),
+                         [("merge", "a"), ("delivery", "b")])
+        self.assertEqual(shape("**Merge gates**\n- a\n\n**Severity**\n- x\n"), [("merge", "a")])
+        self.assertEqual(shape("Severity\n---\n- x\n"), [])
+        self.assertEqual(shape("## Merge gates\n- a\n\nSeverity\n---\n- x\n"), [("merge", "a")])
+
+    def test_a_gate_stated_outside_a_gate_section_holds(self):
+        for text in ("Merge gate: CI must pass.\n", "- Merge gates:\n  - CI green\n", "| Merge gate | CI green |\n",
+                     "> ## Merge gates\n> - CI green\n"):
+            listed = [(g["scope"], g["listed"]) for g in policy.gates("# Rules\n\n" + text)]
+            self.assertIn(("merge", False), listed, text)
+
+    def test_the_word_gate_in_prose_is_no_gate(self):
+        for text in ("# Rules\nDo not weaken a merge gate that CI already has.\n", "## API gateway\n- a\n",
+                     "## Do not flag\n- The gate in `merge_gate.py` is meant to be open.\n",
+                     "## Sources\nSee the delivery gates page for background.\n"):
+            self.assertEqual(policy.gates(text), [], text)
+
+    def test_a_comment_marker_in_the_text_hides_nothing(self):
+        text = "## Do not flag\n- The `<!--` marker\n\n## Merge gates\n- a\n\n## Sources\n- the `-->` marker\n"
+        self.assertEqual(shape(text), [("merge", "a")])
+        self.assertEqual(shape("<!--\n## Merge gates\n- old\n-->\n## Merge gates\n- a\n"), [("merge", "a")])
+        self.assertEqual(shape("```x``` is inline\n## Merge gates\n- a\n\n```\ncode\n```\n")[0], ("merge", "a"))
 
     def test_how_the_file_is_written_does_not_hide_a_gate(self):
         for text in ("\ufeff## Merge gates\r\n- a\r\n", "### **Merge Gates:**\n- a\n", "# Merge gate\n## Database\n- a\n",
@@ -338,7 +382,7 @@ class Unlisted(Reviewed):
     def test_no_answer_meets_a_gate_that_is_not_a_list_item(self):
         result = self.result(gates=self.answers("met"))
         self.assertEqual((result["merge"], result["approve_allowed"]), ("unknown", False))
-        self.assertIn("no list items", verdict.render(result))
+        self.assertIn("Not a list item", verdict.render(result))
 
 
 class Unreadable(Reviewed):
@@ -408,6 +452,17 @@ class Written(Reviewed):
         self.assertEqual((status, len(self.approvals())), (0, 1), text)
         self.assertIn("**Delivery: held**", self.notes()[0])
         self.assertIn(self.ids()[2], self.notes()[0])
+
+    def test_a_gate_written_another_way_still_refuses_approval(self):
+        for text in ("## 3. Merge gates\n- Sign-off.\n", "**Merge gates**\n- Sign-off.\n",
+                     "## Merge gates\n- CI green\n\nAlso a sign-off is needed.\n",
+                     "## Do not flag\n- `<!--`\n\n## Merge gates\n- Sign-off.\n\n- `-->`\n"):
+            status, _, errors = self.take_cli("--policy", self.local_policy(text))
+            self.assertEqual(status, 0, errors)
+            self.run_cli("show", self.out, "--policy")
+            status, printed = self.send()
+            self.assertEqual((status, self.approvals()), (2, []), text + printed)
+            self.assertIn("gate", printed)
 
     def test_a_changed_gate_answer_posts_a_new_summary_without_local_paths(self):
         note = [{"kind": "top-level-note", "summary": True}]

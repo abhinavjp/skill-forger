@@ -312,8 +312,8 @@ def _gates(state: dict, answers: dict) -> tuple:
         why = f"The policy requires: {text}."
         clear = f'Once it holds, answer gates "{gate["id"]}" as met with the fact that shows it.'
         if not gate["listed"]:
-            why = "The section has no list items, so its conditions cannot be checked."
-            clear = "Write each condition in that section of the policy as a list item, then take again."
+            why = f"{text}: its conditions cannot be checked."
+            clear = "Write each condition as a list item under a gates heading of the policy, then take again."
         elif not answer:
             why += " Not answered."
         elif said == "met":
