@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -336,6 +337,25 @@ class Unreadable(Reviewed):
         _, _, result = self.judge()
         self.assertEqual((result["merge"], result["delivery"], result["ready_to_merge"], result["approve_allowed"]),
                          ("unknown", "unknown", False, False))
+
+
+class LocalUnreadable(Gated):
+    def git(self, *args, data=None):
+        return subprocess.run(["git", "-C", str(self.root / "repo"), "-c", "user.email=a@b.c", "-c", "user.name=a", *args],
+                              input=data, check=True, capture_output=True).stdout
+
+    def test_a_default_policy_that_is_not_readable_text_is_not_no_policy(self):
+        (self.root / "repo").mkdir()
+        self.git("init", "-q")
+        for number, (mode, data) in enumerate((("100644", POLICY.encode("utf-16")), ("120000", b"../rules.md"))):
+            blob = self.git("hash-object", "-w", "--stdin", data=data).decode().strip()
+            self.git("update-index", "--add", "--cacheinfo", f"{mode},{blob},{DEFAULT}")
+            self.git("commit", "-qm", str(number))
+            out = self.root / f"out{number}"
+            snapshot.fetch_local(str(self.root / "repo"), "HEAD", "HEAD", out)
+            state = snapshot.load(out)
+            self.assertFalse(state["complete"], mode)
+            self.assertIn("the project policy could not be read", state["problems"], mode)
 
 
 class Written(Reviewed):

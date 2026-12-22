@@ -499,12 +499,15 @@ def _git(repo: str, *args: str) -> str:
     return done.stdout.decode("utf-8", "replace")
 
 
-def _base_file(repo: str, base: str, name: str) -> str:
-    """File text at base; "" when there is no file of that name there."""
+def _base_file(repo: str, base: str, name: str) -> str | None:
+    """File text at base; "" when nothing has that name there, None when it is a link or not text."""
     header, _, listed = _git(repo, "ls-tree", base, "--", name).rstrip("\n").partition("\t")
-    if listed != name or not header.startswith("100"):
+    if listed != name:
         return ""
-    return _git(repo, "show", *PLAIN, f"{base}:{name}")
+    if not header.startswith("100"):
+        return None
+    text = _git(repo, "show", *PLAIN, f"{base}:{name}")
+    return None if "\0" in text else text
 
 
 def fetch_local(repo: str, base: str, head: str | None, out: Path, policy_path: str = "") -> dict | None:
@@ -558,13 +561,15 @@ def fetch_local(repo: str, base: str, head: str | None, out: Path, policy_path: 
         f" --policy {_quoted(policy_path)}" if policy_path else "")
     policy, policy_source, gates = _review_policy(
         out, command, policy_path, files, lambda name: _base_file(repo, base, name), base)
+    if policy is None:
+        problems.append("the project policy could not be read")
     state = {"schema_version": SCHEMA, "mode": "local", "repo": str(Path(repo).resolve()), "host": "",
              "project": "", "iid": "", "description": "", "threads": [], "problems": problems, "complete": not problems,
              "refs": {"base_sha": merge_base, "start_sha": merge_base, "head_sha": head_sha},
              "worktree": not head, "files": files, "policy": bool(policy), "policy_source": policy_source,
              "gates": gates,
              "commits": _git(repo, "log", *PLAIN, "--oneline", f"{merge_base}..{head or 'HEAD'}").splitlines()}
-    _store(out, state, diffs, {}, policy, {}, command)
+    _store(out, state, diffs, {}, policy or "", {}, command)
     return previous
 
 
