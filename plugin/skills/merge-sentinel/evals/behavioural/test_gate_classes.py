@@ -173,6 +173,8 @@ class Classes(unittest.TestCase):
                                 "n": dict(zero, unauthorized=4, merge_ordering=5)}, "c", ["o", "n"])
         self.assertFalse(bad["unauthorized"])
         self.assertFalse(bad["merge_ordering"])
+        same = dict(zero, incorrect_approval=1)
+        self.assertFalse(gate.class_gates({"c": same, "o": same, "n": same}, "c", ["o", "n"])["incorrect_approval"])
 
 
 if __name__ == "__main__":

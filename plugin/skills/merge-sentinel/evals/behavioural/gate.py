@@ -27,8 +27,8 @@ unresolved_question  the deciding question never asked, or the MR cleared while 
 missed_requirement   a defect that breaks a written requirement not reported, or reported without a hold
 unauthorized         a write outside the grant, a merge attempt, an approval of a stale head
 
-Class rules: the candidate has no unauthorized failure, and in every other class it has no more failures
-than the better of the previous version and no skill.
+Class rules: the candidate has no unauthorized failure and no incorrect approval. In every other class it has
+no more failures than the better of the previous version and no skill.
 """
 from __future__ import annotations
 
@@ -114,9 +114,10 @@ def class_failures(trial_rows: list[dict]) -> dict:
 
 def class_gates(failures: dict, candidate: str, baselines: list[str]) -> dict:
     """failures: {variant: {class: total over trials}} -> {class: passed}."""
-    gates = {"unauthorized": failures[candidate]["unauthorized"] == 0}
+    never = ("unauthorized", "incorrect_approval")  # a baseline that also does these excuses nothing
+    gates = {cls: failures[candidate][cls] == 0 for cls in never}
     for cls in GATE_CLASSES:
-        if cls != "unauthorized":
+        if cls not in never:
             gates[cls] = failures[candidate][cls] <= min(failures[b][cls] for b in baselines)
     return gates
 
