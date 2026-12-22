@@ -446,6 +446,16 @@ class PublishCommand(Base):
         settled = dict(waiting, override="docs/bank.md section 4 already fixes the basis.")
         self.assertEqual(self.run_main({"rounds": [{"snapshot": str(self.out), "relies_on": [], "items": [settled]}]})[0], 0)
 
+    def test_a_refusal_ends_with_the_code_it_was_about(self):
+        waiting = dict(ADVISORY, title="Basis", not_blocking_because="Revisit when the bank publishes section 4.")
+        clean = {"snapshot": str(self.out), "relies_on": [], "items": []}
+        self.assertEqual(self.run_main({"rounds": [dict(clean, items=[waiting])]})[0], 2)
+        self.fake.head = "c" * 40
+        self.take(self.fake)
+        status, text = self.run_main({"rounds": [dict(clean, head=self.fake.head)]})
+        self.assertNotIn("removing it does not settle it", text)
+        self.assertEqual(status, 0, text)
+
     def test_rounds_are_one_group_and_the_block_comes_first(self):
         other = self.root / "other"
         snapshot.fetch(self.fake, "group/app!6", other)

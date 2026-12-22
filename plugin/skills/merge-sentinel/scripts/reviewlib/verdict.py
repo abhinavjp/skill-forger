@@ -488,12 +488,14 @@ def _open_merge_requests(out: Path, batch: dict) -> list[str]:
     return problems
 
 
-def _dropped(out: Path, items: list) -> list:
+def _dropped(out: Path, state: dict, items: list) -> list:
     """An item refused as possibly blocking must come back retyped or justified, never just disappear."""
     path = Path(out) / "refused.json"
+    version = snapshot.version(state)  # a refusal is about the code it was made on
     try:
-        before = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
-    except (OSError, ValueError):
+        kept = json.loads(path.read_text(encoding="utf-8"))
+        before = kept["titles"] if kept["version"] == version else []
+    except (OSError, ValueError, KeyError, TypeError):
         before = []
     items = [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
     present = {_text(i.get("title")) for i in items}
@@ -502,7 +504,8 @@ def _dropped(out: Path, items: list) -> list:
            and _text(i.get("title")) and _may_block("", i)]
     if now:
         try:
-            path.write_text(json.dumps(sorted(set(before) | set(now))), encoding="utf-8")
+            path.write_text(json.dumps({"version": version, "titles": sorted(set(before) | set(now))}),
+                            encoding="utf-8")
         except OSError:
             pass
     return [f'"{title}" was refused as possibly blocking, and removing it does not settle it. Keep that title and '
@@ -572,7 +575,7 @@ def evaluate(rounds: list, connect, reread: bool = False) -> tuple:
             problems.append(f"{out}: this snapshot was taken before policy gates were read; run take again")
             continue
         found = lint(batch.get("items"), state) + _other_head(batch, state) + _gate_problems(batch, state)
-        found += _dropped(out, batch.get("items"))
+        found += _dropped(out, state, batch.get("items"))
         found += _open_merge_requests(out, batch)
         unread = " ".join(str(u) for u in batch.get("unread") or [])
         found += shown.missing(out, state, unread)
