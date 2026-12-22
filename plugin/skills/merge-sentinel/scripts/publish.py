@@ -371,7 +371,7 @@ def plan(out: Path, state: dict, batch: dict) -> list[dict]:
             raise ValidationError(f'"{said}" contradicts the computed result (not ready to merge); remove it')
         request = {"kind": kind, "body": body, "thread": "", "position": None,
                    "distinct": bool(item.get("distinct")),
-                   "summary": kind == "top-level-note" and "summary" in item}
+                   "summary": kind == "top-level-note" and "summary" in item, "said": item.get("summary")}
         reason = _text(item.get("reason"))
         if kind == "resolve" and not reason:
             raise ValidationError('resolve needs "reason": what settles the thread')
@@ -614,17 +614,24 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failur
                 lines.append(f"skipped {request['label']}: {reason}")
         if not dry_run:
             atomic_write_json(ledger_path, ledger)
-    pending.sort(key=lambda r: r["kind"] == "approve")  # last, so that a failed write can hold it back
+    # The note reports what the other writes did; approval is last, so that a failed write can hold it back.
+    pending.sort(key=lambda r: (r["kind"] == "approve", r["summary"]))
     if dry_run:
         return lines + [f"would send {r['label']}" for r in pending], 0
 
     status = 0
+    resolved = {r["thread"]: all(n.get("resolved") for n in live.get(r["thread"]) or [] if n.get("resolvable"))
+                for r in planned if r["kind"] in ("resolve", "reopen")}
     for number, request in enumerate(pending):
         os.utime(run_lock)  # a long batch must not look abandoned
         if request["kind"] == "approve" and (status or after_failure):
             _record(ledger_path, request["key"], "failed", error="not sent")
             lines.append(f"NOT SENT {request['label']}: an earlier write failed; run the same command again")
             continue
+        if request["summary"] and resolved:
+            shared = batch["_result"]  # the block the run prints says the same as the note
+            shared.update(rules.after_resolving(shared, state, resolved))
+            request["body"] = summary_body(request["said"], batch, head)
         _record(ledger_path, request["key"], "attempted")
         try:
             remote_id = _write(transport, base, request, head)
@@ -643,6 +650,8 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failur
                 break
             continue
         _record(ledger_path, request["key"], "confirmed", remote_id, undoes=request["undoes"])
+        if request["kind"] in ("resolve", "reopen"):
+            resolved[request["thread"]] = request["kind"] == "resolve"
         lines.append(f"confirmed {request['label']} -> {remote_id}")
     return lines, status
 

@@ -438,6 +438,29 @@ class Lifecycle(Base):
         self.assertIn("already raised in open thread t1", lines[0])
         self.assertEqual(fake.writes, [])
 
+    def test_a_summary_does_not_count_a_thread_the_same_run_resolved(self):
+        for blocking, said in ((None, "**Merge: eligible**"), (False, "GitLab has not rechecked"),
+                               (True, "**Merge: eligible**")):
+            fake = Fake(notes=[self.thread()])
+            answer = fake.request
+
+            def request(method, path, params=None, body=None):
+                data = answer(method, path, params, body)
+                if method == "GET" and path.endswith("/approvals"):
+                    return b'{"approvals_left": 0}'
+                if method == "GET" and path.endswith("/merge_requests/5"):
+                    return json.dumps(dict(json.loads(data), blocking_discussions_resolved=blocking)).encode()
+                return data
+
+            fake.request = request
+            self.grant("resolve", "top-level-note")
+            self.round(fake, [], self.SUMMARY, {"kind": "resolve", "thread": "T1", "reason": "the loop now stops"})
+            self.assertIn("?resolved=true", fake.writes[0][0])  # sent before the note that reports it
+            body = self.note_body(fake)
+            self.assertNotIn("unresolved discussion", body)
+            self.assertIn(said, body, blocking)
+            self.ledger.unlink()
+
     def test_distinct_lets_a_new_defect_stand_beside_a_fixed_one(self):
         fixed = self.CODE[:2] + ["for x in range(3):"] + self.CODE[3:]
         new = dict(self.FINDING, line=4, title="File is never closed")

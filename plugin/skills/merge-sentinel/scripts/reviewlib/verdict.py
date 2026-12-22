@@ -265,9 +265,7 @@ def provider_holds(state: dict) -> list[dict]:
     open_threads = [t for t in state.get("threads") or []
                     if t.get("resolvable") and not t.get("resolved") and not t.get("system")]
     if blocking is False or (blocking is None and open_threads) or status == "discussions_not_resolved":
-        holds.append(_hold("merge", "held", f"{len(open_threads) or 'Some'} unresolved discussion"
-                           f"{'s' if len(open_threads) != 1 else ''}",
-                           "Open threads block merging.", "Resolve each thread once its point is settled."))
+        holds.append(_discussions_hold(len(open_threads)))
     if status == "not_approved" and isinstance(left, int) and left > 0:
         explained.add(status)
     if level == "unknown":
@@ -328,6 +326,39 @@ def _gates(state: dict, answers: dict) -> tuple:
     return holds, states
 
 
+def after_resolving(result: dict, state: dict, changed: dict) -> dict:
+    """The result once {thread id: resolved} is in: what GitLab said about discussions predates it."""
+    still_open = sum(1 for t in state.get("threads") or []
+                     if t.get("resolvable") and not changed.get(t["id"], t.get("resolved")) and not t.get("system"))
+    holds = [h for h in result["holds"] if not re.fullmatch(r"(\d+|Some) unresolved discussions?", h["title"])]
+    if not changed or (not still_open and len(holds) == len(result["holds"])):
+        return result
+    mr = state.get("mr") or {}
+    if still_open:
+        holds.append(_discussions_hold(still_open))
+    elif mr.get("blocking_discussions_resolved") is False or merge_status(mr)[1] == "discussions_not_resolved":
+        holds.append(_hold("merge", "unknown", "GitLab has not rechecked the merge status",
+                           "This review resolved the last open thread after GitLab answered.",
+                           "Check the merge request again."))
+    merge, delivery = _levels(holds, state)
+    ready = (result["code_verdict"] == "approve" and result["coverage"].startswith("complete")
+             and merge == "eligible" and state.get("mode") == "gitlab")
+    return dict(result, holds=holds, merge=merge, delivery=delivery, ready_to_merge=ready)
+
+
+def _discussions_hold(count: int) -> dict:
+    return _hold("merge", "held", f"{count or 'Some'} unresolved discussion{'s' if count != 1 else ''}",
+                 "Open threads block merging.", "Resolve each thread once its point is settled.")
+
+
+def _levels(holds: list, state: dict) -> tuple:
+    merge = max((h["level"] for h in holds if h["scope"] == "merge"), key=RANK.get, default="eligible")
+    delivery = max([merge] + [h["level"] for h in holds if h["scope"] == "delivery"], key=RANK.get)
+    if delivery == "eligible" and not any(g["scope"] == "delivery" for g in state.get("gates") or []):
+        delivery = "not assessed"  # no stated delivery gate: nothing here says it may be released
+    return merge, delivery
+
+
 def decide(state: dict, batch: dict, facts: dict) -> dict:
     """Code verdict, eligibility and holds, from typed items and facts only."""
     items = batch.get("items") or []
@@ -373,10 +404,7 @@ def decide(state: dict, batch: dict, facts: dict) -> dict:
     # Approval judges the code; only what the review itself found can refuse it.
     review_holds = [h for h in holds if h["scope"] == "merge"]
     holds.extend(provider_holds(state))
-    merge = max((h["level"] for h in holds if h["scope"] == "merge"), key=RANK.get, default="eligible")
-    delivery = max([merge] + [h["level"] for h in holds if h["scope"] == "delivery"], key=RANK.get)
-    if delivery == "eligible" and not any(scope == "delivery" for _, scope, _ in gate_states):
-        delivery = "not assessed"  # no stated delivery gate: nothing here says it may be released
+    merge, delivery = _levels(holds, state)
     target = (f"{state.get('project')}!{state.get('iid')}" if state.get("mode") == "gitlab"
               else f"local {state.get('repo')}")
     return {
