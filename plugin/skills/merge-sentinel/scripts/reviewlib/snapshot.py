@@ -284,6 +284,11 @@ def _policy(named: str, files: list, read, ref: str) -> tuple:
     return text, source
 
 
+def _named_policy(out: Path, named: str) -> str:
+    """The policy given now, else the one this folder was given before: a retake never drops it."""
+    return named or (record_file(Path(out) / "take.json") or {}).get("policy", "")
+
+
 def _review_policy(out: Path, command: str, named: str, files: list, read, ref: str) -> tuple:
     """(text, source, gates). A named policy that fails leaves the folder unfinished, never without it."""
     try:
@@ -291,7 +296,7 @@ def _review_policy(out: Path, command: str, named: str, files: list, read, ref: 
     except SnapshotError as error:
         repair = f"snapshot.py take {command} --out {_quoted(out)}"
         Path(out).mkdir(parents=True, exist_ok=True)
-        _receipt(out, False, repair)
+        _receipt(out, False, repair, named)
         raise SnapshotError(f"{error}. Nothing was taken; fix it and run again: {repair}") from None
     if source:
         source["hash"] = _hash(text)
@@ -334,6 +339,7 @@ def fetch(transport: Transport, mr: str, out: Path, policy_path: str = "") -> di
         approvals, problems = {}, [f"approvals unavailable ({error.status})"]
 
     previous = _previous(out, mode="gitlab", host=transport.host, project=project, iid=iid)
+    policy_path = _named_policy(out, policy_path)
     files, diffs = [], []
     for item in items:
         entry, diff = _diff_entry(transport, project, refs, item)
@@ -373,7 +379,7 @@ def fetch(transport: Transport, mr: str, out: Path, policy_path: str = "") -> di
         "threads": [dict({k: v for k, v in t.items() if k != "text"}, bytes=len(t["text"]),
                          hash=_hash(t["text"] + str(t["resolved"]))) for t in threads],
         "complete": not problems, "problems": problems, "notes": notes, "policy": bool(policy),
-        "policy_source": policy_source, "gates": gates,
+        "policy_source": policy_source, "policy_named": policy_path or "", "gates": gates,
     }
     _store(out, state, diffs, {t["id"]: t["text"] for t in threads}, policy or "",
            {"mr": info, "diffs": items, "discussions": discussions, "commits": commits, "approvals": approvals},
@@ -449,8 +455,12 @@ def _quoted(value: object) -> str:
     return f'"{value}"' if " " in str(value) else str(value)
 
 
-def _receipt(out: Path, finished: bool, command: str) -> None:
-    atomic_write_json(Path(out) / "take.json", {"schema_version": RECORDS, "finished": finished, "command": command})
+def _receipt(out: Path, finished: bool, command: str, policy: str | None = None) -> None:
+    """policy is the one the user named; None keeps what is recorded."""
+    if policy is None:
+        policy = _named_policy(out, "")
+    atomic_write_json(Path(out) / "take.json", {"schema_version": RECORDS, "finished": finished, "command": command,
+                                                "policy": policy})
 
 
 def record_file(path: Path) -> dict | None:
@@ -492,7 +502,7 @@ def load_finished(out: Path) -> dict:
 def _store(out: Path, state: dict, diffs: list, threads: dict, policy: str, raw: dict, command: str,
            previous: dict | None) -> None:
     out.mkdir(parents=True, exist_ok=True)
-    _receipt(out, False, f"snapshot.py take {command} --out {_quoted(out)}")
+    _receipt(out, False, f"snapshot.py take {command} --out {_quoted(out)}", state["policy_named"])
     for number, diff in enumerate(diffs, 1):
         _write(out / "diffs" / f"{number:04d}.diff", diff)
     for number, meta in enumerate(state["threads"], 1):
@@ -541,6 +551,7 @@ def fetch_local(repo: str, base: str, head: str | None, out: Path, policy_path: 
     merge_base = _git(repo, "merge-base", base, head or "HEAD").strip()
     span = [merge_base] + ([head] if head else [])
     previous = _previous(out, mode="local", repo=str(Path(repo).resolve()))
+    policy_path = _named_policy(out, policy_path)
     status = _git(repo, "diff", *PLAIN, "--name-status", "-M", "-z", *span).split("\0")
     files, diffs, problems, position = [], [], [], 0
 
@@ -591,6 +602,7 @@ def fetch_local(repo: str, base: str, head: str | None, out: Path, policy_path: 
              "project": "", "iid": "", "description": "", "threads": [], "problems": problems, "complete": not problems,
              "refs": {"base_sha": merge_base, "start_sha": merge_base, "head_sha": head_sha},
              "worktree": not head, "files": files, "policy": bool(policy), "policy_source": policy_source,
+             "policy_named": policy_path or "",
              "gates": gates,
              "commits": _git(repo, "log", *PLAIN, "--oneline", f"{merge_base}..{head or 'HEAD'}").splitlines()}
     _store(out, state, diffs, {}, policy or "", {}, command, previous)
@@ -656,7 +668,7 @@ def index(out: Path, full: bool = False) -> list[str]:
     """The map of a snapshot as whole items; full adds every discussion and reviewable diff."""
     state = load(out)
     refs, items = state["refs"], list(state.get("since") or [])
-    head = refs["head_sha"]  # whole: a connector approval rejects a short one
+    head = refs["head_sha"]  # whole: a connector write is refused on a short one
     if state["mode"] == "gitlab":
         mr, pipe, ok = state["mr"], state["pipeline"], state["approvals"]
         items.append(

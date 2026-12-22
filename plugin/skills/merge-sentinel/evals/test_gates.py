@@ -124,6 +124,17 @@ class Source(Gated):
         self.assertIn(str(path), printed)
         self.assertIn("A load test ran.", self.run_cli("show", self.out, "--policy")[1])
 
+    def test_a_retake_without_the_option_keeps_the_named_policy(self):
+        self.target()
+        path = self.local_policy()
+        first, _ = self.taken("--policy", path)
+        state, printed = self.taken()
+        self.assertEqual((state["policy_source"], state["gates"]), (first["policy_source"], first["gates"]))
+        self.assertIn(str(path), printed)
+        path.unlink()
+        for _ in range(2):  # the folder is unfinished after the first: the name must still not be lost
+            self.assertIn(f"policy {path} could not be read", self.refused())
+
     def test_a_relative_path_is_read_from_the_target_branch_not_from_disk_or_head(self):
         self.target(OTHER, "docs/review.md")
         self.target(POLICY, "docs/review.md", HEAD)

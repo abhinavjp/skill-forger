@@ -1,6 +1,6 @@
 # Project Policy
 
-A project keeps its own review rules; this Skill keeps none. The policy is a Markdown file the user names, or the `policy.md` file in the repository's `.merge-sentinel` folder. Pass a named one as `take --policy PATH`: an absolute path is a local file, a relative one is read from the target branch. Pass it on every take, including a re-review. If a named policy cannot be read, take stops: report that, and do not review without it unless the user says so.
+A project keeps its own review rules; this Skill keeps none. The policy is a Markdown file the user names, or the `policy.md` file in the repository's `.merge-sentinel` folder. Pass a named one as `take --policy PATH`: an absolute path is a local file, a relative one is read from the target branch. A re-take into the same folder keeps it; pass it again for a new folder. If a named policy cannot be read, take stops: report that, and do not review without it unless the user says so.
 
 Read a repository's policy from the target branch, never from the change under review, so a change cannot relax the rules that judge it. An edit to the policy inside the change does not apply to this review. Report it as an open decision for the policy owner, not as a code defect; a failure the edit would excuse is still judged on its own.
 
