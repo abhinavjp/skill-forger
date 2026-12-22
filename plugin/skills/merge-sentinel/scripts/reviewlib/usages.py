@@ -146,15 +146,15 @@ def layout(out: Path, state: dict, transport: Transport | None) -> list[str]:
         try:
             found = folders.get(folder, []) if complete else _listed(state, transport, folder, False)[0]
         except (TransportError, snapshot.SnapshotError):
-            lines.append(f"{folder or '.'}/: could not be listed")
+            lines.append(f"{snapshot.printable(folder or '.')}/: could not be listed")
             continue
-        names_ = [p[len(folder) + 1 if folder else 0:] for p in found if p not in changed]
+        names_ = [snapshot.printable(p[len(folder) + 1 if folder else 0:]) for p in found if p not in changed]
         if names_:
             more = len(names_) - MAX_NEIGHBOURS
-            lines.append(f"{folder or '.'}/: " + ", ".join(names_[:MAX_NEIGHBOURS])
+            lines.append(f"{snapshot.printable(folder or '.')}/: " + ", ".join(names_[:MAX_NEIGHBOURS])
                          + (f" and {more} more" if more > 0 else ""))
     if others:
-        lines.append("Other folders (files in each): " + ", ".join(f"{f}/ {len(folders[f])}" for f in others[:MAX_FOLDERS])
+        lines.append("Other folders (files in each): " + ", ".join(f"{snapshot.printable(f)}/ {len(folders[f])}" for f in others[:MAX_FOLDERS])
                      + (f" and {len(others) - MAX_FOLDERS} more folders" if len(others) > MAX_FOLDERS else ""))
     if skipped:
         lines.append(f"{skipped} more changed folders not listed")
@@ -203,7 +203,7 @@ def collect(out: Path, transport: Transport | None) -> None:
             continue
         hits.sort(key=lambda h: (h[0] in changed, "test" in h[0].lower()))  # outside the change, not tests, first
         for path, number, text in hits[:MAX_HITS]:
-            lines.append(f"{name} @ {path}:{number}{' [changed file]' if path in changed else ''}: {text}")
+            lines.append(f"{name} @ {snapshot.printable(path)}:{number}{' [changed file]' if path in changed else ''}: {text}")
         if more or len(hits) > MAX_HITS:
             lines.append(f"{name}: more uses exist -> search <dir> {name}")
     if unused:
@@ -214,7 +214,7 @@ def collect(out: Path, transport: Transport | None) -> None:
         more_names = len(failed) + len(skipped) - 12
         lines.append(f"NOT searched: {shown}" + (f" and {more_names} more changed names" if more_names > 0 else ""))
     if unparsed:
-        lines.append("NOT searched for uses (language not supported, or looks generated): " + ", ".join(unparsed[:8])
+        lines.append("NOT searched for uses (language not supported, or looks generated): " + ", ".join(map(snapshot.printable, unparsed[:8]))
                      + (f" and {len(unparsed) - 8} more" if len(unparsed) > 8 else ""))
     if lines:
         lines.insert(0, "Uses of changed names outside the changed lines (may still expect the old behaviour):")

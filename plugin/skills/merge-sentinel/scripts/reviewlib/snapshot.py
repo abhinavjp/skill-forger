@@ -236,9 +236,10 @@ def _diff_entry(transport, project, refs, item) -> tuple[dict, str]:
 
 def _unread(entry: dict, item: dict, diff: str) -> list[str]:
     """What about this file cannot be reviewed from here."""
-    found = [f"{entry['path']} was not reviewed, it is {opaque(item, diff)}"] if opaque(item, diff) else []
+    name = printable(entry["path"])
+    found = [f"{name} was not reviewed, it is {opaque(item, diff)}"] if opaque(item, diff) else []
     if entry["source"] == "unavailable":
-        found.append(f"no diff for {entry['path']} ({entry['why']})")
+        found.append(f"no diff for {name} ({entry['why']})")
     return found
 
 
@@ -447,21 +448,26 @@ def _job_items(out: Path, state: dict) -> list[str]:
     jobs = state.get("jobs") or []
     if not jobs:
         return []
-    items = ["Jobs: " + ", ".join(f"{j['name']} {j['status']}" for j in jobs)]
+    items = ["Jobs: " + ", ".join(f"{printable(j['name'])} {j['status']}" for j in jobs)]
     for job in jobs:
         if job["status"] == "failed" and (Path(out) / "jobs" / f"{job['id']}.log").exists():
             text = log_text(out, job["id"])
             lines = lines_of(text)
-            head = f"--- log of failed job {job['name']}"
+            head = f"--- log of failed job {printable(job['name'])}"
             if len(lines) > LOG_TAIL:
                 head += f" (last {LOG_TAIL} of {len(lines)} lines; all: log <dir> {job['id']})"
             items.append(keyed(head + "\n" + "\n".join(lines[-LOG_TAIL:]), log_key(job, text)))
     return items
 
 
+def printable(value: object) -> str:
+    """A name from the change on one line: what does not print is shown escaped, so it adds no line."""
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in str(value))
+
+
 def quoted(value: object) -> str:
     """An argument of a printed command. Names come from the change, so none may expand in a shell."""
-    text = str(value)
+    text = printable(value)
     if not re.search(r"[^\w./:@=!-]", text):
         return text
     if not re.search(r'[$`"\u201c-\u201e]', text):
@@ -659,7 +665,7 @@ def thread_text(out: Path, thread: dict) -> str:
 
 
 def _label(thread: dict) -> str:
-    where = f" {thread['path']}:{thread['line']}" if thread["path"] else ""
+    where = f" {printable(thread['path'])}:{thread['line']}" if thread["path"] else ""
     status = ("resolved" if thread["resolved"] else "UNRESOLVED") if thread["resolvable"] else "comment"
     return f"thread T{thread['number']} {status}{where}"
 
@@ -673,12 +679,12 @@ def _file_line(entry: dict) -> str:
     if entry["source"] == "unavailable":
         flags.append("NO DIFF")
     if entry["kind"] == "renamed":
-        flags.append(f"from {entry['old_path']}")
+        flags.append(f"from {printable(entry['old_path'])}")
     if entry["mode"]:
         flags.append(f"mode {entry['mode']}")
     note = f"  [{'; '.join(flags)}]" if flags else ""
     return (f"F{entry['id']} {entry['kind'][0].upper()} +{entry['added']}/-{entry['removed']} "
-            f"{entry['bytes']}c {entry['path']}{note}")
+            f"{entry['bytes']}c {printable(entry['path'])}{note}")
 
 
 def index(out: Path, full: bool = False) -> list[str]:
@@ -829,7 +835,7 @@ def select_files(state: dict, names: list[str]) -> list[dict]:
         found = [f for f in state["files"]
                  if name in (f["path"], f["old_path"], f"F{f['id']}") or f["path"].startswith(name.rstrip("/") + "/")]
         if not found:
-            raise SnapshotError(f"not a changed file: {name}")
+            raise SnapshotError(f"not a changed file: {printable(name)}")
         chosen.extend(f for f in found if f not in chosen)
     return chosen
 
@@ -866,7 +872,7 @@ def diff_items(out: Path, names: list[str]) -> list[str]:
     skipped = [f for f in state["files"] if f["generated"] and not names]
     for sure, why in ((True, "generated or lock files; name them to read"),
                       (False, "they only look generated; read them by name, or list them in \"unread\"")):
-        listed = [f"F{f['id']} {f['path']}" for f in skipped if bool(SURELY_GENERATED.search(f["path"])) == sure]
+        listed = [f"F{f['id']} {printable(f['path'])}" for f in skipped if bool(SURELY_GENERATED.search(f["path"])) == sure]
         if listed:
             items.append(f"Not printed ({why}): " + ", ".join(listed))
     return items
@@ -913,7 +919,7 @@ def file_item(out: Path, path: str, ref: str, transport: Transport | None, proje
                                          if f["path"] == path and f["kind"] != "deleted"]
     elif side:
         keys = [text_key(path, text, side)]
-    item = keyed(f"### {path} at {ref}\n{numbered}", *keys)
+    item = keyed(f"### {printable(path)} at {ref}\n{numbered}", *keys)
     if keys:
         item.numbers = _file_numbers(keys[0], text)
     return item
@@ -959,7 +965,7 @@ def file_text(out: Path, path: str, ref: str, transport: Transport | None, proje
         root = Path(state["repo"]).resolve()
         target = (root / path).resolve()
         if root not in target.parents or not target.is_file():
-            raise Absent(f"not a file in the repository: {path}")
+            raise Absent(f"not a file in the repository: {printable(path)}")
         return target.read_bytes().decode("utf-8", "replace")
     cache = Path(out) / "files" / (_hash((project or "") + "\0" + sha + "\0" + path) + ".txt")
     fixed = ref in ("base", "head") or re.fullmatch(r"[0-9a-f]{40}([0-9a-f]{24})?", ref)  # a branch can move
@@ -975,9 +981,9 @@ def file_text(out: Path, path: str, ref: str, transport: Transport | None, proje
             raise TransportError("no connection to the provider")
         text = _raw_file(transport, project or state["project"], path, sha)
         if text is ABSENT:
-            raise Absent(f"{path} is absent at {ref}")
+            raise Absent(f"{printable(path)} is absent at {ref}")
         if text is None:
-            raise SnapshotError(f"{path} is binary or unreadable at {ref}")
+            raise SnapshotError(f"{printable(path)} is binary or unreadable at {ref}")
     if fixed:
         _write(cache, f"{ref} {path}\n{text}")
     return text
@@ -1005,7 +1011,7 @@ def search(out: Path, pattern: str, ref: str, transport: Transport | None, proje
                  else transport.pages(where, query))
         if not isinstance(found, list):
             raise SnapshotError(f"the search for {pattern!r} gave no list of results")
-        hits = [f"{h.get('path')}:{h.get('startline')}: {str(h.get('data', '')).rstrip()}" for h in found]
+        hits = [f"{printable(h.get('path'))}:{h.get('startline')}: {str(h.get('data', '')).rstrip()}" for h in found]
     return hits or [f"no match for {pattern!r} at {ref}"]
 
 
@@ -1023,7 +1029,7 @@ def grep(out: Path, pattern: str) -> list[str]:
     state = load(out)
     needle = pattern.lower()
     hits = []
-    sources = [(f"F{f['id']} {f['path']}", diff_text(out, f)) for f in state["files"]]
+    sources = [(f"F{f['id']} {printable(f['path'])}", diff_text(out, f)) for f in state["files"]]
     sources += [(_label(t), thread_text(out, t)) for t in state["threads"]]
     sources.append(("description", state["description"]))
     for name, text in sources:
@@ -1046,7 +1052,7 @@ def delta(previous: dict, current: dict) -> list[str]:
         ("no longer in change", [p for p in old if p not in new]),
         ("new or updated threads", [f"T{t['number']}" for t in current["threads"] if seen.get(t["id"]) != t["hash"]]),
     ):
-        lines.append(f"{title}: {', '.join(names) if names else 'none'}")
+        lines.append(f"{title}: {', '.join(map(printable, names)) if names else 'none'}")
     if previous.get("policy_source") != current.get("policy_source"):
         lines.append(f"Policy changed: {policy_origin(previous)} -> {policy_origin(current)}")
     lines.append(f"diffs unchanged: {sum(1 for p in new if old.get(p) == new[p])}")

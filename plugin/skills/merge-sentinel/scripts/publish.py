@@ -115,7 +115,7 @@ def summary_body(summary: object, batch: dict, head: str) -> str:
     for item in result["findings"]:
         severity = _text(item.get("severity")).capitalize() if item["type"] == "defect" else "Question"
         line = item.get("line", item.get("old_line"))
-        where = f" (`{item['path']}:{line}`)" if item.get("path") and line else ""
+        where = f" (`{snapshot.printable(item['path'])}:{line}`)" if item.get("path") and line else ""
         findings.append(f"- {severity}: {_text(item['title'])}{where}")
     if findings:
         out.append("**Findings**\n" + "\n".join(findings))

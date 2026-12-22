@@ -156,7 +156,7 @@ def main(argv: list[str] | None = None) -> int:
                     except snapshot.SnapshotError as error:
                         if len(args.term) == 1:
                             raise
-                        items.append(f"### {term} at {args.ref}: NOT READ: {error}")
+                        items.append(f"### {snapshot.printable(term)} at {args.ref}: NOT READ: {error}")
         output = snapshot.page(items, args.page, args.budget, command)
         sys.stdout.buffer.write(output.encode("utf-8") + b"\n")
         sys.stdout.buffer.flush()  # only what left this process counts as shown

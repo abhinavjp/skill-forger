@@ -81,18 +81,18 @@ def missing(out: Path, state: dict, unread: str) -> list[str]:
     for entry in state["files"]:
         if (not entry["generated"] and entry["source"] != "unavailable" and entry["bytes"]
                 and entry["path"] not in unread and not _read(keys, state, entry)):
-            need(f"F{entry['id']} {entry['path']}: its diff was", f"diff {folder} F{entry['id']}", "it")
+            need(f"F{entry['id']} {snapshot.printable(entry['path'])}: its diff was", f"diff {folder} F{entry['id']}", "it")
     for job in state.get("jobs") or []:
         if job["status"] != "failed" or not (Path(out) / "jobs" / f"{job['id']}.log").exists():
             continue
         if snapshot.log_key(job, snapshot.log_text(out, job["id"])) not in keys and str(job["name"]) not in unread:
-            need(f"the log of failed job {job['name']} was", f"log {folder} {job['id']}", "it")
+            need(f"the log of failed job {snapshot.printable(job['name'])} was", f"log {folder} {job['id']}", "it")
     guessed = [e for e in state["files"] if e["generated"] and e["source"] != "unavailable" and e["bytes"]
                and not snapshot.SURELY_GENERATED.search(e["path"]) and not _listed(e["path"], unread)
                and not _read(keys, state, e)]
     if guessed:
         ids = " ".join(f"F{e['id']}" for e in guessed)
-        need(f"{', '.join(e['path'] for e in guessed)}: only the name or the provider's flag says generated, and the "
+        need(f"{', '.join(snapshot.printable(e['path']) for e in guessed)}: only the name or the provider's flag says generated, and the "
              "diff was", f"diff {folder} {ids}", 'them or their folder, such as "dist/",')
     if state["description"] and snapshot.description_key(state) not in keys and "description" not in unread:
         need("the whole description was", f"show {folder} --description", '"description"')
@@ -115,5 +115,5 @@ def skipped(out: Path, state: dict, unread: str) -> list[str]:
     found = list(state.get("notes") or [])
     if paths:
         more = f" and {len(paths) - 8} more" if len(paths) > 8 else ""
-        found.append(f"generated or lock files, diff not printed: {', '.join(paths[:8])}{more}")
+        found.append(f"generated or lock files, diff not printed: {', '.join(map(snapshot.printable, paths[:8]))}{more}")
     return found

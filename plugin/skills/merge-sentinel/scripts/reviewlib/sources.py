@@ -165,9 +165,10 @@ def index_items(out: Path) -> list[str]:
     keys = shown.seen(out)
     items.append("Requirement sources this change cites (read them before approving):")
     for s in sources:
-        label = f"{s['id']} {s['path']} (cited by {', '.join(s['cited_by'])}, {s['chars']} chars)"
+        name, cited = snapshot.printable(s["path"]), snapshot.printable(", ".join(s["cited_by"]))
+        label = f"{s['id']} {name} (cited by {cited}, {s['chars']} chars)"
         if not s["key"]:
-            items.append(f"--- {s['id']} {s['path']} (cited by {', '.join(s['cited_by'])}): COULD NOT BE READ")
+            items.append(f"--- {s['id']} {name} (cited by {cited}): COULD NOT BE READ")
         elif s["inline"]:
             text = snapshot.file_text(out, s["path"], "head", None)
             item = snapshot.keyed(f"--- {label}\n{text.rstrip()}", snapshot.text_key(s["path"], text))

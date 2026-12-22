@@ -382,7 +382,7 @@ def decide(state: dict, batch: dict, facts: dict) -> dict:
                            "Fix the defects and answer the questions, then review again."))
     unread = [_text(u) for u in batch.get("unread") or [] if _text(u)]
     gaps = list(state.get("problems") or []) + unread
-    gaps += [f"{path} (cited as a requirement, not read)" for path in facts.get("unread") or []]
+    gaps += [f"{snapshot.printable(path)} (cited as a requirement, not read)" for path in facts.get("unread") or []]
     if verdict == "approve" and any(not g.startswith("approvals unavailable") for g in gaps):
         verdict = "incomplete"  # code that was not read cannot be approved
     if gaps:
@@ -434,7 +434,8 @@ def group(results: list) -> None:
 
 def _where(item: dict) -> str:
     line = item.get("line", item.get("old_line"))
-    return f" ({item['path']}:{line})" if item.get("path") and line else (f" ({item['path']})" if item.get("path") else "")
+    name = snapshot.printable(item.get("path") or "")
+    return f" ({name}:{line})" if name and line else (f" ({name})" if name else "")
 
 
 def render(result: dict) -> str:

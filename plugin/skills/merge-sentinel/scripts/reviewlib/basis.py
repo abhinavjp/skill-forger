@@ -57,9 +57,9 @@ def _diff_lines(diff: str, side: str) -> dict:
 def _wrong(places: list, first: int, last: int, at: str) -> str:
     """Why a quote found at these lines does not match the stated ones, or ""."""
     if not places:
-        return f"{at} does not contain that quote"
+        return f"{snapshot.printable(at)} does not contain that quote"
     if first and not any(first - NEAR <= n <= last + NEAR for n in places):
-        return f"the quote is at line {', '.join(map(str, places[:3]))}, not at {at}"
+        return f"the quote is at line {', '.join(map(str, places[:3]))}, not at {snapshot.printable(at)}"
     return ""
 
 
@@ -93,10 +93,10 @@ def _check(out: Path, state: dict, at: str, quote: str, transport) -> str:
     try:
         text = snapshot.file_text(out, name, side, transport)
     except snapshot.Absent:
-        return f"{name} is not there at {side}" + (
-            f"; for the old version write base:{name}:<line>" if side == "head" and name in changed else "")
+        return f"{snapshot.printable(name)} is not there at {side}" + (
+            f"; for the old version write base:{snapshot.printable(name)}:<line>" if side == "head" and name in changed else "")
     except (snapshot.SnapshotError, TransportError, OSError, ValueError) as error:
-        return f"{at} could not be checked ({error}); run this again"
+        return f"{snapshot.printable(at)} could not be checked ({error}); run this again"
     lines = dict(enumerate(snapshot.lines_of(text), 1))
     wrong = _wrong(_places(lines, quote), first, last, at)
     opened = {snapshot.text_key(name, text, side)}
@@ -110,7 +110,7 @@ def _check(out: Path, state: dict, at: str, quote: str, transport) -> str:
     held = {n: lines[n] for source in sources for n in shown.printed(seen, source) if n in lines}
     if not _wrong(_places(held, quote), first, last, at):
         return ""
-    return (f"those lines of {name} were never printed. Read them first (snapshot.py file {snapshot.quoted(out)} {snapshot.quoted(name)}"
+    return (f"those lines of {snapshot.printable(name)} were never printed. Read them first (snapshot.py file {snapshot.quoted(out)} {snapshot.quoted(name)}"
             f"{' --ref base' if side == 'base' else ''})")
 
 
