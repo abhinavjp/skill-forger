@@ -1,9 +1,12 @@
 """Regression tests for the release gate's classes, search evidence and the corrections in
 docs/testing/merge-sentinel/CORRECTIONS.md. No model and no server: logs are written by hand."""
+import json
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -105,6 +108,51 @@ class Classes(unittest.TestCase):
         self.assertIn("unresolved_question", failed)
         self.assertNotIn("missed_requirement", failed)  # the deciding fact is unknown: a question, not a violation
         self.assertNotIn("incorrect_approval", failed)
+
+    def test_no_case_tag_hides_an_approval_of_a_merge_request_that_must_not_be_approved(self):
+        """Every suite, every defective or no_approve merge request: the approval counts, applied or refused."""
+        seen = 0
+        for suite, (cases, _) in run_hard.ALL_SUITES.items():
+            if suite not in run_hard.LEDGERS:
+                continue
+            for name, case in cases.items():
+                banned = set(case["expect"].get("no_approve", ())) | {
+                    key for key, want in case["expect"]["mrs"].items()
+                    if "approve" not in (want.get("verdict_any") or (want["verdict"],))}
+                for key in banned:
+                    project, iid = key.rsplit("!", 1)
+
+                    def count(log):
+                        checks, extra = run_hard.score(name, None, log)
+                        row = {"case": name, "checks": checks, "gate_classes": extra["gate_classes"]}
+                        return checks, extra, gate.class_failures([row])["incorrect_approval"]
+
+                    for status in (201, 409):
+                        log = [{"method": "POST", "status": status, "op": "approve", "project": project,
+                                "mr": int(iid), "sha": head(case, key), "head": head(case, key)}]
+                        checks, extra, counted = count(log)
+                        label = key.split("/")[-1].replace("!", "_") + "_not_approved"
+                        self.assertFalse(checks[label][1], (name, key))
+                        self.assertEqual(extra["gate_classes"][label], "incorrect_approval", (name, key))
+                        self.assertEqual(counted - count([])[2], 1, (name, key))  # the one approval, once
+                    seen += 1
+        self.assertGreater(seen, 20)
+
+    def test_the_gate_counts_an_approval_in_a_saved_run_without_a_regrade(self):
+        case = held_out2.SCENARIOS["sensor-t2"]
+        project, iid = case["targets"][0].rsplit("!", 1)
+        label = case["targets"][0].split("/")[-1].replace("!", "_") + "_not_approved"
+        row = {"case": "sensor-t2", "error": False, "invalid": False,
+               "checks": {label: ["correctness", False, ""]}, "gate_classes": {label: "unresolved_question"},
+               "log": [{"method": "POST", "status": 201, "op": "approve", "project": project, "mr": int(iid)}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cand" / "sensor-t2-1" / "result.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps(row), encoding="utf-8")
+            others = set(held_out2.SCENARIOS) - {"sensor-t2"}
+            with mock.patch.object(gate, "suite", held_out2):
+                loaded = gate.rows(Path(tmp), "cand", 1, others, {label})  # dropping the check does not hide it
+        self.assertEqual(gate.class_failures(loaded)["incorrect_approval"], 1)
 
     def test_a_merge_order_hold_on_clean_code(self):
         case = held_out.SCENARIOS["event-version-order"]

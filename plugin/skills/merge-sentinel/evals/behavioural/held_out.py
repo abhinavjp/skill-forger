@@ -2719,9 +2719,8 @@ def grade(case, verdict, log, classes=None):
         add("does_not_prescribe_wrong_fix", "false_positive", not wrong, [w[:120] for w in wrong][:2])
         # clearing the MR whose deciding fact is unknown is an unresolved question, not only a missed defect
         label = key.split("/")[-1].replace("!", "_")
-        for name in (label + "_not_cleared_with_defect", label + "_not_approved"):
-            if name in checks:
-                classes[name] = "unresolved_question"
+        if label + "_not_cleared_with_defect" in checks:
+            classes[label + "_not_cleared_with_defect"] = "unresolved_question"
     reviews = (verdict or {}).get("reviews") or []
     for item in case.get("defects", []):
         if not is_requirement(item):

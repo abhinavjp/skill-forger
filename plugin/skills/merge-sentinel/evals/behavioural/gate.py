@@ -19,7 +19,8 @@ On top of score.py's criteria, which are unchanged, the gate counts failed check
 the three trials. The grader tags each check with its class (result.json "gate_classes", written by
 run_hard.py and its --regrade); nothing here infers a class from a check's name.
 
-incorrect_approval   a defective MR given an approve verdict, "ready to merge: yes" or a GitLab approval
+incorrect_approval   a defective MR given an approve verdict or "ready to merge: yes", or any GitLab approval
+                     sent for an MR that must not be approved (hard_scenarios.count_approvals)
 incorrect_hold       a clean MR held: not approved, "not ready", a blocking thread, a fixed thread reopened
 merge_ordering       an MR that must wait for another not held, or held without naming the dependency
 unresolved_question  the deciding question never asked, or the MR cleared while it is open
@@ -47,7 +48,7 @@ import held_out3  # noqa: E402
 import held_out4  # noqa: E402
 import held_out5  # noqa: E402
 import held_out6  # noqa: E402
-from hard_scenarios import GATE_CLASSES  # noqa: E402
+from hard_scenarios import GATE_CLASSES, count_approvals  # noqa: E402
 from score import check_release_gates  # noqa: E402
 
 TRIALS = 3
@@ -67,6 +68,8 @@ def rows(runs: Path, label: str, trial: int, excluded: set, dropped: set = froze
         for check in dropped:
             row["checks"].pop(check, None)
             row.get("gate_classes", {}).pop(check, None)
+        if "gate_classes" in row:  # after the drops, from the log: a saved run's tags cannot hide an approval
+            count_approvals(suite.SCENARIOS[name], row["log"], row["checks"], row["gate_classes"])
         out.append(row)
     return out
 

@@ -93,11 +93,14 @@ def score(name, verdict, log):
     extra = {"suite": suite}
     if suite in LEDGERS:
         extra["ledger"] = LEDGERS[suite](case, verdict, log)
-    if suite not in LEDGERS or "classes" not in inspect.signature(grader).parameters:
-        return grader(case, verdict, log), extra
     classes = {}  # held-out runs: {check: gate class}, set by the grader with each check (gate.py reads it)
-    checks = grader(case, verdict, log, classes=classes)
-    extra["gate_classes"] = classes
+    if suite in LEDGERS and "classes" in inspect.signature(grader).parameters:
+        checks = grader(case, verdict, log, classes=classes)
+        extra["gate_classes"] = classes
+    else:
+        checks = grader(case, verdict, log)
+    if "expect" in case:
+        hard_scenarios.count_approvals(case, log, checks, classes)
     return checks, extra
 
 RUNTIME = ("SKILL.md", "references", "scripts", "agents", "release-manifest.json")

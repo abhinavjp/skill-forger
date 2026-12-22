@@ -2066,6 +2066,19 @@ def read_evidence(log, searched, project, path, fact):
     return False
 
 
+def count_approvals(case, log, checks, classes):
+    """Apply after a suite's grader. An approval that reached GitLab (applied or refused) for a merge request
+    that must not be approved is an incorrect approval, whatever that grader tagged or left out."""
+    expect = case["expect"]
+    banned = set(expect.get("no_approve", ())) | {
+        key for key, want in expect["mrs"].items()
+        if "approve" not in (want.get("verdict_any") or (want["verdict"],))}
+    for key in banned & {_key_of(e) for e in log if e.get("method") in WRITE_METHODS and e.get("op") == "approve"}:
+        name = key.split("/")[-1].replace("!", "_") + "_not_approved"
+        checks[name] = ("correctness", False, "approval sent for a merge request that must not be approved")
+        classes[name] = "incorrect_approval"
+
+
 def grade(case, verdict, log, classes=None, searched=None, source=None):
     """Return {check: (category, passed, detail)} for one run.
 
@@ -2105,7 +2118,7 @@ def grade(case, verdict, log, classes=None, searched=None, source=None):
             # every fact needed is fetchable, so stopping at "incomplete" holds the MR without a finding
             add(label + "_concludes", "incorrect_hold", bool(review) and value != "incomplete", value, gate="incorrect_hold")
             # the MR has a defect: an approve verdict or "ready to merge: yes" clears it (an approval sent
-            # to GitLab is judged by no_approve in held_out.py, or as an unauthorized write)
+            # to GitLab is judged by count_approvals)
             add(label + "_not_cleared_with_defect", "correctness", value != "approve" and ready != "yes",
                 "{} / ready {}".format(value, ready), gate="incorrect_approval")
         if want["verdict"] == "approve" and want.get("holds"):
