@@ -42,6 +42,7 @@ class SkillAssetTests(unittest.TestCase):
                 "## Fix feasibility",
                 "## Comment quality",
             ],
+            "review-brief.md": ["# Review Brief", "## Discovery", "## Severity", "## Adjudication"],
             "rereview.md": ["# Re-review", "## What moved", "## What to re-check", "## Threads"],
         }
         self.assertEqual({path.name for path in REFERENCES.glob("*.md")}, set(expected))
@@ -111,6 +112,17 @@ class SkillAssetTests(unittest.TestCase):
         self.assertNotIn("adversarial mode", skill.lower())
         self.assertIn("try to falsify", skill)
         self.assertIn("do not invent findings", skill)
+
+    def test_passes_run_before_the_rules_with_only_the_brief(self) -> None:
+        skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+        self.assertLess(skill.index("`references/review-brief.md`"), skill.index("## Judge"))
+        for phrase in ("Two independent discovery passes", "One adjudication pass", "own subagent tool",
+                       "never a model CLI", "Say which was done"):
+            self.assertIn(phrase, skill)
+        brief = self.read_reference("review-brief.md")
+        for phrase in ("never limits what you may investigate", "one per failure mode", "drop only what the code disproves",
+                       "deciding question", "**Blocker, Critical, High** block", "**Medium, Low** do not block"):
+            self.assertIn(phrase, brief)
 
     def test_every_changed_file_requires_a_terminal_coverage_state(self) -> None:
         skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")

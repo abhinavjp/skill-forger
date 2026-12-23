@@ -225,14 +225,14 @@ def gate_problems(out: Path, state: dict, batch: dict, transport) -> list[str]:
 
 
 def problems(out: Path, state: dict, batch: dict, transport) -> list[str]:
-    """Only a round that would approve is asked: a held one already says what is wrong."""
+    """Only a round that finds nothing blocking is asked: a held one already says what is wrong."""
     items = [i for i in batch.get("items") or [] if isinstance(i, dict)]
-    if not REQUIRED or any(i.get("type") == "defect" or (i.get("type") == "question" and i.get("decides") is True)
+    if not REQUIRED or any((i.get("type") == "defect" and i.get("blocks") is not False) or (i.get("type") == "question" and i.get("decides") is True)
                            for i in items):
         return []
     given = batch.get("relies_on")
     if not isinstance(given, list):
-        return ["this round would approve the code. Add " + ASK]
+        return ["this round finds nothing that blocks the code. Add " + ASK]
     found = []
     for number, entry in enumerate(given, 1):
         label = f"relies_on {number}"
@@ -240,7 +240,7 @@ def problems(out: Path, state: dict, batch: dict, transport) -> list[str]:
             found.append(f"{label}: needs a fact")
         elif str(entry.get("status") or "").lower() in ("open", "unknown"):
             found.append(f"{label} \"{str(entry['fact'])[:80]}\": it is open, so the change cannot be approved as it "
-                         "stands. File the item that raises it: a defect, a question with decides: true, or a "
+                         "stands. File the item that raises it: a blocking defect, a question with decides: true, or a "
                          "dependency.")
         else:
             quote, at = _plain(str(entry.get("quote") or "")), str(entry.get("at") or "")

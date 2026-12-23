@@ -66,7 +66,8 @@ def finding_body(item: dict) -> str:
         raise ValidationError(f"a finding needs severity ({'/'.join(SEVERITIES)}) and {', '.join(FIELDS)}; "
                               f"missing or wrong: {', '.join(missing) or 'severity'}")
     return (f"**{severity}: {_text(item['title'])}**\n\n**Issue:** {str(item['issue']).strip()}\n\n"
-            f"**Why:** {str(item['why']).strip()}\n\n**Fix:** {str(item['fix']).strip()}")
+            f"**Why:** {str(item['why']).strip()}\n\n**Fix:** {str(item['fix']).strip()}"
+            + (f"\n\n**Follow-up, not blocking:** {item['_follow_up']}" if item.get("_follow_up") else ""))
 
 
 def _from_item(operation: dict, items: list | None) -> dict:
@@ -84,6 +85,7 @@ def _from_item(operation: dict, items: list | None) -> dict:
     merged.update(operation)
     merged.update({k: source[k] for k in FIELDS})
     merged["severity"] = source.get("severity") if source["type"] == "defect" else "Question"
+    merged["_follow_up"] = _text(source["not_blocking_because"]) if rules.is_follow_up(source) else ""
     return merged
 
 
@@ -154,7 +156,8 @@ def summary_body(summary: object, batch: dict, head: str) -> str:
         severity = _text(item.get("severity")).capitalize() if item["type"] == "defect" else "Question"
         line = item.get("line", item.get("old_line"))
         where = f" (`{snapshot.printable(item['path'])}:{line}`)" if item.get("path") and line else ""
-        findings.append(f"- {severity}: {_text(item['title'])}{where}")
+        later = f". Follow-up, not blocking: {_text(item['not_blocking_because'])}" if rules.is_follow_up(item) else ""
+        findings.append(f"- {severity}: {_text(item['title'])}{where}{later}")
     if findings:
         out.append("**Findings**\n" + "\n".join(findings))
     out.append(f"**Merge: {rules.shown_level(result, 'merge')}**")
@@ -184,7 +187,9 @@ def summary_body(summary: object, batch: dict, head: str) -> str:
     dropped = batch.get("_unchanged") or ()
     unsure = [entry for entry in fixed if any(_names(entry, title) for title in batch.get("_uncompared") or ())]
     withdrawn = [entry for entry in fixed if entry not in unsure and any(_names(entry, title) for title in dropped)]
-    said = contradiction("\n".join(_text(v) for v in (extra.get("fixed") or []) + (extra.get("notes") or [])), result)
+    said = contradiction("\n".join([_text(v) for v in (extra.get("fixed") or []) + (extra.get("notes") or [])]
+                                   + [_text(i["not_blocking_because"]) for i in result["findings"]
+                                      if rules.is_follow_up(i)]), result)
     if said:
         raise ValidationError(f'"{said}" contradicts the computed result (not ready to merge); remove it')
     lists = (("Fixed since last review", [entry for entry in fixed if entry not in withdrawn + unsure]),
@@ -202,13 +207,16 @@ def summary_body(summary: object, batch: dict, head: str) -> str:
 def summary_identity(summary: object, batch: dict, head: str) -> str:
     """What the reviewer judged. Provider facts change on their own; they must not repost the note."""
     result, extra = batch["_result"], summary if isinstance(summary, dict) else {}
+    later = sorted([_text(i["title"]), _text(i["not_blocking_because"])]
+                   for i in result["findings"] if rules.is_follow_up(i))
     return json.dumps([head, result["code_verdict"],
                        sorted([str(i.get(k, "")) for k in ("type", "severity", "title", "mr", "path")]
                               for i in batch.get("items") or []),
                        extra.get("fixed"), extra.get("notes"), batch.get("unread")]
                       + ([result["gates"]] if result.get("gates") else [])
                       + ([result["gate_gap"]] if result.get("gate_gap") else [])
-                      + (["approval not sent"] if batch.get("_refused_note") else []), sort_keys=True)
+                      + (["approval not sent"] if batch.get("_refused_note") else [])
+                      + ([{"follow-ups": later}] if later else []), sort_keys=True)
 
 
 def _title_of(body: str) -> str:
@@ -678,6 +686,12 @@ def plan(out: Path, state: dict, batch: dict) -> list[dict]:
             request["label"] += f" ({reason})"
         guard.no_quick_action(request["label"], request["body"])
         planned.append(request)
+    raised = {op.get("item") for op in items if op.get("kind") in ("inline-discussion", "reply")}
+    hidden = [str(n) for n, item in enumerate(typed or [], 1) if rules.is_follow_up(item) and n not in raised]
+    if hidden and not any(request["summary"] for request in planned):
+        raise ValidationError(f"item {', '.join(hidden)}: blocks is false, so the merge request must show it as a "
+                              'follow-up. Add {"kind": "top-level-note", "summary": true} or raise the item in a '
+                              "thread, or remove blocks")
     return planned
 
 

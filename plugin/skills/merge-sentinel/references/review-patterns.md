@@ -16,6 +16,7 @@ Use the ones the change activates.
 - **Pairs**: paired actions, interface and implementation, request and response, migration and runtime, UI and API, parity between clients.
 - **Removed**: what a deleted or renamed line used to guarantee, and who still relies on it.
 - **Requirements**: only against an authoritative source; its absence is an evidence status, not a defect.
+- **Limits**: new calls' default output, page and length limits against real data sizes, not test data.
 - **Performance**: only with operative evidence: query or I/O multiplicity, unbounded work, locking, payload growth. Judge at the production size the project states, not the test data's.
 
 ## Fix feasibility

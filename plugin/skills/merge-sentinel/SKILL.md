@@ -5,34 +5,43 @@ description: Review merge requests and local diffs for code defects, regressions
 
 # Merge Sentinel
 
-Every review is adversarial by default: try to falsify the change, then keep only what the evidence proves; do not invent findings. Spend no effort that cannot change the answer.
+Every review is adversarial by default: try to falsify the change, then keep only what the evidence proves, and do not invent findings.
 
 ## Evidence: one command
 
-`<skill>` is this folder. Name every merge request in one call. `take` makes a new folder and prints it: `<dir>` below.
+`<skill>` is this folder. Name every merge request in one call. `take` prints its new folder: `<dir>` below.
 
 ```text
 python <skill>/scripts/snapshot.py take --mr group/app!12 --mr group/lib!7   # --token-env NAME, --host H or --glab
 python <skill>/scripts/snapshot.py take --local --base main   # --policy PATH for review rules the user names
 ```
 
-It prints state, files, every discussion, every reviewable diff, where changed names are used elsewhere, and failed job logs, so do not fetch these again. Check those uses against the change. Output is paged: never cut it with `head`; request all unread pages together.
+It prints state, files, discussions, reviewable diffs, where changed names are used elsewhere, and failed job logs, so do not fetch these again. Output is paged: never cut it with `head`; request all unread pages together.
 
-Then ask only what is still open, several items per command: `file <dir> <path>...` and `search <dir> <text>...` (both take `--ref base|TAG` and `--project other/repo`), `grep <dir> <text>...` (diffs and discussions only, not the repository), `find <dir> <name>` (another project, such as a dependency's repository). Run each command alone, as written: no shell variables, `cd`, `;`, pipes or heredocs. No script, or not GitLab: `references/evidence.md`.
+Then ask only what is still open: `file <dir> <path>...` and `search <dir> <text>...` (both take `--ref base|TAG` and `--project other/repo`), `grep <dir> <text>...` (diffs and discussions only), `find <dir> <name>` (another project). Run each command alone, as written: no shell variables, `cd`, `;`, pipes or heredocs. No script, or not GitLab: `references/evidence.md`.
+
+## Find: independent passes
+
+After gathering evidence and before applying the rules below, start fresh subagents with this host's own subagent tool, never a model CLI. Give them the target (`<dir>`, head, where the code is), the requirements and the named sections of `references/review-brief.md`, nothing else from this skill:
+
+1. Two independent discovery passes in parallel: Discovery only.
+2. One adjudication pass: all three sections and the path of one file with both sets of findings.
+
+Do one pass only for a trivially small, low-risk change or a host without a subagent tool. Say which was done.
+
+Turn the adjudicated findings into items: confirmed is a `defect`; unconfirmed that would be High or above if true is a `question` with `decides: true`, never only a note; other unconfirmed ones have `decides: false` and `not_blocking_because`. List pre-existing and unverifiable items separately, in short.
 
 ## Judge
 
-- A defect is a concrete failure the change causes or was meant to stop, traced in code you read, including code that breaks a requirement you can read: that is a defect, not a question, even when the fix needs a fact you do not have. An untraced suspicion is a question.
-- One failure often has more than one place. Search the other writers, callers and same-pattern sites of what the change guards or alters, changed or not, and name every failing one in that finding. For a fix, also search files it did not touch for the construct it replaced, such as sibling implementations. For a secret, trace every sender, including a library's own client.
-- Check new calls' default output, page and length limits against real data sizes, not test data.
-- High or above names who reaches the bad state (caller, writer, entry point or setting) with `path:line`. If you found none, ask a question with `decides: true` instead.
-- Check a claim the result depends on ("fixed", "handled by the library", "tested") at the revision that will actually run, such as the pinned dependency version.
-- Before proposing a fix, check who else uses what it changes.
+- A defect is a concrete failure the change causes or was meant to stop, traced in code you read (a broken requirement you can read is one, even when the fix needs a fact you do not have). An untraced suspicion is a question.
+- One failure often has more than one place. Search the other writers, callers and same-pattern sites, changed or not, and name every failing one in that finding. For a fix, also search untouched files for the construct it replaced. For a secret, trace every sender, libraries included.
+- High or above names who reaches the bad state (caller, writer or setting) with `path:line`; if you found none, it is a question with `decides: true`.
+- Check a claim the result depends on ("fixed", "tested") at the revision that will run, such as the pinned dependency version.
 - Every changed file is `reviewed`, `excluded-with-reason` or `blocked`; list the blocked ones in `unread`.
 
-## The result: one more command, every review
+## The result: one command, every review
 
-Write every raised item into one file with your file tool, then run `python <skill>/scripts/verdict.py --input review.json`. One round per merge request; rounds in one file are one delivery group. Use `[]` for no items. When you will publish, run `publish.py` (below) instead: it prints the same result first.
+Write every item into one file, then run `python <skill>/scripts/verdict.py --input review.json`. One round per merge request; rounds in one file are one delivery group. When you will publish, run `publish.py` (below) instead: it prints the same result first.
 
 ```json
 {"rounds": [{"snapshot": "<dir>", "head": "<its head>", "unread": [], "relies_on": [
@@ -44,7 +53,7 @@ Write every raised item into one file with your file tool, then run `python <ski
   {"type": "advisory", "title": "...", "not_blocking_because": "..."}]}]}
 ```
 
-`relies_on` lists every value, unit, rule or behaviour of other code that this change is only right if, and that its own lines do not show: quote where it is settled (`base:<path>:12` for the old version), or mark it `{"fact": "...", "status": "open", "item": 1}` when nothing you can read settles it (a plausible choice is not settled), and raise it as a defect or a deciding question, never a gate. `decides` is true when the answer decides whether the changed code is right. A `dependency` goes in the round of the merge request that waits. A `gate` needs a written rule that requires it (policy, issue, description or user); good practice you would prefer is an advisory. The script computes the code verdict, merge and delivery eligibility, holds and whether approval is allowed, from the items and the provider's state. If it lists problems, fix them and run it again. Report its block as written, then each finding, file coverage and the reviewed head. A later round supersedes an earlier summary. Answer each gate the index lists, in its round and not as a `gate` item: `"gates": {"<id>": {"state": "met", "basis": "<fact or quote>"}}` (`met`, `unmet` or `unknown`; unanswered, or met without a basis, is `unknown`).
+`relies_on` lists every value, unit, rule or behaviour of other code that this change needs and its own lines do not show: quote where it is settled (`base:<path>:12` for the old version), or mark it `{"fact": "...", "status": "open", "item": 1}` when nothing you can read settles it, and raise it as a blocking defect or a deciding question, never a gate. `decides` is true when the answer decides whether the changed code is right. A `dependency` goes in the round of the merge request that waits. A `gate` needs a written rule that requires it (policy, issue, description or user). The script computes the verdict, merge and delivery eligibility, holds and approval. If it lists problems, fix them and rerun. Any defect means changes are required. Only a Medium or Low one that can wait may say `"blocks": false` with `"not_blocking_because"`; with nothing else open, the verdict is "no blockers, follow-ups open", never an approval. Report its block as written, then each finding, file coverage and the reviewed head. A later round supersedes an earlier summary. Answer each gate the index lists in its round, not as a `gate` item: `"gates": {"<id>": {"state": "met|unmet|unknown", "basis": "<fact or quote>"}}`; met without a basis is `unknown`.
 
 ## Write for the developer
 
@@ -55,13 +64,13 @@ Every finding, in chat and in the merge request:
 **Why:** first, in one plain sentence, what a user or the business sees; then when it happens.
 **Fix:** what to change.
 
-One problem per finding. Use plain English for a reader whose first language is not English: short sentences, common words, exact names from the code, one example value when it helps. Cut background the reader does not need; keep the condition that triggers the problem. Check that the fix works here before you write it. If it depends on a fact you do not have, say the result needed and ask for the fact. Summaries, re-reviews and developer messages use the same plain style; chat or Teams messages keep the format and language set by the user or project policy.
+One problem per finding. Use plain English for a reader whose first language is not English: short sentences, common words, exact names from the code. Keep the condition that triggers the problem. Check that the fix works here and breaks no other user of what it changes. If it depends on a fact you do not have, say the result needed and ask for the fact. Summaries and messages use the same style, in the format and language the user or project policy sets.
 
 ## Write only what was granted
 
-Without permission, the review is read-only. When the script read the merge request, write and approve only with `publish.py`: connector writes skip its head, duplicate and authority checks. A grant covers the repository, merge requests, operations and conditions the user named; it stays in force on follow-ups and never extends. Publish after all findings are collected: add to the same file, per round, `"grant": {"operations": [...], "source": "<the user's words>"}` and `"operations"`, then run `python <skill>/scripts/publish.py --input review.json`.
+Without permission, the review is read-only. If the script read the merge request, write and approve only with `publish.py`, never a connector. A grant covers only the repository, merge requests, operations and conditions the user named, and stays in force on follow-ups. Publish after all findings are collected: add to the same file, per round, `"grant": {"operations": [...], "source": "<the user's words>"}` and `"operations"`, then run `python <skill>/scripts/publish.py --input review.json`.
 
-Operations: `{"kind": "inline-discussion", "item": 1}` (a defect or question), `{"kind": "top-level-note", "summary": true}` (rendered from the result; may be `{"fixed": [...], "notes": [...]}`), `reply` (`"thread": "T3"` with `"body"`, or `"item"` for a finding still not fixed), `resolve` (with `"reason"`, plus `"at"` and `"quote"`: words at the reviewed head that show the failure can no longer happen; a question thread may quote the answering reply at `T3`; neither if its file is gone), `reopen` (resolved, but the defect remains; then reply) and `approve` (only if the user named approval; if the result, grant or provider refuses it, the rest is still sent and the note says so).
+Operations: `{"kind": "inline-discussion", "item": 1}` (a defect or question), `{"kind": "top-level-note", "summary": true}` (rendered from the result; may be `{"fixed": [...], "notes": [...]}`), `reply` (`"thread": "T3"` with `"body"`, or `"item"` for a finding still not fixed), `resolve` (with `"reason"`, `"at"` and `"quote"`: see `references/rereview.md`), `reopen` (resolved, but the defect remains; then reply) and `approve` (only if the user named approval; if it is refused, the rest is still sent).
 
 ## Only when needed
 

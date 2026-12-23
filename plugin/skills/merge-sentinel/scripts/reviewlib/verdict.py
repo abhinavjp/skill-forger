@@ -2,6 +2,7 @@
 
 An item is one of:
   defect     severity (Blocker..Low), title, issue, why, fix [, path, line]
+             [, blocks: false with not_blocking_because: a Medium or Low follow-up]
   question   title, issue, why, fix, decides (true/false), search [terms] [, hits_checked, path, line]
   dependency mr (the merge request that must merge first), why
   gate       scope (merge/delivery), title, basis (the fact or rule read), clear
@@ -27,6 +28,7 @@ from .gitlab import TransportError
 
 SEVERITIES = ("Blocker", "Critical", "High", "Medium", "Low")
 STOPS = ("Blocker", "Critical", "High")
+FOLLOW_UPS = "no blockers, follow-ups open"  # never an approval: a person decides whether they can wait
 FIELDS = ("title", "issue", "why", "fix")
 RANK = {"not assessed": 0, "eligible": 0, "unknown": 1, "held": 2}
 ANSWERS = ("met", "unmet", "unknown")
@@ -87,6 +89,26 @@ def _may_block(label: str, item: dict, asks: bool = True,
             "cannot hold this merge request, add \"override\": \"<the fact that shows it>\"."]
 
 
+def is_follow_up(item: dict) -> bool:
+    """A defect the reviewer filed as not blocking; lint has checked that it may be."""
+    return item.get("type") == "defect" and item.get("blocks") is False
+
+
+def _follow_up_may_block(label: str, item: dict) -> list:
+    # A fix says "check that ..." to the developer, so only the other fields are read for open facts.
+    return (_may_block(label, item, fields=("title", "issue", "why", "not_blocking_because"))
+            or _may_block(label, item, asks=False))
+
+
+def _follow_up_problems(label: str, item: dict) -> list:
+    problems = []
+    if _text(item.get("severity")).capitalize() in STOPS:
+        problems.append(f"{label}: blocks: false is only for Medium or Low; remove it, or correct the severity")
+    if not _text(item.get("not_blocking_because")):
+        problems.append(f"{label}: needs not_blocking_because (blocks is false)")
+    return problems + _follow_up_may_block(label, item)
+
+
 def lint(items: object, state: dict) -> list[str]:
     """Every problem at once, so one rerun fixes them all."""
     if not isinstance(items, list):
@@ -100,12 +122,16 @@ def lint(items: object, state: dict) -> list[str]:
         kind, label = item.get("type"), _label(number, item)
         if kind == "note":
             kind = item["type"] = "advisory"
+        if "blocks" in item and (kind != "defect" or not isinstance(item["blocks"], bool)):
+            problems.append(f"{label}: blocks is true or false, and only on a defect; remove it")
         if kind == "defect":
             missing = [f for f in FIELDS if not _text(item.get(f))]
             if _text(item.get("severity")).capitalize() not in SEVERITIES:
                 missing.append("severity (" + "/".join(SEVERITIES) + ")")
             if missing:
                 problems.append(f"{label}: needs {', '.join(missing)}")
+            if is_follow_up(item):
+                problems.extend(_follow_up_problems(label, item))
         elif kind == "question":
             missing = [f for f in FIELDS if not _text(item.get(f))]
             if not isinstance(item.get("decides"), bool):
@@ -415,9 +441,15 @@ def decide(state: dict, batch: dict, facts: dict) -> dict:
                                _text(item["clear"])))
     gate_holds, gate_states = _gates(state, batch.get("gates") or {})
     holds.extend(gate_holds)
+    gap = state.get("gate_gap") or ""  # no hold, but approval is refused and readiness is not claimed
+    if (verdict == "changes required" and not deciding and all(map(is_follow_up, defects))
+            and len(holds) == 1 and not gap):  # the one hold is the verdict's own: nothing else is outstanding
+        verdict = FOLLOW_UPS
+        holds = [_hold("merge", "unknown", f"Code review: {verdict}",
+                       f"{len(defects)} open defect{'s' if len(defects) != 1 else ''} filed as not blocking.",
+                       "Fix them and review again, or a person with authority accepts them as follow-ups.")]
     # Approval judges the code; only what the review itself found can refuse it.
     review_holds = [h for h in holds if h["scope"] == "merge"]
-    gap = state.get("gate_gap") or ""  # no hold, but approval is refused and readiness is not claimed
     holds.extend(provider_holds(state))
     merge, delivery = _levels(holds, state)
     target = (f"{state.get('project')}!{state.get('iid')}" if state.get("mode") == "gitlab"
@@ -473,7 +505,10 @@ def render(result: dict) -> str:
         out.append("Findings:")
         for item in result["findings"]:
             if item["type"] == "defect":
-                out.append(f"- {_text(item['severity']).capitalize()}: {_text(item['title'])}{_where(item)}")
+                out.append(f"- {_text(item['severity']).capitalize()}: {_text(item['title'])}{_where(item)}"
+                           + (f". Follow-up, does not block because: {_text(item['not_blocking_because'])}"
+                              + (f" (lint override: {_text(item['override'])})" if _text(item.get("override")) else "")
+                              if is_follow_up(item) else ""))
             else:
                 kind = "Question, decides correctness" if item["decides"] else "Question"
                 out.append(f"- {kind}: {_text(item['title'])}{_where(item)}")
@@ -520,8 +555,9 @@ def _dropped(out: Path, state: dict, items: list) -> list:
     items = [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
     present = {_text(i.get("title")) for i in items}
     now = [_text(i.get("title")) for i in items
-           if i.get("type") in ("advisory", "note", "question") and i.get("decides") is not True
-           and _text(i.get("title")) and _may_block("", i)]
+           if _text(i.get("title")) and (
+               i.get("type") in ("advisory", "note", "question") and i.get("decides") is not True
+               and _may_block("", i) or is_follow_up(i) and _follow_up_may_block("", i))]
     if now:
         try:
             path.write_text(json.dumps({"version": version, "titles": sorted(set(before) | set(now))}),

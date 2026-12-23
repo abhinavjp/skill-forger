@@ -12,4 +12,6 @@ Validate each claimed fix against current code, not the reply or the resolved fl
 
 ## Threads
 
+A `resolve` needs `"reason"`, plus `"at"` and `"quote"`: words at the reviewed head that show the failure can no longer happen. A question thread may quote the answering reply at `T3`. Give neither if its file is gone.
+
 When a location cannot be matched with certainty, do not resolve, reopen or reply automatically; report the gap. For a resolved thread that persists and with permission, reopen, then reply.
