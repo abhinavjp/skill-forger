@@ -591,6 +591,9 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failur
     if refs.get("head_sha") != head:
         raise ValidationError(f"stale head: reviewed {head[:12]}, live {str(refs.get('head_sha'))[:12]}; "
                               "take the snapshot again and review what changed")
+    moved = snapshot.policy_moved(transport, state, info.get("target_branch", ""))
+    if moved:
+        raise ValidationError(f"{moved}; take the snapshot again and judge the change by the policy it prints")
     me = transport.get_json("user").get("username")
     if not me:
         raise ValidationError("cannot tell which account is writing: the provider gave no user name")

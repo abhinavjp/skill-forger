@@ -2,7 +2,7 @@
 
 ## Failures and uncertainty
 
-`publish.py` reports each operation. `failed` did not happen: fix the cause and run the same command again. `UNCERTAIN` may have happened: run the same command again; it reads the remote first and sends only what is absent. `skipped` is already there. A stale head stops every write: snapshot again and review what moved. Report what was and was not published.
+`publish.py` reports each operation. `failed` did not happen: fix the cause and run the same command again. `UNCERTAIN` may have happened: run the same command again; it reads the remote first and sends only what is absent. `skipped` is already there. A stale head, or a policy edited or unreadable since the snapshot, stops every write: snapshot again and review what moved. Report what was and was not published.
 
 ## Writing through a connector
 

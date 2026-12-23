@@ -15,7 +15,7 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import publish  # noqa: E402
-from reviewlib import policy, snapshot, verdict  # noqa: E402
+from reviewlib import gitlab, policy, snapshot, verdict  # noqa: E402
 from test_evidence import Command  # noqa: E402
 from test_snapshot import HEAD  # noqa: E402
 
@@ -496,6 +496,47 @@ class Written(Reviewed):
             status, printed = self.send()
             self.assertEqual((status, self.approvals()), (2, []), text + printed)
             self.assertIn("gate", printed)
+
+    def test_a_policy_edited_after_the_snapshot_stops_every_write(self):
+        def absent():
+            self.fake.raw.pop((DEFAULT, "main"), None)
+
+        def failing():
+            real = self.fake.request
+
+            def request(method, path, params=None, body=None):
+                if path.endswith("/raw") and "policy" in path:
+                    raise gitlab.TransportError("no", 500)
+                return real(method, path, params, body)
+            self.fake.request = request
+
+        for before, edit, said in ((OTHER, lambda: self.target(OTHER + "- Sign-off.\n"), "policy changed"),
+                                   (OTHER, absent, "policy changed"),
+                                   (None, lambda: self.target(OTHER), "policy changed"),
+                                   (OTHER, failing, "policy could not be read again"),
+                                   (None, failing, "policy could not be read again")):
+            self.setUp()
+            (self.out / "take.json").unlink()
+            absent()
+            if before:
+                self.target(before)
+            self.assertEqual(self.take_cli()[0], 0)
+            self.run_cli("show", self.out, "--policy")
+            gates = {g["id"]: {"state": "met", "basis": "CI job 12."} for g in snapshot.load(self.out)["gates"]}
+            edit()
+            status, text = self.send(gates=gates)
+            self.assertEqual((status, self.fake.writes), (2, []), (before, said, text))
+            self.assertIn(said, text)
+            self.assertIn("nothing sent", text)
+
+    def test_a_named_local_policy_is_read_again_too(self):
+        gates = self.answers("met", "met", "met")
+        self.local_policy(POLICY + "- And another rule.\n")
+        status, text = self.send(gates=gates)
+        self.assertEqual((status, self.fake.writes), (2, []), text)
+        self.assertIn("policy changed", text)
+        self.local_policy(POLICY)
+        self.assertEqual(self.send(gates=gates)[0], 0)
 
     def approval(self, text):
         """(take's output, publish's status, approvals sent, its output), every listed gate answered met."""

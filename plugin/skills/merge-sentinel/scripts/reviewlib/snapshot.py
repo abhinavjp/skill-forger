@@ -271,6 +271,9 @@ def _thread(discussion: dict) -> dict:
             "notes": len(notes), "text": "\n".join(lines)}
 
 
+POLICY_UNREAD = "the project policy could not be read"
+
+
 def _policy(named: str, files: list, read, ref: str) -> tuple:
     """(text, source) of the review policy; the text is None when the default one could not be read.
 
@@ -319,6 +322,20 @@ def _review_policy(out: Path, command: str, named: str, files: list, read, ref: 
     if source:
         source["hash"] = _hash(text)
     return text, source, stated_gates(text or "")
+
+
+def policy_moved(transport, state: dict, target: str) -> str:
+    """Why the policy this review followed may not be the one in force now, or ""."""
+    try:
+        text, _ = _policy(state.get("policy_named") or "", state["files"],
+                          lambda name: _raw_file(transport, state["project"], name, target) if target else ABSENT,
+                          target)
+    except SnapshotError as error:
+        return f"the policy could not be read again ({error})"
+    then = (state.get("policy_source") or {}).get("hash", "")
+    if text is None:  # one that take could not read either already leaves the coverage incomplete
+        return "" if POLICY_UNREAD in state["problems"] else "the project policy could not be read again"
+    return "" if (_hash(text) if text else "") == then else "the project policy changed after the snapshot"
 
 
 def policy_origin(state: dict) -> str:
@@ -378,7 +395,7 @@ def fetch(transport: Transport, mr: str, out: Path, policy_path: str = "") -> di
         out, command, policy_path, files,
         lambda name: _raw_file(transport, project, name, target) if target else ABSENT, target)
     if policy is None:
-        problems.append("the project policy could not be read")
+        problems.append(POLICY_UNREAD)
     threads = [_thread(d) for d in discussions]
     pipeline = info.get("head_pipeline") or {}
     state = {
