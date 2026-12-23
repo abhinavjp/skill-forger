@@ -362,10 +362,10 @@ def _resolution(out: Path, state: dict, request: dict, notes: list, transport) -
                               "and words from there that show the failure can no longer happen (for a question, "
                               "the reply that answers it may be quoted from thread T<n>)")
     if DEFECT.match(str((notes or [{}])[0].get("body", ""))):
-        side, _, name = at.rpartition("base:")
+        name = at.rpartition("base:")[2]
         name = re.sub(r":\d+(-\d+)?$", "", name)
         files = {p for f in state["files"] for p in (f["path"], f["old_path"])}
-        words = re.fullmatch(r"(description|title|commit|thread|T\d|policy)\b.*", name, re.I) and name not in files
+        words = re.fullmatch(r"(description|title|commit|thread|T\d+|policy)\b.*", name, re.I) and name not in files
         gone = at.startswith("base:") and any(f["old_path"] == name and f["kind"] == "deleted"
                                               for f in state["files"])
         if words or (at.startswith("base:") and not gone):

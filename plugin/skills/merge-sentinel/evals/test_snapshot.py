@@ -434,6 +434,7 @@ class Lifecycle(Base):
         resolve = {"kind": "resolve", "thread": "T1", "reason": "the author says it is fixed"}
         for extra, refusal in (({}, 'give "at" and "quote"'),
                                ({"at": "T1", "quote": "Fixed in the last push"}, "closed only on the code"),
+                               ({"at": "T12", "quote": "Fixed in the last push"}, "closed only on the code"),
                                ({"at": "description", "quote": "see group/lib!7"}, "closed only on the code"),
                                ({"at": "base:src/f0.py", "quote": "keep old"}, "closed only on the code"),
                                ({"at": "src/f0.py:2", "quote": "stops after three"}, "does not contain that quote")):
