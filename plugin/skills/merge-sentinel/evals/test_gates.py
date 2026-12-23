@@ -380,7 +380,7 @@ class WithoutGateSections(Reviewed):
 class Quoted(Reviewed):
     def test_a_quote_given_for_a_met_gate_must_be_where_it_says(self):
         self.run_cli("show", self.out, "--policy")
-        for at, quote, wrong in (("description", "see group/lib!7", ""),
+        for at, quote, wrong in (("description", "Plain.", ""),
                                  ("policy", "A rollback script exists for every", "quotes the gate itself"),
                                  ("policy", "The API owner refused the change", "does not contain that quote"),
                                  ("src/absent.py:3", "rollback exists", "src/absent.py"),
