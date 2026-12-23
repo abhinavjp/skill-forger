@@ -23,7 +23,8 @@ Then ask only what is still open, several items per command: `file <dir> <path>.
 ## Judge
 
 - A defect is a concrete failure the change causes or was meant to stop, traced in code you read, including code that breaks a requirement you can read: that is a defect, not a question, even when the fix needs a fact you do not have. An untraced suspicion is a question.
-- One failure often has more than one place. Search the other writers, callers and same-pattern sites of what the change guards or alters, changed or not, and name every failing one in that finding.
+- One failure often has more than one place. Search the other writers, callers and same-pattern sites of what the change guards or alters, changed or not, and name every failing one in that finding. For a fix, also search files it did not touch for the construct it replaced, such as sibling implementations. For a secret, trace every sender, including a library's own client.
+- Check new calls' default output, page and length limits against real data sizes, not test data.
 - High or above names who reaches the bad state (caller, writer, entry point or setting) with `path:line`. If you found none, ask a question with `decides: true` instead.
 - Check a claim the result depends on ("fixed", "handled by the library", "tested") at the revision that will actually run, such as the pinned dependency version.
 - Before proposing a fix, check who else uses what it changes.
