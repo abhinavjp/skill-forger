@@ -509,23 +509,97 @@ class Lifecycle(Base):
         away = dict(resolve, at="src/f0.py:8", quote="changed far away")
         self.assertEqual(self.send(fake, away, items=[], relies_on=[], head=fake.head)[1], 0)
 
-    def test_only_the_threads_own_deleted_file_closes_it_on_the_old_version(self):
-        for path, allowed in (("src/gone.py", True), ("src/f0.py", False)):
-            with self.subTest(path=path):
-                fake = Fake(notes=[self.thread(position={"new_path": path, "old_path": path, "old_line": 1})])
-                fake.diffs.append({"old_path": "src/gone.py", "new_path": "src/gone.py", "deleted_file": True,
-                                   "diff": "@@ -1 +0,0 @@\n-the retry never stops\n"})
+    def test_only_removing_the_file_after_the_thread_was_raised_closes_it_unquoted(self):
+        then, position = "a" * 40, {"new_path": "src/gone.py", "old_path": "src/gone.py", "new_line": 1}
+        cases = (("removed since", dict(position, head_sha=then), True, False, True),
+                 ("never there", dict(position, head_sha=then), False, False, False),
+                 ("renamed", dict(position, head_sha=then), True, True, False),
+                 ("a removed line of a file already deleted", {"new_path": "src/gone.py", "old_line": 1}, False, False,
+                  False),
+                 ("another file", {"new_path": "src/f0.py", "new_line": 1, "head_sha": then}, False, False, False))
+        for name, where, existed, renamed, allowed in cases:
+            with self.subTest(name):
+                fake = Fake(notes=[self.thread(position=where)])
+                gone = {"old_path": "src/gone.py", "new_path": "src/gone.py", "deleted_file": True,
+                        "diff": "@@ -1 +0,0 @@\n-the retry never stops\n"}
+                if renamed:
+                    gone = {"old_path": "src/gone.py", "new_path": "src/kept.py", "renamed_file": True, "diff": ""}
+                fake.diffs.append(gone)
                 fake.count = "2"
                 fake.raw[("src/gone.py", BASE)] = b"the retry never stops\n"
+                if existed:
+                    fake.raw[("src/gone.py", then)] = b"the retry never stops\n"
                 self.grant("resolve")
                 self.take(fake)
-                resolve = {"kind": "resolve", "thread": "T1", "reason": "the file is removed",
-                           "at": "base:src/gone.py:1", "quote": "the retry never stops"}
+                resolve = {"kind": "resolve", "thread": "T1", "reason": "the file is removed"}
+                quoted = dict(resolve, at="base:src/gone.py:1", quote="the retry never stops")
                 if allowed:
                     self.assertEqual(self.send(fake, resolve, items=[], relies_on=[])[1], 0)
                 else:
                     with self.assertRaisesRegex(ValidationError, "closed only on the code"):
-                        self.send(fake, resolve, items=[], relies_on=[])
+                        self.send(fake, quoted, items=[], relies_on=[])
+                    self.assertEqual(fake.writes, [])
+
+    def refused(self, fake, at, quote, why="have not changed"):
+        with self.assertRaisesRegex(ValidationError, why):
+            self.send(fake, {"kind": "resolve", "thread": "T1", "reason": "fixed", "at": at, "quote": quote},
+                      items=[], relies_on=[], head=fake.head)
+        self.assertEqual(fake.writes, [])
+
+    def closed(self, fake, at, quote):
+        resolve = {"kind": "resolve", "thread": "T1", "reason": "fixed", "at": at, "quote": quote}
+        self.assertEqual(self.send(fake, resolve, items=[], relies_on=[], head=fake.head)[1], 0)
+
+    def test_a_quote_that_only_starts_far_from_the_flagged_line_does_not_close(self):
+        fake = self.pushed(self.CODE, self.CODE, new_line=6)
+        self.take(fake)
+        self.refused(fake, "src/f0.py:3", "line 3 line 4 line 5 line 6")
+
+    def test_an_unchanged_flagged_line_does_not_close_when_the_raised_version_cannot_be_read(self):
+        fake = self.pushed(self.CODE, self.CODE)
+        note = fake.discussions[0]["notes"][0]
+        note["body"] += "\n\nMerge Sentinel · evidence-led review · head 0123abcd"
+        self.take(fake)
+        self.refused(fake, "src/f0.py:3", "line 3 line 4")
+
+    def test_a_change_below_does_not_let_the_untouched_flagged_line_close(self):
+        fake = self.pushed(self.CODE, self.CODE[:4] + ["new comment"] + self.CODE[5:])
+        self.take(fake)
+        self.refused(fake, "src/f0.py:3", "line 3 line 4")
+        self.closed(fake, "src/f0.py:5", "new comment")
+
+    def test_a_guard_added_above_closes_a_thread_the_provider_moved(self):
+        after = self.CODE[:2] + ["guard the call"] + self.CODE[2:]
+        fake = self.pushed(self.CODE, after, new_line=4)
+        fake.discussions[0]["notes"][0]["position"]["head_sha"] = fake.head
+        self.take(fake)
+        self.refused(fake, "src/f0.py:4", "line 3")
+        self.closed(fake, "src/f0.py:3", "guard the call")
+
+    def test_a_comment_on_a_whole_file_or_a_removed_line_does_not_crash(self):
+        for where in ({"new_line": None}, {"new_line": None, "old_line": 3}):
+            with self.subTest(where=where):
+                fake = self.pushed(self.CODE, self.CODE, **where)
+                self.take(fake)
+                self.closed(fake, "src/f0.py:3", "line 3 line 4")
+
+    def test_a_question_is_not_answered_by_quoting_it_back(self):
+        fake = Fake(notes=[self.thread(body="**Question: Who calls this?**")])
+        fake.discussions[0]["notes"].append({"id": 2, "body": "> Who calls this?\n\nLooking.",
+                                             "author": {"username": "dev"}})
+        self.grant("resolve")
+        self.take(fake)
+        self.refused(fake, "T1", "Who calls this", "no reply from someone else")
+
+    def test_a_thread_that_is_no_longer_listed_is_not_resolved(self):
+        fake = Fake(notes=[self.thread()])
+        self.grant("resolve")
+        self.take(fake)
+        fake.discussions.clear()
+        with self.assertRaises(ValidationError):
+            self.send(fake, dict({"kind": "resolve", "thread": "T1", "reason": "fixed"}, **SEEN), items=[],
+                      relies_on=[])
+        self.assertEqual(fake.writes, [])
 
     def test_a_listed_finding_cannot_also_be_fixed(self):
         self.grant("top-level-note")

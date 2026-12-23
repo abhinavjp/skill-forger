@@ -133,6 +133,23 @@ def _check(out: Path, state: dict, at: str, quote: str, transport) -> str:
             f"{' --ref base' if side == 'base' else ''})")
 
 
+def _not_done(state: dict, kind: str, quote: str, rule: str) -> str:
+    """Why the quoted words do not record the gate as done: an unticked item, or the gate restated as to do."""
+    lines = [quote]
+    if kind == "description":
+        described = (state.get("description") or "").split("\n")
+        lines = [described[n - 1] for n in _places(dict(enumerate(described, 1)), quote)] or lines
+    box = r"\s*(?:[-*+]|\d+\.)?\s*\[%s\]"
+    if all(re.match(box % r"\s", line) for line in lines):
+        return "that is an unticked checklist item"
+    if rule and all(not re.match(box % "[xX]", line) and rule in _plain(line)
+                    and re.search(r"\b(?:not|pending|todo|tbd|awaiting|outstanding|yet)\b",
+                                  _plain(line).replace(rule, " "))
+                    for line in lines):
+        return "that restates the gate as still to be done"
+    return ""
+
+
 def gate_problems(out: Path, state: dict, batch: dict, transport) -> list[str]:
     """A met gate may give the words that show it: they are checked like any other quote.
 
@@ -146,6 +163,7 @@ def gate_problems(out: Path, state: dict, batch: dict, transport) -> list[str]:
         quote, at = _plain(str(answer.get("quote") or "")), str(answer.get("at") or "")
         kind, name = located(state, at)[:2]
         wrong = ("it needs a location and a quote of at least 6 characters" if not at.strip() or len(quote) < 6
+                 else _not_done(state, kind, quote, rules.get(key, "")) if _not_done(state, kind, quote, rules.get(key, ""))
                  else "the policy states the gate and cannot show that it is met"
                  if kind == "policy" or name in (POLICY, policy_path(state))
                  else "that quotes the gate itself, which does not show that it is met" if quote in rules.get(key, "")

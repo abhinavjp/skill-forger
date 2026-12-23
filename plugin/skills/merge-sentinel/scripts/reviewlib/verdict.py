@@ -354,7 +354,8 @@ def _discussions_hold(count: int) -> dict:
 
 def shown_level(result: dict, scope: str) -> str:
     """The level as reported: nothing is called eligible while the policy may state a gate nobody listed."""
-    return "not established" if result.get("gate_gap") and result[scope] == "eligible" else result[scope]
+    gap = result.get("gate_gap") or scope == "delivery" and result.get("group_gap")
+    return "not established" if gap and result[scope] == "eligible" else result[scope]
 
 
 def public_gap(gap: str) -> str:
@@ -439,6 +440,7 @@ def group(results: list) -> None:
     """Rounds in one input are one delivery: a held merge request holds the group's delivery."""
     own = [r["delivery"] for r in results]  # before any round is changed, so no hold cites itself back
     for result in results:
+        result["group_gap"] = any(other.get("gate_gap") for other in results)
         for other, level in zip(results, own):
             if other is result or level in ("eligible", "not assessed"):
                 continue

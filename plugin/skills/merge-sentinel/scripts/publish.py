@@ -352,47 +352,107 @@ def _may_resolve(out: Path, request: dict, notes: list, items: list, me: str, at
                                      "that file may be it)" if lost and not same else ""))
 
 
-def _resolution(out: Path, state: dict, request: dict, notes: list, transport, me: str, now: tuple) -> None:
+def _stands(read, head: str, note: dict):
+    """A test of head lines (first, last) of the thread's file: do they only repeat what the thread was raised on?
+
+    None when no line of the head is the flagged one: a removed line, a whole-file comment, or a flagged
+    line that has changed since. GitLab moves a position along with a push, so a thread without our signature
+    that stands at this head may have been moved here: only the flagged line itself is then known to be old.
+    """
+    where = note.get("position") or {}
+    path, line, then = where.get("new_path"), where.get("new_line"), where.get("head_sha")
+    if not line or not then:
+        return None
+    signed = SIGNED.search(note.get("body", ""))
+    raised = signed.group(1) if signed else then
+    after = read(path, head)
+
+    def near(at: int):
+        return lambda first, last: first <= at + AROUND and last >= at - AROUND
+
+    at = line
+    if then != head:
+        before = read(path, then)
+        if not before or not after or not _blocks(tuple(before), tuple(after))[1]:
+            return near(line)  # the versions cannot be compared
+        at = _moved(before, after, line)
+        if at is None:
+            return None
+    here = head.startswith(raised)
+    if here and not signed:
+        return lambda first, last: first <= at <= last
+    before = after if here else read(path, raised)
+    if not before or not after or not _blocks(tuple(before), tuple(after))[1]:
+        return near(at)
+    origin = _moved(before, after, at, back=True)
+    intact = origin is not None and (before[max(0, origin - 1 - AROUND):origin + AROUND]
+                                     == after[max(0, at - 1 - AROUND):at + AROUND])
+
+    def stands(first: int, last: int) -> bool:
+        return (all(_moved(before, after, n, back=True) is not None for n in range(first, last + 1))
+                and (first <= at <= last or intact and at - AROUND <= first and last <= at + AROUND))
+    return stands
+
+
+def _end(lines: list, start: int, quote: str) -> int:
+    """The line on which a quote that starts at `start` ends."""
+    words = []
+    for number in range(start, len(lines) + 1):
+        words += basis._plain(lines[number - 1]).split()
+        if quote in " ".join(words):
+            return number
+    return len(lines)
+
+
+def _resolution(out: Path, state: dict, request: dict, notes: list, transport, me: str, read, head: str) -> None:
     """A thread is closed on words that can be read, not on a claim.
 
     Only a question may close on words that are not code. Every other thread may state a defect, so it
-    closes on the code at the reviewed head, or on the old version of its own file when that file is gone.
+    closes on the code at the reviewed head, or because the file it was raised on has since been removed.
     """
-    if all(n.get("resolved") for n in notes if n.get("resolvable")):
+    if notes and all(n.get("resolved") for n in notes if n.get("resolvable")):
         return  # nothing left to close
     at, quote = request["at"], basis._plain(request["quote"])
 
     def refuse(why: str):
         raise ValidationError(f"{request['label']} refused: {why}")
 
+    if not notes:
+        refuse("this thread is not among the merge request's discussions now; take the snapshot again")
+    first = notes[0]
+    where = first.get("position") or {}
+    path = where.get("new_path")
+    question = QUESTION.match(str(first.get("body", "")))
+    kind, name, line, last = basis.located(state, at)
+    if not question and path:  # nothing needs quoting: the listing shows the file is gone
+        signed = SIGNED.search(first.get("body", ""))
+        raised = signed.group(1) if signed else where.get("head_sha")
+        if (raised and read(path, raised)  # it was there when the thread was raised, and is not renamed
+                and not any(f["old_path"] == path and f["path"] != path for f in state["files"])
+                and snapshot._raw_file(transport, state["project"], path, head) is snapshot.ABSENT):
+            return
     if not at or len(quote) < 6:
         refuse('give "at" and "quote": path:line at the reviewed head and words from there that show the failure '
                "can no longer happen (for a question, the reply that answers it may be quoted from thread T<n>)")
-    first = (notes or [{}])[0]
-    question = QUESTION.match(str(first.get("body", "")))
-    kind, name, line, last = basis.located(state, at)
     if question and kind == "thread":  # an answer is someone else's reply, never the question or a header
-        if any(quote in basis._plain(str(n.get("body", "")))
-               for n in notes[1:] if not n.get("system") and _author(n) != me):
+        if quote not in basis._plain(str(first.get("body", ""))) and any(
+                quote in basis._plain(re.sub(r"(?m)^\s*>.*$", "", str(n.get("body", ""))))
+                for n in notes[1:] if not n.get("system") and _author(n) != me):
             return
         refuse("no reply from someone else in this thread contains that quote")
-    if not question:
-        where = first.get("position") or {}
-        own = {where.get("new_path"), where.get("old_path")} - {None}
-        gone = kind == "base" and name in own and any(f["old_path"] == name and f["kind"] == "deleted"
-                                                      for f in state["files"])
-        if kind != "head" and not gone:
-            refuse("this thread states a defect, so it is closed only on the code at the reviewed head (path:line), "
-                   "not on a reply, a description or the old version; if you cannot quote it, reply and leave "
-                   "the thread open")
+    if not question and kind != "head":
+        refuse("this thread states a defect, so it is closed only on the code at the reviewed head (path:line), "
+               "not on a reply, a description or the old version; if you cannot quote it, reply and leave "
+               "the thread open")
     wrong = basis._check(out, state, at, quote, transport)
     if wrong:
         refuse(wrong)
-    at_line, intact = now
-    if not question and intact and kind == "head" and name == (first.get("position") or {}).get("new_path"):
-        places = basis._places(dict(enumerate(snapshot.lines_of(snapshot.file_text(out, name, "head", transport)), 1)),
-                               quote)
-        if all(abs(n - at_line) <= AROUND for n in places if not line or line - basis.NEAR <= n <= last + basis.NEAR):
+    stands = not question and kind == "head" and name == path and _stands(read, head, first)
+    if stands:
+        lines = snapshot.lines_of(snapshot.file_text(out, name, "head", transport))
+        places = [n for n in basis._places(dict(enumerate(lines, 1)), quote)
+                  if not line or line - basis.NEAR <= n <= last + basis.NEAR]
+        if all(stands(n, _end(lines, n, quote)) for n in places):
             refuse("those are the lines the thread was raised on, and they have not changed; quote what now stops "
                    "the failure, or reply and leave the thread open")
 
@@ -755,9 +815,7 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failur
             _may_resolve(out, request, live.get(request["thread"]) or [], batch.get("items") or [], me,
                          now.get(request["thread"], (None,))[0], apart, request["thread"] in lost)
             notes = live.get(request["thread"]) or []
-            first = (notes or [{}])[0]
-            place = now.get(request["thread"]) or (_now(read, head, first) if first.get("position") else (None, None))
-            _resolution(out, state, request, notes, transport, me, place)
+            _resolution(out, state, request, notes, transport, me, read, head)
 
     pending = []
     with file_lock(ledger_path):

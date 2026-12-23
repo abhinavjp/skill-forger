@@ -15,7 +15,7 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import publish  # noqa: E402
-from reviewlib import gitlab, policy, snapshot, verdict  # noqa: E402
+from reviewlib import basis, gitlab, policy, snapshot, verdict  # noqa: E402
 from test_evidence import Command  # noqa: E402
 from test_snapshot import HEAD  # noqa: E402
 
@@ -357,6 +357,11 @@ class Computed(Reviewed):
         verdict.group([eligible, other])
         self.assertEqual((eligible["delivery"], other["delivery"], eligible["holds"] + other["holds"]),
                          ("eligible", "not assessed", []))
+        eligible = dict(held, delivery="eligible", merge="eligible", holds=[])
+        gapped = dict(eligible, target="other", gate_gap="a gate cannot be read", holds=[])
+        verdict.group([eligible, gapped])
+        self.assertEqual([verdict.shown_level(eligible, scope) for scope in ("delivery", "merge")],
+                         ["not established", "eligible"])
 
 
 class NoPolicy(Reviewed):
@@ -399,6 +404,25 @@ class Quoted(Reviewed):
     def test_a_basis_in_words_is_not_taken_for_a_quote(self):
         self.assertEqual(self.result(gates=self.answers("met", "met", "met", basis='The owner wrote "fine" in chat.'))
                          ["merge"], "eligible")
+
+
+class NotDone(unittest.TestCase):
+    RULE = "qa signed off before merge"
+
+    def says(self, description, quote):
+        return basis._not_done({"description": description}, "description", basis._plain(quote), self.RULE)
+
+    def test_an_unticked_or_pending_restatement_is_not_evidence(self):
+        for line in ("- [ ] QA signed off before merge", "QA signed off before merge: pending",
+                     "QA signed off before merge, not yet"):
+            with self.subTest(line=line):
+                self.assertTrue(self.says(line, "QA signed off before merge"))
+
+    def test_a_ticked_or_completed_line_is(self):
+        for line in ("- [x] QA signed off before merge", "QA signed off before merge by Dana on Monday",
+                     "- [x] QA signed off before merge; load test pending"):
+            with self.subTest(line=line):
+                self.assertEqual(self.says(line, "QA signed off before merge"), "")
 
 
 class Unestablished(Reviewed):
