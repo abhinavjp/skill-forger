@@ -122,8 +122,11 @@ def summary_body(summary: object, batch: dict, head: str) -> str:
         findings.append(f"- {severity}: {_text(item['title'])}{where}")
     if findings:
         out.append("**Findings**\n" + "\n".join(findings))
-    out.append(f"**Merge: {result['merge']}**")
-    out.append(f"**Delivery: {result['delivery']}**")
+    out.append(f"**Merge: {rules.shown_level(result, 'merge')}**")
+    out.append(f"**Delivery: {rules.shown_level(result, 'delivery')}**")
+    if result.get("gate_gap"):
+        out.append(f"**Readiness is not established:** {rules.public_gap(result['gate_gap'])}. To clear: the policy "
+                   'owner puts every gate under "## Merge gates" or "## Delivery gates" as a list item, then review again.')
     approving = any(op.get("kind") == "approve" for op in batch.get("operations") or [])
     holds = [f"- {h['title']}"
              f"{' (before this review' + chr(39) + 's approval)' if approving and APPROVALS_LEFT.fullmatch(h['title']) else ''}"
@@ -164,7 +167,8 @@ def summary_identity(summary: object, batch: dict, head: str) -> str:
                        sorted([str(i.get(k, "")) for k in ("type", "severity", "title", "mr", "path")]
                               for i in batch.get("items") or []),
                        extra.get("fixed"), extra.get("notes"), batch.get("unread")]
-                      + ([result["gates"]] if result.get("gates") else []), sort_keys=True)
+                      + ([result["gates"]] if result.get("gates") else [])
+                      + ([result["gate_gap"]] if result.get("gate_gap") else []), sort_keys=True)
 
 
 def _title_of(body: str) -> str:

@@ -377,6 +377,38 @@ class WithoutGateSections(Reviewed):
         self.assertEqual((result["merge"], result["delivery"], result["holds"]), ("eligible", "not assessed", []))
 
 
+class Unestablished(Reviewed):
+    TEXT = "## Delivery gates\n- Tag exists\n\n## Severity\n- Private wording: a gated release is High.\n"
+
+    def test_readiness_is_not_claimed_while_a_gate_may_be_unlisted(self):
+        result = self.result(gates=self.answers("met"))
+        block = verdict.render(result)
+        self.assertFalse(result["ready_to_merge"])
+        self.assertIn("Ready to merge: not established (Policy line 5 may state a gate that is not listed", block)
+        self.assertIn("\nMerge: not established\nDelivery: not established\n", block)
+        self.assertEqual(result["holds"], [])  # said, not held
+        note = publish.summary_body(True, {"_result": result}, HEAD)
+        self.assertIn("**Merge: not established**", note)
+        self.assertIn("**Delivery: not established**", note)
+        self.assertIn("policy line 5 may state a gate", note)
+        self.assertNotIn("eligible", block + note)
+        self.assertNotIn("Private wording", note)  # the policy may be the user's own file
+        self.assertTrue(publish.contradiction("Safe to merge.", result))
+
+    def test_a_resolved_thread_does_not_bring_readiness_back(self):
+        result = self.result(gates=self.answers("met"))
+        state = dict(snapshot.load(self.out), threads=[{"id": "t1", "resolvable": True, "resolved": False}])
+        held = dict(result, holds=[verdict._discussions_hold(1)], merge="held")
+        after = verdict.after_resolving(held, state, {"t1": True})
+        self.assertEqual((after["merge"], after["ready_to_merge"]), ("eligible", False))
+
+    def test_a_real_hold_is_still_named(self):
+        result = self.result(gates=self.answers("met"), items=[
+            {"type": "gate", "scope": "merge", "title": "Sign-off", "basis": "Policy line 5.", "clear": "Get it."}])
+        self.assertIn("Merge: held", verdict.render(result))
+        self.assertIn("Ready to merge: no (Sign-off)", verdict.render(result))
+
+
 class Unlisted(Reviewed):
     TEXT = "## Merge gates\nThe tests must pass.\n"
 

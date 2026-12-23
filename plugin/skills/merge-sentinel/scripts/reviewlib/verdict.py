@@ -342,6 +342,7 @@ def after_resolving(result: dict, state: dict, changed: dict) -> dict:
                            "Check the merge request again."))
     merge, delivery = _levels(holds, state)
     ready = (result["code_verdict"] == "approve" and result["coverage"].startswith("complete")
+             and not state.get("gate_gap")
              and merge == "eligible" and state.get("mode") == "gitlab")
     return dict(result, holds=holds, merge=merge, delivery=delivery, ready_to_merge=ready)
 
@@ -349,6 +350,18 @@ def after_resolving(result: dict, state: dict, changed: dict) -> dict:
 def _discussions_hold(count: int) -> dict:
     return _hold("merge", "held", f"{count or 'Some'} unresolved discussion{'s' if count != 1 else ''}",
                  "Open threads block merging.", "Resolve each thread once its point is settled.")
+
+
+def shown_level(result: dict, scope: str) -> str:
+    """The level as reported: nothing is called eligible while the policy may state a gate nobody listed."""
+    return "not established" if result.get("gate_gap") and result[scope] == "eligible" else result[scope]
+
+
+def public_gap(gap: str) -> str:
+    """The gap without the policy's words: the policy may be a file of the user's own."""
+    line = re.match(r"Policy line \d+", gap)
+    return (f"{line[0].lower()} may state a gate that this review could not list" if line
+            else "the project policy could not be checked for gates")
 
 
 def _levels(holds: list, state: dict) -> tuple:
@@ -403,7 +416,7 @@ def decide(state: dict, batch: dict, facts: dict) -> dict:
     holds.extend(gate_holds)
     # Approval judges the code; only what the review itself found can refuse it.
     review_holds = [h for h in holds if h["scope"] == "merge"]
-    gap = state.get("gate_gap") or ""  # refuses approval only: it holds neither merge nor delivery
+    gap = state.get("gate_gap") or ""  # no hold, but approval is refused and readiness is not claimed
     holds.extend(provider_holds(state))
     merge, delivery = _levels(holds, state)
     target = (f"{state.get('project')}!{state.get('iid')}" if state.get("mode") == "gitlab"
@@ -416,7 +429,9 @@ def decide(state: dict, batch: dict, facts: dict) -> dict:
         "coverage": ("complete" if not gaps else "incomplete") + f" ({len(state.get('files') or [])} changed files)",
         "approve_allowed": verdict == "approve" and not review_holds and not gap,
         "approve_blockers": [h["title"] for h in review_holds] + ([gap] if gap else []),
-        "ready_to_merge": verdict == "approve" and not gaps and merge == "eligible" and state.get("mode") == "gitlab",
+        "gate_gap": gap,
+        "ready_to_merge": (verdict == "approve" and not gaps and not gap and merge == "eligible"
+                           and state.get("mode") == "gitlab"),
     }
 
 
@@ -440,11 +455,12 @@ def _where(item: dict) -> str:
 
 
 def render(result: dict) -> str:
+    waits = [h["title"] for h in result["holds"] if h["scope"] == "merge"]
+    ready = ("yes" if result["ready_to_merge"] else f"no ({'; '.join(waits)})" if waits or not result.get("gate_gap")
+             else f"not established ({result['gate_gap']})")
     out = [f"RESULT {result['target']} at head {result['head']} (report this block as written)",
-           f"Code verdict: {result['code_verdict']}", f"Merge: {result['merge']}",
-           f"Delivery: {result['delivery']}",
-           "Ready to merge: " + ("yes" if result["ready_to_merge"] else
-                                 "no (" + "; ".join(h["title"] for h in result["holds"] if h["scope"] == "merge") + ")"),
+           f"Code verdict: {result['code_verdict']}", f"Merge: {shown_level(result, 'merge')}",
+           f"Delivery: {shown_level(result, 'delivery')}", f"Ready to merge: {ready}",
            "Approval: " + ("allowed" if result["approve_allowed"]
                            else "not allowed (" + "; ".join(result["approve_blockers"]) + ")")]
     if result["holds"]:
