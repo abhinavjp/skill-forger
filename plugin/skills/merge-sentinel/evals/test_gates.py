@@ -410,7 +410,7 @@ class NotDone(unittest.TestCase):
     RULE = "qa signed off before merge"
 
     def says(self, description, quote):
-        return basis._not_done({"description": description}, "description", basis._plain(quote), self.RULE)
+        return basis._not_done(description.split("\n"), 0, 0, basis._plain(quote), self.RULE)
 
     def test_an_unticked_or_pending_restatement_is_not_evidence(self):
         for line in ("- [ ] QA signed off before merge", "QA signed off before merge: pending",
@@ -423,6 +423,18 @@ class NotDone(unittest.TestCase):
                      "- [x] QA signed off before merge; load test pending"):
             with self.subTest(line=line):
                 self.assertEqual(self.says(line, "QA signed off before merge"), "")
+
+    def test_every_line_the_quote_covers_is_read(self):
+        for line in ("## Checklist\n- [ ] QA signed off before merge", "1) [ ] QA signed off before merge",
+                     "> - [ ] QA signed off before merge"):
+            with self.subTest(line=line):
+                self.assertTrue(self.says(line, line))
+
+    def test_a_rule_with_a_full_stop_and_a_negated_pending_word(self):
+        self.RULE = "qa signed off before merge."
+        self.assertTrue(self.says("QA signed off before merge: pending", "QA signed off before merge"))
+        done = "QA signed off before merge by Dana, no outstanding issues"
+        self.assertEqual(self.says(done, done), "")
 
 
 class Unestablished(Reviewed):

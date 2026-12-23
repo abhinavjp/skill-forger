@@ -560,7 +560,56 @@ class Lifecycle(Base):
         note = fake.discussions[0]["notes"][0]
         note["body"] += "\n\nMerge Sentinel · evidence-led review · head 0123abcd"
         self.take(fake)
-        self.refused(fake, "src/f0.py:3", "line 3 line 4")
+        self.refused(fake, "src/f0.py:3", "line 3 line 4", "cannot be read")
+
+    def test_the_same_words_elsewhere_or_reshaped_are_not_a_fix(self):
+        after = {"re-indented": (["  " + line for line in self.CODE], 3),
+                 "line endings": ([line + "\r" for line in self.CODE], 3),
+                 "moved": (self.CODE[4:] + self.CODE[:4], 9)}
+        for name, (lines, at) in after.items():
+            with self.subTest(name):
+                fake = self.pushed(self.CODE, lines)
+                self.take(fake)
+                self.refused(fake, f"src/f0.py:{at}", "line 3 line 4")
+
+    def test_renaming_the_file_does_not_make_its_old_lines_a_fix(self):
+        fake = self.pushed(self.CODE, self.CODE)
+        fake.diffs[0].update(old_path="src/f0.py", new_path="src/new.py", renamed_file=True)
+        fake.raw[("src/new.py", fake.head)] = fake.raw.pop(("src/f0.py", fake.head))
+        self.take(fake)
+        self.refused(fake, "src/new.py:3", "line 3 line 4")
+
+    def test_a_file_added_then_renamed_is_not_closed_unquoted(self):
+        fake = self.pushed(self.CODE, self.CODE)
+        fake.diffs[0].update(old_path="src/new.py", new_path="src/new.py", new_file=True)
+        fake.raw[("src/new.py", fake.head)] = fake.raw.pop(("src/f0.py", fake.head))
+        self.take(fake)
+        with self.assertRaisesRegex(ValidationError, "at the reviewed head"):
+            self.send(fake, {"kind": "resolve", "thread": "T1", "reason": "fixed"}, items=[], relies_on=[],
+                      head=fake.head)
+        self.assertEqual(fake.writes, [])
+
+    def test_a_refused_approval_alone_does_not_hold_the_next_round(self):
+        batch = self.root / "batch.json"
+        batch.write_text(json.dumps({"rounds": [{"snapshot": str(self.root / name), "items": [],
+                                                 "operations": [{"kind": kind}]}
+                                                for name, kind in zip("abc", ("approve", "reply", "approve"))]}),
+                         encoding="utf-8")
+        told = []
+
+        def send(transport, out, *rest, after_failure=False):
+            told.append(after_failure)
+            if out.name != "c":
+                raise ValidationError("refused")
+            return ["confirmed"], 0
+
+        with mock.patch.object(publish.rules, "evaluate", lambda typed, connector, **k: ([None] * len(typed), [])), \
+                mock.patch.object(publish, "publish", send), mock.patch.object(publish, "connect", lambda *a: None), \
+                mock.patch.object(publish.snapshot, "load", lambda out: {"host": ""}), \
+                mock.patch.object(publish, "plan", lambda *a: []), \
+                mock.patch.object(sys, "stdout", io.TextIOWrapper(io.BytesIO(), encoding="utf-8")):
+            status = publish.main(["--input", str(batch)])
+        self.assertEqual((status, told), (2, [False, False, True]))
 
     def test_a_change_below_does_not_let_the_untouched_flagged_line_close(self):
         fake = self.pushed(self.CODE, self.CODE[:4] + ["new comment"] + self.CODE[5:])

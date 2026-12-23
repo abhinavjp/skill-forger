@@ -352,11 +352,11 @@ def _may_resolve(out: Path, request: dict, notes: list, items: list, me: str, at
                                      "that file may be it)" if lost and not same else ""))
 
 
-def _stands(read, head: str, note: dict):
-    """A test of head lines (first, last) of the thread's file: do they only repeat what the thread was raised on?
+def _raised(read, head: str, note: dict):
+    """The thread's file as it was raised: (lines, flagged line, lines either side that are also old).
 
-    None when no line of the head is the flagged one: a removed line, a whole-file comment, or a flagged
-    line that has changed since. GitLab moves a position along with a push, so a thread without our signature
+    None when no line is flagged: a removed line or a whole-file comment. The lines are None when that
+    version cannot be told. GitLab moves a position along with a push, so a thread without our signature
     that stands at this head may have been moved here: only the flagged line itself is then known to be old.
     """
     where = note.get("position") or {}
@@ -365,43 +365,43 @@ def _stands(read, head: str, note: dict):
         return None
     signed = SIGNED.search(note.get("body", ""))
     raised = signed.group(1) if signed else then
-    after = read(path, head)
-
-    def near(at: int):
-        return lambda first, last: first <= at + AROUND and last >= at - AROUND
-
-    at = line
-    if then != head:
-        before = read(path, then)
-        if not before or not after or not _blocks(tuple(before), tuple(after))[1]:
-            return near(line)  # the versions cannot be compared
-        at = _moved(before, after, line)
-        if at is None:
-            return None
-    here = head.startswith(raised)
-    if here and not signed:
-        return lambda first, last: first <= at <= last
-    before = after if here else read(path, raised)
-    if not before or not after or not _blocks(tuple(before), tuple(after))[1]:
-        return near(at)
-    origin = _moved(before, after, at, back=True)
-    intact = origin is not None and (before[max(0, origin - 1 - AROUND):origin + AROUND]
-                                     == after[max(0, at - 1 - AROUND):at + AROUND])
-
-    def stands(first: int, last: int) -> bool:
-        return (all(_moved(before, after, n, back=True) is not None for n in range(first, last + 1))
-                and (first <= at <= last or intact and at - AROUND <= first and last <= at + AROUND))
-    return stands
+    before = read(path, raised)
+    if before and not then.startswith(raised):
+        moved = read(path, then)
+        line = _moved(before, moved, line, back=True) if moved and _blocks(tuple(before), tuple(moved))[1] else None
+    if not before or not line or line > len(before):
+        return None, 0, 0
+    return before, line, 0 if not signed and head.startswith(raised) else AROUND
 
 
-def _end(lines: list, start: int, quote: str) -> int:
-    """The line on which a quote that starts at `start` ends."""
-    words = []
-    for number in range(start, len(lines) + 1):
-        words += basis._plain(lines[number - 1]).split()
-        if quote in " ".join(words):
-            return number
-    return len(lines)
+def _was_there(was: tuple, quote: str) -> bool:
+    """Whether these words already covered, or sat beside, the flagged line: they then show no fix.
+
+    Compared as text, so re-indenting, moving or renaming the code does not make it a change.
+    """
+    before, at, spread = was
+    return any(first <= at <= last or at - spread <= first and last <= at + spread
+               for first in basis._places(dict(enumerate(before, 1)), quote)
+               for last in [basis._end(before, first, quote)])
+
+
+def _left(read, head: str, state: dict, was) -> bool:
+    """Whether the flagged code of a removed file may live on in a file the change still has."""
+    if not was:
+        return False
+    before, at, spread = was
+    if before is None:
+        return True
+    code = basis._plain(before[at - 1])
+    if len(code) < 6:
+        code = basis._plain("\n".join(before[max(0, at - 1 - spread):at + spread]))
+    for entry in state["files"]:
+        if entry["kind"] == "deleted":
+            continue
+        lines = read(entry["path"], head)
+        if lines is None or code in basis._plain("\n".join(lines)):
+            return True
+    return False
 
 
 def _resolution(out: Path, state: dict, request: dict, notes: list, transport, me: str, read, head: str) -> None:
@@ -423,22 +423,26 @@ def _resolution(out: Path, state: dict, request: dict, notes: list, transport, m
     where = first.get("position") or {}
     path = where.get("new_path")
     question = QUESTION.match(str(first.get("body", "")))
-    kind, name, line, last = basis.located(state, at)
+    kind, name = basis.located(state, at)[:2]
+    was = None if question else _raised(read, head, first)
     if not question and path:  # nothing needs quoting: the listing shows the file is gone
         signed = SIGNED.search(first.get("body", ""))
         raised = signed.group(1) if signed else where.get("head_sha")
         if (raised and read(path, raised)  # it was there when the thread was raised, and is not renamed
                 and not any(f["old_path"] == path and f["path"] != path for f in state["files"])
-                and snapshot._raw_file(transport, state["project"], path, head) is snapshot.ABSENT):
+                and snapshot._raw_file(transport, state["project"], path, head) is snapshot.ABSENT
+                and not _left(read, head, state, was)):
             return
     if not at or len(quote) < 6:
         refuse('give "at" and "quote": path:line at the reviewed head and words from there that show the failure '
                "can no longer happen (for a question, the reply that answers it may be quoted from thread T<n>)")
     if question and kind == "thread":  # an answer is someone else's reply, never the question or a header
-        if quote not in basis._plain(str(first.get("body", ""))) and any(
-                quote in basis._plain(re.sub(r"(?m)^\s*>.*$", "", str(n.get("body", ""))))
-                for n in notes[1:] if not n.get("system") and _author(n) != me):
-            return
+        asked, bare = basis._plain(str(first.get("body", ""))), quote.rstrip(" .!?;:,")
+        for n in notes[1:]:
+            said = basis._plain(re.sub(r"(?m)^\s*>.*$", "", str(n.get("body", ""))))
+            if (not n.get("system") and _author(n) != me and quote in said
+                    and (quote not in asked or said.rstrip(" .!?;:,") == bare)):
+                return
         refuse("no reply from someone else in this thread contains that quote")
     if not question and kind != "head":
         refuse("this thread states a defect, so it is closed only on the code at the reviewed head (path:line), "
@@ -447,14 +451,14 @@ def _resolution(out: Path, state: dict, request: dict, notes: list, transport, m
     wrong = basis._check(out, state, at, quote, transport)
     if wrong:
         refuse(wrong)
-    stands = not question and kind == "head" and name == path and _stands(read, head, first)
-    if stands:
-        lines = snapshot.lines_of(snapshot.file_text(out, name, "head", transport))
-        places = [n for n in basis._places(dict(enumerate(lines, 1)), quote)
-                  if not line or line - basis.NEAR <= n <= last + basis.NEAR]
-        if all(stands(n, _end(lines, n, quote)) for n in places):
-            refuse("those are the lines the thread was raised on, and they have not changed; quote what now stops "
-                   "the failure, or reply and leave the thread open")
+    if was and kind == "head":
+        if was[0] is None:
+            if name == path or any(f["path"] == name and f["old_path"] == path for f in state["files"]):
+                refuse("the version this thread was raised on cannot be read, so its old lines cannot be told "
+                       "from a fix; reply and leave the thread open")
+        elif _was_there(was, quote):
+            refuse("those are the lines the thread was raised on, and their words have not changed; quote what "
+                   "now stops the failure, or reply and leave the thread open")
 
 
 def _digest(*parts: object) -> str:
@@ -990,7 +994,9 @@ def main(argv: list[str] | None = None) -> int:
             except LockedError:
                 lines, status, failed = ["ledger is locked: another run is publishing"], 4, True
             except (ValidationError, snapshot.SnapshotError, TransportError) as error:
-                lines, status, failed = [f"nothing sent: {error}"], 2, True
+                asked = {op.get("kind") for op in batch.get("operations") or []}
+                refusal = asked == {"approve"} and isinstance(error, ValidationError)  # not a failed write
+                lines, status, failed = [f"nothing sent: {error}"], 2, failed or not refusal
             except Exception as error:  # the rounds already sent must still be reported
                 lines, status, failed = [f"STOPPED: {type(error).__name__}: {error}; a write of this round may "
                                          "have been sent; run the same command again"], 1, True

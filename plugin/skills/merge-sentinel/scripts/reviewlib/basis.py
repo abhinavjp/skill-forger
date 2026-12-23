@@ -88,19 +88,22 @@ def policy_path(state: dict) -> str:
     return (state.get("policy_source") or {}).get("path", POLICY)
 
 
+def _said(out: Path, state: dict, kind: str, name: str) -> str:
+    """The text of a location that is not a file."""
+    if kind == "thread":
+        return "\n".join(snapshot.thread_text(out, t) for t in state["threads"] if t["number"] == int(name))
+    if kind == "policy":
+        return snapshot.show_items(out, True)[0]
+    return {"description": state.get("description") or "", "title": (state.get("mr") or {}).get("title") or "",
+            "commit": "\n".join(state.get("commits") or [])}[kind]
+
+
 def _check(out: Path, state: dict, at: str, quote: str, transport) -> str:
     """Why the quote is not evidence, or "". path:line is the new version, base:path:line the old one."""
     kind, name, first, last = located(state, at)
     changed = {p for f in state["files"] for p in (f["path"], f["old_path"])}
     if kind not in ("head", "base"):
-        if kind == "thread":
-            text = "\n".join(snapshot.thread_text(out, t) for t in state["threads"] if t["number"] == int(name))
-        elif kind == "policy":
-            text = snapshot.show_items(out, True)[0]
-        else:
-            text = {"description": state.get("description") or "", "title": (state.get("mr") or {}).get("title") or "",
-                    "commit": "\n".join(state.get("commits") or [])}[kind]
-        return _wrong(_places(dict(enumerate(text.split("\n"), 1)), quote), 0, 0, at)
+        return _wrong(_places(dict(enumerate(_said(out, state, kind, name).split("\n"), 1)), quote), 0, 0, at)
     side = kind
     entry = next((f for f in state["files"] if name == f["path"] or (side == "base" and name == f["old_path"])), None)
     seen = shown.seen(out)
@@ -133,19 +136,51 @@ def _check(out: Path, state: dict, at: str, quote: str, transport) -> str:
             f"{' --ref base' if side == 'base' else ''})")
 
 
-def _not_done(state: dict, kind: str, quote: str, rule: str) -> str:
+def _end(lines: list, start: int, quote: str) -> int:
+    """The line on which a quote that starts at `start` ends."""
+    words = []
+    for number in range(start, len(lines) + 1):
+        words += _plain(lines[number - 1]).split()
+        if quote in " ".join(words):
+            return number
+    return len(lines)
+
+
+def _source(out: Path, state: dict, at: str, transport) -> list[str]:
+    """The lines of what "at" points to; [] when it cannot be read, which the quote check reports."""
+    kind, name = located(state, at)[:2]
+    try:
+        if kind not in ("head", "base"):
+            return _said(out, state, kind, name).split("\n")
+        if kind == "base":
+            name = next((f["old_path"] for f in state["files"] if name == f["path"]), name)
+        return snapshot.file_text(out, name, kind, transport).split("\n")
+    except (snapshot.Absent, snapshot.SnapshotError, TransportError, OSError, ValueError):
+        return []
+
+
+def _not_done(source: list, first: int, last: int, quote: str, rule: str) -> str:
     """Why the quoted words do not record the gate as done: an unticked item, or the gate restated as to do."""
-    lines = [quote]
-    if kind == "description":
-        described = (state.get("description") or "").split("\n")
-        lines = [described[n - 1] for n in _places(dict(enumerate(described, 1)), quote)] or lines
-    box = r"\s*(?:[-*+]|\d+\.)?\s*\[%s\]"
-    if all(re.match(box % r"\s", line) for line in lines):
+    spans = [source[n - 1:_end(source, n, quote)] for n in _places(dict(enumerate(source, 1)), quote)
+             if not first or first - NEAR <= n <= last + NEAR] or [[quote]]
+    box = r"[\s>]*(?:[-*+]|\d+[.)])?\s*\[%s\]"
+    rule = rule.rstrip(" .!?;:,")
+
+    def unticked(span: list) -> bool:
+        open_boxes = [line for line in span if re.match(box % r"\s", line)]
+        return bool(open_boxes) and (not any(re.match(box % "[xX]", line) for line in span)
+                                     or any(rule and rule in _plain(line) for line in open_boxes))
+
+    def pending(line: str) -> bool:
+        if re.match(box % "[xX]", line) or rule not in _plain(line):
+            return False
+        rest = re.sub(r"\b(?:no|nothing|none)\s+(?:is\s+)?(?:outstanding|pending|awaiting)\b", " ",
+                      _plain(line).replace(rule, " "))
+        return bool(re.search(r"\b(?:not|pending|todo|tbd|awaiting|outstanding|yet)\b", rest))
+
+    if all(unticked(span) for span in spans):
         return "that is an unticked checklist item"
-    if rule and all(not re.match(box % "[xX]", line) and rule in _plain(line)
-                    and re.search(r"\b(?:not|pending|todo|tbd|awaiting|outstanding|yet)\b",
-                                  _plain(line).replace(rule, " "))
-                    for line in lines):
+    if rule and all(any(pending(line) for line in span) for span in spans):
         return "that restates the gate as still to be done"
     return ""
 
@@ -161,9 +196,11 @@ def gate_problems(out: Path, state: dict, batch: dict, transport) -> list[str]:
         if answer.get("state") != "met" or not ("at" in answer or "quote" in answer):
             continue
         quote, at = _plain(str(answer.get("quote") or "")), str(answer.get("at") or "")
-        kind, name = located(state, at)[:2]
-        wrong = ("it needs a location and a quote of at least 6 characters" if not at.strip() or len(quote) < 6
-                 else _not_done(state, kind, quote, rules.get(key, "")) if _not_done(state, kind, quote, rules.get(key, ""))
+        kind, name, first, last = located(state, at)
+        short = not at.strip() or len(quote) < 6
+        undone = "" if short else _not_done(_source(out, state, at, transport), first, last, quote, rules.get(key, ""))
+        wrong = ("it needs a location and a quote of at least 6 characters" if short
+                 else undone if undone
                  else "the policy states the gate and cannot show that it is met"
                  if kind == "policy" or name in (POLICY, policy_path(state))
                  else "that quotes the gate itself, which does not show that it is met" if quote in rules.get(key, "")
