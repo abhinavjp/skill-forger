@@ -303,12 +303,29 @@ class Publish(Base):
         self.ledger.write_text(json.dumps(ledger), encoding="utf-8")
         for changed in ({"source": "user said go ahead"},
                         {"source": "other words", "operations": ["reply", "top-level-note"]}):
-            with self.assertRaisesRegex(ValidationError, "no grant covers", msg=changed):
+            with self.assertRaisesRegex(ValidationError, "no grant covers.*same scope was revoked.*"
+                                        "validate_publication.py grant --input", msg=changed):
                 self.send(self.fake, {"kind": "top-level-note", "body": "other"}, grant=dict(grant, **changed))
         self.assertEqual(len(self.fake.writes), 1)
         self.send(self.fake, {"kind": "top-level-note", "body": "other"},  # less was allowed again
                   grant={"operations": ["top-level-note"], "source": "user said the note only"})
         self.assertEqual(len(self.fake.writes), 2)
+
+    def test_revocation_is_named_only_where_it_is_why_the_write_is_refused(self):
+        grant = {"operations": ["reply"], "source": "user said reply"}
+        self.grant("reply")
+        ledger = json.loads(self.ledger.read_text(encoding="utf-8"))
+        ledger["grants"]["g"]["revoked"] = True
+        self.ledger.write_text(json.dumps(ledger), encoding="utf-8")
+        note = {"kind": "top-level-note", "body": "s"}
+        with self.assertRaisesRegex(ValidationError, "no grant covers top-level-note") as caught:
+            self.send(self.fake, note, grant=grant)
+        self.assertNotIn("revoked", str(caught.exception))
+        guard.add_grant({"schema_version": 1, "grant_id": "again", "repository": "group/app", "merge_requests": ["5"],
+                         "operations": ["top-level-note"], "source": "user, again"}, ledger)
+        self.ledger.write_text(json.dumps(ledger), encoding="utf-8")
+        self.send(self.fake, note, grant=grant)  # the refused grant does not stand in the way of another
+        self.assertEqual(len(self.fake.writes), 1)
 
     def test_approve_needs_a_clean_computed_verdict(self):
         self.grant("approve")

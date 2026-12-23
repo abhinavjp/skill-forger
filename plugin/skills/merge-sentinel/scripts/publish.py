@@ -520,10 +520,10 @@ def _settle(transport, base: str, ledger: dict, planned: list, found: dict, me: 
                 ledger["operations"].pop(request["undoes"], None)
 
 
-def _grant(state: dict, given: dict, ledger: dict) -> None:
+def _grant(state: dict, given: dict, ledger: dict) -> dict | None:
     """Record the authority the user gave for this merge request.
 
-    The scope of a revoked grant stays revoked, however its source is worded.
+    The scope of a revoked grant stays revoked, however its source is worded; that grant is returned.
     """
     if not isinstance(given, dict):
         raise ValidationError("grant must be an object with operations and source")
@@ -533,13 +533,15 @@ def _grant(state: dict, given: dict, ledger: dict) -> None:
     guard.add_grant(dict(scope, schema_version=1, grant_id=grant_id, repository=state["project"],
                          merge_requests=[state["iid"]]), checked)
     new = checked["grants"][grant_id]
-    if not any(old["revoked"] and old["repository"] == new["repository"]
-               and set(new["merge_requests"]) <= set(old["merge_requests"])
-               and set(new["operations"]) == set(old["operations"])
-               and set(new.get("conditions", [])) == set(old.get("conditions", []))
-               and new.get("head_sha") == old.get("head_sha")
-               for old in ledger.get("grants", {}).values()):
-        ledger.setdefault("grants", {})[grant_id] = new
+    for old in ledger.get("grants", {}).values():
+        if (old["revoked"] and old["repository"] == new["repository"]
+                and set(new["merge_requests"]) <= set(old["merge_requests"])
+                and set(new["operations"]) == set(old["operations"])
+                and set(new.get("conditions", [])) == set(old.get("conditions", []))
+                and new.get("head_sha") == old.get("head_sha")):
+            return old
+    ledger.setdefault("grants", {})[grant_id] = new
+    return None
 
 
 def with_result(transport, out: Path, batch: dict) -> dict:
@@ -618,8 +620,7 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failur
     lines, pending = [], []
     with file_lock(ledger_path):
         ledger = guard._load_ledger(ledger_path)
-        if "grant" in batch:
-            _grant(state, batch["grant"], ledger)
+        revoked = _grant(state, batch["grant"], ledger) if "grant" in batch else None
         newest = max(summaries, key=lambda s: s[0])[1] if summaries else None
         for request in planned:
             # Only the newest own summary counts as already said: after A then B, A is news again.
@@ -647,7 +648,17 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failur
                 item["position"] = dict(position, path=position["new_path"], commentable=True,
                                         new_line=position.get("new_line") or position.get("old_line"))
             document["operations"].append(item)
-        result, _ = guard.validate_document(document, ledger)
+        try:
+            result, _ = guard.validate_document(document, ledger)
+        except ValidationError as error:
+            short = re.match(r"no grant covers (\S+)", str(error))
+            if not (revoked and short and short.group(1) in revoked["operations"]):
+                raise
+            raise ValidationError(
+                f"{error}. The grant given here was not recorded: a grant of the same scope was revoked. If the "
+                "user has authorized it again, record that with validate_publication.py grant --input <file> "
+                f"--ledger {snapshot.quoted(ledger_path)} (schema_version 1, a new grant_id, repository, "
+                "merge_requests, operations, source)") from None
         for request, answer in zip(planned, result["results"]):
             same = ""
             if answer["next_action"] == "attempt" and request["position"] and not request["distinct"]:
