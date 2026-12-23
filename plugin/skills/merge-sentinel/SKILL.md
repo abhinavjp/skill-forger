@@ -22,7 +22,9 @@ Then ask only what is still open, several items per command: `file <dir> <path>.
 
 ## Judge
 
-- A defect is changed lines causing a concrete failure you traced in code you read, including code that breaks a requirement you can read: that is a defect, not a question, even when the fix needs a fact you do not have. An untraced suspicion is a question.
+- A defect is a concrete failure the change causes or was meant to stop, traced in code you read, including code that breaks a requirement you can read: that is a defect, not a question, even when the fix needs a fact you do not have. An untraced suspicion is a question.
+- One failure often has more than one place. Search the other writers, callers and same-pattern sites of what the change guards or alters, changed or not, and name every failing one in that finding.
+- High or above names who reaches the bad state (caller, writer, entry point or setting) with `path:line`. If you found none, ask a question with `decides: true` instead.
 - Check a claim the result depends on ("fixed", "handled by the library", "tested") at the revision that will actually run, such as the pinned dependency version.
 - Before proposing a fix, check who else uses what it changes.
 - Every changed file is `reviewed`, `excluded-with-reason` or `blocked`; list the blocked ones in `unread`.
@@ -58,7 +60,7 @@ One problem per finding. Use plain English for a reader whose first language is 
 
 Without permission, the review is read-only. When the script read the merge request, write and approve only with `publish.py`: connector writes skip its head, duplicate and authority checks. A grant covers the repository, merge requests, operations and conditions the user named; it stays in force on follow-ups and never extends. Publish after all findings are collected: add to the same file, per round, `"grant": {"operations": [...], "source": "<the user's words>"}` and `"operations"`, then run `python <skill>/scripts/publish.py --input review.json`.
 
-Operations: `{"kind": "inline-discussion", "item": 1}` (a defect or question), `{"kind": "top-level-note", "summary": true}` (rendered from the result; may be `{"fixed": [...], "notes": [...]}`), `reply` (`"thread": "T3"` with `"body"`, or `"item"` for a finding still not fixed), `resolve` (with `"reason"`), `reopen` (resolved, but the defect remains; then reply) and `approve` (only if the user named approval; if the result, grant or provider refuses it, the rest is still sent and the note says so).
+Operations: `{"kind": "inline-discussion", "item": 1}` (a defect or question), `{"kind": "top-level-note", "summary": true}` (rendered from the result; may be `{"fixed": [...], "notes": [...]}`), `reply` (`"thread": "T3"` with `"body"`, or `"item"` for a finding still not fixed), `resolve` (with `"reason"`, plus `"at"` and `"quote"`: words at the reviewed head that show the failure can no longer happen; a question thread may quote the answering reply at `T3`), `reopen` (resolved, but the defect remains; then reply) and `approve` (only if the user named approval; if the result, grant or provider refuses it, the rest is still sent and the note says so).
 
 ## Only when needed
 

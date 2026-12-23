@@ -80,6 +80,10 @@ class Fake(gitlab.Transport):
         return {"id": f"d{number}" if path.endswith("/discussions") else note["id"]}
 
 
+SEEN = {"at": "src/f0.py", "quote": "new added"}  # words of DIFF's new side
+MOVED = {"at": "src/f0.py", "quote": "line 9"}  # present in every version Lifecycle.pushed makes
+
+
 def note(ident, body, resolved=True, path="src/f0.py"):
     return {"id": ident, "notes": [{"id": 1, "body": body, "author": {"username": "dev"}, "resolvable": True,
                                     "resolved": resolved, "position": {"new_path": path, "new_line": 2}}]}
@@ -401,7 +405,7 @@ class Lifecycle(Base):
     def test_resolve_needs_a_reason_an_unchanged_thread_and_a_closed_finding(self):
         fake = Fake(notes=[self.thread()])
         self.grant("resolve")
-        resolve = {"kind": "resolve", "thread": "T1", "reason": "the loop now stops after 3 tries"}
+        resolve = {"kind": "resolve", "thread": "T1", "reason": "the loop now stops after 3 tries", **SEEN}
         with self.assertRaisesRegex(ValidationError, "reason"):
             self.round(fake, [], {"kind": "resolve", "thread": "T1"})
         with self.assertRaisesRegex(ValidationError, "still listed"):
@@ -420,6 +424,31 @@ class Lifecycle(Base):
         lines, status = self.round(fake, [], resolve)  # the new snapshot has seen it
         self.assertEqual(status, 0, lines)
         self.assertIn("the loop now stops after 3 tries", lines[0])
+
+    def test_a_defect_thread_closes_only_on_code_at_the_head(self):
+        fake = Fake(notes=[self.thread()])
+        fake.discussions[0]["notes"].append({"id": 2, "body": "Fixed in the last push.", "author": {"username": "dev"}})
+        fake.raw[("src/f0.py", HEAD)] = b"keep\nnew\nadded\ntail\n"
+        self.grant("resolve")
+        self.take(fake)
+        resolve = {"kind": "resolve", "thread": "T1", "reason": "the author says it is fixed"}
+        for extra, refusal in (({}, 'give "at" and "quote"'),
+                               ({"at": "T1", "quote": "Fixed in the last push"}, "closed only on the code"),
+                               ({"at": "description", "quote": "see group/lib!7"}, "closed only on the code"),
+                               ({"at": "base:src/f0.py", "quote": "keep old"}, "closed only on the code"),
+                               ({"at": "src/f0.py:2", "quote": "stops after three"}, "does not contain that quote")):
+            with self.assertRaisesRegex(ValidationError, refusal):
+                self.send(fake, dict(resolve, **extra), items=[], relies_on=[])
+        self.assertEqual(fake.writes, [])
+        self.assertEqual(self.send(fake, dict(resolve, **SEEN), items=[], relies_on=[])[1], 0)
+
+    def test_a_question_may_close_on_the_reply_that_answers_it(self):
+        fake = Fake(notes=[self.thread(body="**Question: Who calls this?**")])
+        fake.discussions[0]["notes"].append({"id": 2, "body": "Only the nightly job.", "author": {"username": "dev"}})
+        self.grant("resolve")
+        self.take(fake)
+        resolve = {"kind": "resolve", "thread": "T1", "reason": "answered", "at": "T1", "quote": "Only the nightly job"}
+        self.assertEqual(self.send(fake, resolve, items=[], relies_on=[])[1], 0)
 
     CODE = [f"line {n}" for n in range(1, 11)]
 
@@ -505,7 +534,7 @@ class Lifecycle(Base):
     def test_a_defect_that_moved_keeps_its_thread(self):
         fake = self.pushed(self.CODE, ["new"] * 5 + self.CODE)
         moved = dict(self.FINDING, line=8, title="Loop is unbounded")
-        resolve = {"kind": "resolve", "thread": "T1", "reason": "gone"}
+        resolve = {"kind": "resolve", "thread": "T1", "reason": "gone", **MOVED}
         with self.assertRaisesRegex(ValidationError, "still listed"):
             self.round(fake, [moved], resolve, {"kind": "inline-discussion", "item": 1})
         lines, _ = self.round(fake, [moved], {"kind": "inline-discussion", "item": 1})
@@ -516,7 +545,7 @@ class Lifecycle(Base):
         other = ["top"] + self.CODE[:2] + ["x"] + self.CODE[2:] + ["end"]
         self.assertEqual(publish._moved(self.CODE, other, 3), 5)
         item = dict(self.FINDING, line=10, title="Loop is unbounded")
-        resolve = {"kind": "resolve", "thread": "T1", "reason": "gone"}
+        resolve = {"kind": "resolve", "thread": "T1", "reason": "gone", **MOVED}
         publish._blocks.cache_clear()
         self.addCleanup(publish._blocks.cache_clear)
         with mock.patch.object(publish, "MAX_PAIRS", 0):
@@ -575,7 +604,7 @@ class Lifecycle(Base):
 
             fake.request = request
             self.grant("resolve", "top-level-note")
-            self.round(fake, [], self.SUMMARY, {"kind": "resolve", "thread": "T1", "reason": "the loop now stops"})
+            self.round(fake, [], self.SUMMARY, {"kind": "resolve", "thread": "T1", "reason": "the loop now stops", **SEEN})
             self.assertIn("?resolved=true", fake.writes[0][0])  # sent before the note that reports it
             body = self.note_body(fake)
             self.assertNotIn("unresolved discussion", body)
@@ -585,7 +614,7 @@ class Lifecycle(Base):
     def test_distinct_lets_a_new_defect_stand_beside_a_fixed_one(self):
         fixed = self.CODE[:2] + ["for x in range(3):"] + self.CODE[3:]
         new = dict(self.FINDING, line=4, title="File is never closed")
-        resolve = {"kind": "resolve", "thread": "T1", "reason": "the loop now stops"}
+        resolve = {"kind": "resolve", "thread": "T1", "reason": "the loop now stops", **MOVED}
         inline = {"kind": "inline-discussion", "item": 1}
         for item, operation in (({"distinct": True}, {}), ({}, {"distinct": True})):
             fake = self.pushed(self.CODE, fixed)
@@ -700,9 +729,9 @@ class ReviewedDefects(Base):
         self.take(fake)
         self.grant("resolve")
         fake.fail = ValueError("not json")
-        _, status = self.send(fake, {"kind": "resolve", "thread": "T1", "reason": "fixed"})
+        _, status = self.send(fake, {"kind": "resolve", "thread": "T1", "reason": "fixed", **SEEN})
         self.assertEqual(status, 5)
-        _, status = self.send(fake, {"kind": "resolve", "thread": "T1", "reason": "fixed"})
+        _, status = self.send(fake, {"kind": "resolve", "thread": "T1", "reason": "fixed", **SEEN})
         self.assertEqual((status, len(fake.writes)), (0, 1))
 
     def test_free_form_fingerprint_is_still_recognised_after_a_push(self):

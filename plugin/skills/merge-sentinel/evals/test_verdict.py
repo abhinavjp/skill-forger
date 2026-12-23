@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import publish  # noqa: E402
 import snapshot as snapshot_cli  # noqa: E402
 import verdict as verdict_cli  # noqa: E402
-from test_snapshot import HEAD, Base, Fake  # noqa: E402
+from test_snapshot import HEAD, SEEN, Base, Fake  # noqa: E402
 from reviewlib import gitlab, snapshot, verdict  # noqa: E402
 from reviewlib.models import ValidationError  # noqa: E402
 
@@ -372,9 +372,9 @@ class PublishEnforces(Base):
             {"id": 1, "body": "x", "resolvable": True, "resolved": False}]})
         self.take(self.fake)
         for kind in ("resolve", "reopen", "resolve"):
-            self.assertEqual(self.send({"kind": kind, "thread": "T1", "reason": "fixed"}, items=[])[1], 0)
+            self.assertEqual(self.send({"kind": kind, "thread": "T1", "reason": "fixed", **SEEN}, items=[])[1], 0)
         self.assertEqual([path.rsplit("=", 1)[1] for path, _ in self.fake.writes], ["true", "false", "true"])
-        self.send({"kind": "resolve", "thread": "T1", "reason": "fixed"}, items=[])
+        self.send({"kind": "resolve", "thread": "T1", "reason": "fixed", **SEEN}, items=[])
         self.assertEqual(len(self.fake.writes), 3)
 
     def test_threads_raise_items_and_the_note_is_computed(self):

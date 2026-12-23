@@ -10,13 +10,13 @@ Keep it only if a concrete failure scenario survives; otherwise it is disproven,
 
 Use the ones the change activates.
 
-- **Scope**: only defects caused by changed lines; pre-existing concerns are out-of-scope observations.
+- **Scope**: failures the change causes, or was meant to stop and does not, wherever the failing line is. Other pre-existing concerns are out-of-scope observations.
 - **Contracts**: caller and callee contracts, state transitions, returned values, null and error paths, partial success, retry, persistence, API boundaries, tests.
 - **Boundaries**: tenant or authorization boundary, secrets and personal data, permission checks, disabled-feature paths. For security, name the asset, trust boundary, attacker capability, abuse path, existing control and residual impact.
 - **Pairs**: paired actions, interface and implementation, request and response, migration and runtime, UI and API, parity between clients.
 - **Removed**: what a deleted or renamed line used to guarantee, and who still relies on it.
 - **Requirements**: only against an authoritative source; its absence is an evidence status, not a defect.
-- **Performance**: only with operative evidence: query or I/O multiplicity, unbounded work, locking, payload growth.
+- **Performance**: only with operative evidence: query or I/O multiplicity, unbounded work, locking, payload growth. Judge at the production size the project states, not the test data's.
 
 ## Fix feasibility
 

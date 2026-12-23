@@ -8,7 +8,7 @@ ROUND (several merge requests go in "rounds": [ROUND, ...]):
        {"kind": "inline-discussion", "item": 1},
        {"kind": "top-level-note", "summary": true},
        {"kind": "reply", "thread": "T3", "body": "..."},
-       {"kind": "resolve", "thread": "T3"},
+       {"kind": "resolve", "thread": "T3", "reason": "...", "at": "path:line", "quote": "..."},
        {"kind": "approve"}]}
 
 "items" are typed as in reviewlib/verdict.py; the code verdict, eligibility and
@@ -38,7 +38,7 @@ import urllib.parse
 from pathlib import Path
 
 import validate_publication as guard
-from reviewlib import snapshot
+from reviewlib import basis, snapshot
 from reviewlib import verdict as rules
 from reviewlib.gitlab import TransportError, _netloc, connect
 from reviewlib.models import (LockedError, ValidationError, atomic_write_json, file_lock, load_json)
@@ -47,6 +47,7 @@ MARKER = re.compile(r"<!-- merge-sentinel:fp=([0-9a-f]{8,64}) -->")
 SIGNED = re.compile(r"Merge Sentinel · evidence-led review · head ([0-9a-f]{8})")
 AROUND = 2  # lines either side that must also stand for a finding's place to count as unchanged
 MAX_PAIRS = 30_000_000  # line pairs the searches of one comparison may visit: a few seconds
+DEFECT = re.compile(r"\A\s*\*\*(?:Blocker|Critical|High|Medium|Low): ")  # finding_body's first line
 HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 SEVERITIES = ("Blocker", "Critical", "High", "Medium", "Low", "Question")
 FIELDS = ("title", "issue", "why", "fix")
@@ -351,6 +352,31 @@ def _may_resolve(out: Path, request: dict, notes: list, items: list, me: str, at
                                      "that file may be it)" if lost and not same else ""))
 
 
+def _resolution(out: Path, state: dict, request: dict, notes: list, transport) -> None:
+    """A thread is closed on words that can be read, not on a claim. A defect only on the code itself."""
+    if all(n.get("resolved") for n in notes if n.get("resolvable")):
+        return  # nothing left to close
+    at, quote = request["at"], basis._plain(request["quote"])
+    if not at or len(quote) < 6:
+        raise ValidationError(f"{request['label']} refused: give \"at\" and \"quote\": path:line at the reviewed head "
+                              "and words from there that show the failure can no longer happen (for a question, "
+                              "the reply that answers it may be quoted from thread T<n>)")
+    if DEFECT.match(str((notes or [{}])[0].get("body", ""))):
+        side, _, name = at.rpartition("base:")
+        name = re.sub(r":\d+(-\d+)?$", "", name)
+        files = {p for f in state["files"] for p in (f["path"], f["old_path"])}
+        words = re.fullmatch(r"(description|title|commit|thread|T\d|policy)\b.*", name, re.I) and name not in files
+        gone = at.startswith("base:") and any(f["old_path"] == name and f["kind"] == "deleted"
+                                              for f in state["files"])
+        if words or (at.startswith("base:") and not gone):
+            raise ValidationError(f"{request['label']} refused: this thread is a defect, so it is closed only on the "
+                                  "code at the reviewed head (path:line), not on a reply, a description or the old "
+                                  "version; if you cannot quote it, reply and leave the thread open")
+    wrong = basis._check(out, state, at, quote, transport)
+    if wrong:
+        raise ValidationError(f"{request['label']} refused: {wrong}")
+
+
 def _digest(*parts: object) -> str:
     return hashlib.sha256("\0".join(str(p) for p in parts).encode("utf-8")).hexdigest()[:24]
 
@@ -458,6 +484,7 @@ def plan(out: Path, state: dict, batch: dict) -> list[dict]:
         if said:
             raise ValidationError(f'"{said}" contradicts the computed result (not ready to merge); remove it')
         request = {"kind": kind, "body": body, "thread": "", "position": None,
+                   "at": str(item.get("at") or "").strip(), "quote": str(item.get("quote") or ""),
                    "distinct": bool(item.get("distinct")),
                    "summary": kind == "top-level-note" and "summary" in item, "said": item.get("summary")}
         reason = _text(item.get("reason"))
@@ -707,6 +734,7 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failur
         if request["kind"] == "resolve":
             _may_resolve(out, request, live.get(request["thread"]) or [], batch.get("items") or [], me,
                          now.get(request["thread"], (None,))[0], apart, request["thread"] in lost)
+            _resolution(out, state, request, live.get(request["thread"]) or [], transport)
 
     pending = []
     with file_lock(ledger_path):
