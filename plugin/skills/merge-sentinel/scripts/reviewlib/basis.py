@@ -160,7 +160,7 @@ def _source(out: Path, state: dict, at: str, transport) -> list[str]:
 
 
 def _not_done(source: list, first: int, last: int, quote: str, rule: str) -> str:
-    """Why the quoted words do not record the gate as done: an unticked item, or the gate restated as to do."""
+    """Why the quoted words do not record the gate as done: an unticked item, or words that read as still to do."""
     box = r"[\s>|]*(?:[-*+]|\d+[.)])?\s*\[%s\]"
     rule = rule.rstrip(" .!?;:,")
 
@@ -176,22 +176,23 @@ def _not_done(source: list, first: int, last: int, quote: str, rule: str) -> str
              if not first or first - NEAR <= n <= last + NEAR] or [[quote]]
 
     def unticked(span: list) -> bool:
-        open_boxes = [line for line in span if re.match(box % r"\s", line)]
+        open_boxes = [line for line in span if re.search(r"\[\s\]", line)]  # before or after its words
         return bool(open_boxes) and (not any(re.match(box % "[xX]", line) for line in span)
                                      or any(rule and rule in _plain(line) for line in open_boxes))
 
     def pending(span: list) -> bool:
         said = _plain("\n".join(line for line in span if not re.match(box % "[xX]", line)))  # wrapped or not
-        if rule not in said:
-            return False
-        rest = re.sub(r"\b(?:(?:no|nothing|none)(?:\s+(?:longer|\w+s))?|not)\s+(?:is\s+)?(?:outstanding|pending|awaiting)\b|\bnothing(?:\s+(?:left|else|more))?\s+to[- ]do\b",
-                      " ", said.replace(rule, " "))
-        return bool(re.search(r"\b(?:not|pending|todo|tbd|awaiting|outstanding|yet)\b|\bto[- ]do\W*$", rest))
+        restated = bool(rule) and rule in said
+        rest = re.sub(r"\b(?:(?:no|nothing|none)(?:\s+(?:longer|\w+s))?|not)\s+(?:is\s+)?(?:outstanding|pending|awaiting)\b|\bnot\s+blocked\b|\bnothing(?:\s+(?:left|else|more))?\s+to[- ]do\b",
+                      " ", said.replace(rule, " ") if restated else said)
+        # a status word counts however the gate is worded; a bare "not" only beside the gate's own words
+        words = "pending|todo|tbd|awaiting|outstanding|yet" + ("|not" if restated else "")
+        return bool(re.search(r"\b(?:%s)\b|\bto[- ]do\W*$" % words, rest))
 
     if all(unticked(span) for span in spans):
         return "that is an unticked checklist item"
-    if rule and all(pending(span) for span in spans):
-        return "that restates the gate as still to be done"
+    if all(pending(span) for span in spans):
+        return "those words read as still to be done"
     return ""
 
 

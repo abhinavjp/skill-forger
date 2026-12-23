@@ -24,6 +24,7 @@ diff positions, skips what is already there, and records every outcome.
 from __future__ import annotations
 
 import argparse
+import ast
 import collections
 import copy
 import difflib
@@ -379,6 +380,16 @@ def _squash(lines: list) -> str:
     return "".join("".join(lines).split())
 
 
+def _runs(lines: list, code: str):
+    """First and last number of each run of whole lines that reads as code, spacing and line breaks aside."""
+    for first in range(1, len(lines) + 1):
+        run, last = "", first - 1
+        while last < len(lines) and len(run) < len(code):
+            run, last = run + _squash([lines[last]]), last + 1
+        if code and run == code:
+            yield first, last
+
+
 def _was_there(was: tuple, quoted: list) -> bool:
     """Whether the quoted lines already covered, or sat beside, the flagged line: they then show no fix.
 
@@ -386,27 +397,46 @@ def _was_there(was: tuple, quoted: list) -> bool:
     make it a change. Anything else that differs, a comment mark or a letter's case included, does.
     """
     before, at, spread = was
-    code = _squash(quoted)
-    for first in range(1, len(before) + 1):
-        run, last = "", first - 1
-        while last < len(before) and len(run) < len(code):
-            run, last = run + _squash([before[last]]), last + 1
-        if code and run == code and (first <= at <= last or at - spread <= first and last <= at + spread):
-            return True
-    return False
+    return any(first <= at <= last or at - spread <= first and last <= at + spread
+               for first, last in _runs(before, _squash(quoted)))
 
 
-def _rewrapped(was: tuple, lines: list, first: int, last: int) -> bool:
-    """Whether the quoted lines are only part of the flagged line, wrapped onto several."""
+def _held(lines: list) -> dict:
+    """{line a Python statement starts on: the first lines of the statements holding it, outermost first}."""
+    try:
+        tree = ast.parse("\n".join(lines) + "\n")
+    except (SyntaxError, ValueError):
+        return {}
+    held, todo = {}, [(tree, [])]
+    while todo:
+        node, above = todo.pop()
+        if isinstance(node, (ast.stmt, ast.excepthandler)):
+            held.setdefault(node.lineno, above)
+            above = above + [_squash([lines[node.lineno - 1]])]
+        todo += [(child, above) for child in ast.iter_child_nodes(node)]
+    return held
+
+
+def _dedented(was: tuple, lines: list) -> list:
+    """Where the flagged Python statement now stands, after the same line, outside a block that held it.
+
+    Indentation is meaning in Python, so this is a change that ignoring spacing would hide. Every copy of the
+    line must have left the block; a file that does not parse, or a line that starts no statement, shows nothing.
+    """
     before, at, _ = was
     code = _squash(before[at - 1:at])
-    for start in range(1, first + 1):
-        run, end = "", start - 1
-        while end < len(lines) and len(run) < len(code):
-            run, end = run + _squash([lines[end]]), end + 1
-        if code and run == code and end >= last:
-            return True
-    return False
+    old = _held(before).get(at)
+    copies = [n for n, line in enumerate(lines, 1) if _squash([line]) == code]
+    if not old or not copies:
+        return []
+    now = _held(lines)
+    if any(n not in now or len(now[n]) >= len(old) or now[n] != old[:len(now[n])] for n in copies):
+        return []
+
+    def previous(text: list, number: int) -> str:
+        return next((_squash([line]) for line in reversed(text[:number - 1]) if line.strip()), "")
+
+    return [n for n in copies if previous(lines, n) == previous(before, at)]
 
 
 def _left(out: Path, state: dict, transport, read, head: str, was) -> bool:
@@ -459,6 +489,8 @@ def _resolution(out: Path, state: dict, request: dict, notes: list, transport, m
         if (raised and read(path, raised)  # it was there when the thread was raised, and is not renamed
                 and not any(f["old_path"] == path and f["path"] != path for f in state["files"])
                 and snapshot._raw_file(transport, state["project"], path, head) is snapshot.ABSENT
+                # with no line to trace, only a listed deletion tells removal from a rename of an added file
+                and (was or any(f["path"] == path and f["kind"] == "deleted" for f in state["files"]))
                 and not _left(out, state, transport, read, head, was)):
             return
     if not at or len(quote) < 6:
@@ -491,10 +523,19 @@ def _resolution(out: Path, state: dict, request: dict, notes: list, transport, m
             line, last = basis.located(state, at)[2:]
             spans = [(n, basis._end(lines, n, quote)) for n in basis._places(dict(enumerate(lines, 1)), quote)
                      if not line or line - basis.NEAR <= n <= last + basis.NEAR]
-            if not any(_was_there(was, lines[n - 1:end]) or _rewrapped(was, lines, n, end) for n, end in spans):
+            flagged = list(_runs(lines, _squash(was[0][was[1] - 1:was[1]])))  # the flagged line still at the head
+            same = name == path or any(f["path"] == name and f["old_path"] == path for f in state["files"])
+            moved_out = _dedented(was, lines) if same and name.endswith(".py") else []
+
+            def old(first: int, end: int) -> bool:
+                if any(first <= n <= end for n in moved_out):
+                    return False
+                return _was_there(was, lines[first - 1:end]) or any(a <= end and first <= b for a, b in flagged)
+
+            if not any(old(*span) for span in spans):
                 return
-            refuse("those are the lines the thread was raised on, and their words have not changed; quote what "
-                   "now stops the failure, or reply and leave the thread open")
+            refuse("the quote takes in the lines the thread was raised on, and their words have not changed; quote "
+                   "only what now stops the failure, or reply and leave the thread open")
 
 
 def _digest(*parts: object) -> str:

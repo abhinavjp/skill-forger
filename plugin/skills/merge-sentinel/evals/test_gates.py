@@ -430,6 +430,28 @@ class NotDone(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertTrue(self.says(line, line))
 
+    def test_saying_nothing_blocks_it_is_not_pending(self):
+        for tail in ("done, not blocked by anything", "done, nothing is blocking it", "no longer blocked"):
+            done = "QA signed off before merge: " + tail
+            with self.subTest(tail=tail):
+                self.assertEqual(self.says(done, done), "")
+
+    def test_an_empty_box_after_the_text_is_unticked(self):
+        for line in ("QA signed off before merge [ ]", "- QA signed off before merge: [ ]",
+                     "| QA signed off before merge | [ ] |"):
+            with self.subTest(line=line):
+                self.assertIn("unticked", self.says(line, "QA signed off before merge"))
+
+    def test_a_paraphrase_with_a_status_word_is_not_evidence(self):
+        for line in ("QA sign-off is still pending", "Awaiting QA sign-off from Dana", "QA: TBD",
+                     "QA has not yet signed off"):
+            with self.subTest(line=line):
+                self.assertTrue(self.says(line, line))
+
+    def test_plain_negation_in_other_evidence_is_not_read_as_pending(self):
+        line = "The migration does not drop data; nothing is pending"
+        self.assertEqual(self.says(line, line), "")
+
     def test_wrapped_text_a_wrong_line_and_a_table_cell_are_still_read(self):
         quote = "QA signed off before merge: pending"
         for source in ("QA signed off before merge:\npending", "QA signed off\nbefore merge: pending",

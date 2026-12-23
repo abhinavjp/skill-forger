@@ -657,6 +657,60 @@ class Lifecycle(Base):
                       head=fake.head)
         self.assertEqual(fake.writes, [])
 
+    def test_the_moved_flagged_line_quoted_with_a_new_neighbour_does_not_close(self):
+        after = {"block": (self.CODE[4:] + ["new neighbour"] + self.CODE[:4], "src/f0.py:7-10",
+                           "new neighbour line 1 line 2 line 3"),
+                 "line": (self.CODE[:3] + ["new neighbour"] + self.CODE[3:], "src/f0.py:3", "line 3 new neighbour")}
+        for name, (lines, at, quote) in after.items():
+            with self.subTest(name):
+                self.out = self.root / name  # each case its own snapshot
+                fake = self.pushed(self.CODE, lines)
+                self.take(fake)
+                self.refused(fake, at, quote)
+                self.closed(fake, at.split("-")[0], "new neighbour")
+
+    def test_part_of_the_re_wrapped_flagged_line_quoted_with_a_new_line_does_not_close(self):
+        before = self.CODE[:2] + ["call(alpha, beta)"] + self.CODE[3:]
+        fake = self.pushed(before, self.CODE[:2] + ["call(alpha,", "     beta)", "new neighbour"] + self.CODE[3:])
+        self.take(fake)
+        self.refused(fake, "src/f0.py:4", "beta) new neighbour")
+
+    LOOP = ["def total(xs):", "    t = 0", "    for x in xs:", "        t += x", "        return t"]
+
+    def test_a_python_line_dedented_out_of_its_block_is_a_fix(self):
+        for name, quote in (("line", "return t"), ("with its neighbour", "t += x return t")):
+            with self.subTest(name):
+                self.out = self.root / name  # each case its own snapshot
+                fake = self.pushed(self.LOOP, self.LOOP[:4] + ["    return t"], new_line=5)
+                self.take(fake)
+                self.closed(fake, "src/f0.py:4-5", quote)
+
+    def test_a_dedent_that_is_not_shown_to_leave_its_block_is_not_a_fix(self):
+        nested = ["def f():", "  if a:", "        risky()"]
+        inner = ["class A:", "    x = 1", "    def g(self):", "        return 1"]
+        cases = {"still inside": (nested, ["def f():", "  if a:", "    risky()"], 3, "risky()"),
+                 "moved": (inner, ["class A:", "    x = 1", "y = 2", "def g(self):", "    return 1"], 4,
+                           "def g(self): return 1"),
+                 "one level everywhere": (["  " + line for line in self.LOOP], self.LOOP, 5, "return t"),
+                 "continuation line": (["x = f(a,", "      risky)"], ["x = f(a,", "  risky)"], 2, "risky)")}
+        for name, (before, after, line, quote) in cases.items():
+            with self.subTest(name):
+                self.out = self.root / name  # each case its own snapshot
+                fake = self.pushed(before, after, new_line=line)
+                self.take(fake)
+                self.refused(fake, "src/f0.py", quote)
+
+    def test_a_whole_file_comment_on_a_file_added_then_renamed_is_not_closed_unquoted(self):
+        fake = self.pushed(self.CODE, self.CODE, new_line=None)
+        fake.diffs[0].update(old_path="src/new.py", new_path="src/new.py", new_file=True)
+        del fake.raw[("src/f0.py", fake.head)]
+        fake.raw[("src/new.py", fake.head)] = b"rewritten\n"
+        self.take(fake)
+        with self.assertRaisesRegex(ValidationError, "at the reviewed head"):
+            self.send(fake, {"kind": "resolve", "thread": "T1", "reason": "fixed"}, items=[], relies_on=[],
+                      head=fake.head)
+        self.assertEqual(fake.writes, [])
+
     def test_a_refused_approval_alone_does_not_hold_the_next_round(self):
         batch = self.root / "batch.json"
         batch.write_text(json.dumps({"rounds": [{"snapshot": str(self.root / name), "items": [],
