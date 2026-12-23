@@ -614,13 +614,15 @@ def evaluate(rounds: list, connect, reread: bool = False) -> tuple:
     results = []
     for out, state, batch, _ in loaded:
         quoted = batch.get("relies_on")
-        if not (basis.REQUIRED and isinstance(quoted, list) and quoted and state["mode"] == "gitlab"):
-            found = basis.problems(out, state, batch, None)
-        else:
+        quotes = basis.REQUIRED and isinstance(quoted, list) and quoted or any(
+            "quote" in answer for answer in (batch.get("gates") or {}).values())
+        reader = None
+        if quotes and state["mode"] == "gitlab":
             try:
-                found = basis.problems(out, state, batch, connect(state))
+                reader = connect(state)
             except TransportError:
-                found = basis.problems(out, state, batch, None)
+                pass
+        found = basis.problems(out, state, batch, reader) + basis.gate_problems(out, state, batch, reader)
         if found:
             problems.extend(f"{out}: {p}" for p in found)
             continue

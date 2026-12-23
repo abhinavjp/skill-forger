@@ -114,6 +114,26 @@ def _check(out: Path, state: dict, at: str, quote: str, transport) -> str:
             f"{' --ref base' if side == 'base' else ''})")
 
 
+def gate_problems(out: Path, state: dict, batch: dict, transport) -> list[str]:
+    """A met gate may give the words that show it: they are checked like any other quote.
+
+    A basis in free words is not: it may rest on a job, a ticket or what the user said, which the snapshot
+    does not hold, and a guess at which words are a quote would refuse honest answers.
+    """
+    found, rules = [], {gate["id"]: _plain(gate["text"]) for gate in state.get("gates") or []}
+    for key, answer in (batch.get("gates") or {}).items():
+        if answer.get("state") != "met" or not ("at" in answer or "quote" in answer):
+            continue
+        quote, at = _plain(str(answer.get("quote") or "")), str(answer.get("at") or "")
+        wrong = ("it needs a location and a quote of at least 6 characters" if not at.strip() or len(quote) < 6
+                 else "that quotes the gate itself, which does not show that it is met" if quote in rules.get(key, "")
+                 else _check(out, state, at, quote, transport))
+        if wrong:
+            found.append(f"gate {key}: {wrong}. Copy the words from what you read, or leave out at and quote and "
+                         "state the fact in basis; if nothing shows it, the gate is unknown")
+    return found
+
+
 def problems(out: Path, state: dict, batch: dict, transport) -> list[str]:
     """Only a round that would approve is asked: a held one already says what is wrong."""
     items = [i for i in batch.get("items") or [] if isinstance(i, dict)]

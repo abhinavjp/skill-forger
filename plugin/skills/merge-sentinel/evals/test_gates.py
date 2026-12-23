@@ -377,6 +377,29 @@ class WithoutGateSections(Reviewed):
         self.assertEqual((result["merge"], result["delivery"], result["holds"]), ("eligible", "not assessed", []))
 
 
+class Quoted(Reviewed):
+    def test_a_quote_given_for_a_met_gate_must_be_where_it_says(self):
+        self.run_cli("show", self.out, "--policy")
+        for at, quote, wrong in (("description", "see group/lib!7", ""),
+                                 ("policy", "A rollback script exists for every", "quotes the gate itself"),
+                                 ("policy", "The API owner refused the change", "does not contain that quote"),
+                                 ("src/absent.py:3", "rollback exists", "src/absent.py"),
+                                 ("", "The API owner agreed", "needs a location"), ("policy", "", "needs a location"),
+                                 ("policy", None, "needs a location"), (None, "The API owner agreed", "needs a location")):
+            gates = self.answers("met", "met", "met")
+            gates[self.ids()[0]].update({k: v for k, v in (("at", at), ("quote", quote)) if v is not None})
+            _, problems, _ = self.judge(gates=gates)
+            if wrong:
+                self.assertIn(f"gate {self.ids()[0]}", problems, (at, quote))
+                self.assertIn(wrong, problems, (at, quote))
+            else:
+                self.assertEqual(problems, "")
+
+    def test_a_basis_in_words_is_not_taken_for_a_quote(self):
+        self.assertEqual(self.result(gates=self.answers("met", "met", "met", basis='The owner wrote "fine" in chat.'))
+                         ["merge"], "eligible")
+
+
 class Unestablished(Reviewed):
     TEXT = "## Delivery gates\n- Tag exists\n\n## Severity\n- Private wording: a gated release is High.\n"
 
