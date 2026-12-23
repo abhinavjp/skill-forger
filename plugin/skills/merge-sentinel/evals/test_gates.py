@@ -503,7 +503,15 @@ class Written(Reviewed):
                 ("##Merge gates\n- CI green\n\n### Sign-off is recorded\n", 1),
                 ("**Merge gates**\n- CI green\n\n### Sign-off is recorded\n", 1),
                 ("Merge gates:\n- CI green\n\n### Sign-off is recorded\n", 1),
-                ("<h2>Merge gates</h2>\n- CI green\n\n### Sign-off is recorded\n", 1)):
+                ("<h2>Merge gates</h2>\n- CI green\n\n### Sign-off is recorded\n", 1),
+                ("## Delivery gates\n- Tag exists\nMerge gates:\n- Sign-off\n", 3),
+                ("## Delivery gates\n- Merge gates:\n  - Sign-off\n", 2),
+                ("## Delivery gates\n- Sign-off is recorded (also a merge gate)\n", 2),
+                ("## Merge gates: sign-off is recorded\n- CI green\n", 1),
+                ("## Sign-off is a merge gate\n- CI green\n", 1),
+                ("## MergeGates\n- Sign-off\n", 1),
+                ("## Severity\n```yaml\nmergeGates: [sign-off]\n```\n", 3),
+                ("```\n## Merge gates\n- Sign-off\n```\n", 2)):
             printed, status, sent, answer = self.approval(text)
             self.assertEqual((status, sent), (2, 0), text + answer)
             for said in (printed, answer):
