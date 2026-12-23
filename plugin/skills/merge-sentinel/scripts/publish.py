@@ -47,7 +47,7 @@ MARKER = re.compile(r"<!-- merge-sentinel:fp=([0-9a-f]{8,64}) -->")
 SIGNED = re.compile(r"Merge Sentinel · evidence-led review · head ([0-9a-f]{8})")
 AROUND = 2  # lines either side that must also stand for a finding's place to count as unchanged
 MAX_PAIRS = 30_000_000  # line pairs the searches of one comparison may visit: a few seconds
-DEFECT = re.compile(r"\A\s*\*\*(?:Blocker|Critical|High|Medium|Low): ")  # finding_body's first line
+QUESTION = re.compile(r"\A\s*\*\*Question: ")  # finding_body's first line for a question
 HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 SEVERITIES = ("Blocker", "Critical", "High", "Medium", "Low", "Question")
 FIELDS = ("title", "issue", "why", "fix")
@@ -352,29 +352,49 @@ def _may_resolve(out: Path, request: dict, notes: list, items: list, me: str, at
                                      "that file may be it)" if lost and not same else ""))
 
 
-def _resolution(out: Path, state: dict, request: dict, notes: list, transport) -> None:
-    """A thread is closed on words that can be read, not on a claim. A defect only on the code itself."""
+def _resolution(out: Path, state: dict, request: dict, notes: list, transport, me: str, now: tuple) -> None:
+    """A thread is closed on words that can be read, not on a claim.
+
+    Only a question may close on words that are not code. Every other thread may state a defect, so it
+    closes on the code at the reviewed head, or on the old version of its own file when that file is gone.
+    """
     if all(n.get("resolved") for n in notes if n.get("resolvable")):
         return  # nothing left to close
     at, quote = request["at"], basis._plain(request["quote"])
+
+    def refuse(why: str):
+        raise ValidationError(f"{request['label']} refused: {why}")
+
     if not at or len(quote) < 6:
-        raise ValidationError(f"{request['label']} refused: give \"at\" and \"quote\": path:line at the reviewed head "
-                              "and words from there that show the failure can no longer happen (for a question, "
-                              "the reply that answers it may be quoted from thread T<n>)")
-    if DEFECT.match(str((notes or [{}])[0].get("body", ""))):
-        name = at.rpartition("base:")[2]
-        name = re.sub(r":\d+(-\d+)?$", "", name)
-        files = {p for f in state["files"] for p in (f["path"], f["old_path"])}
-        words = re.fullmatch(r"(description|title|commit|thread|T\d+|policy)\b.*", name, re.I) and name not in files
-        gone = at.startswith("base:") and any(f["old_path"] == name and f["kind"] == "deleted"
-                                              for f in state["files"])
-        if words or (at.startswith("base:") and not gone):
-            raise ValidationError(f"{request['label']} refused: this thread is a defect, so it is closed only on the "
-                                  "code at the reviewed head (path:line), not on a reply, a description or the old "
-                                  "version; if you cannot quote it, reply and leave the thread open")
+        refuse('give "at" and "quote": path:line at the reviewed head and words from there that show the failure '
+               "can no longer happen (for a question, the reply that answers it may be quoted from thread T<n>)")
+    first = (notes or [{}])[0]
+    question = QUESTION.match(str(first.get("body", "")))
+    kind, name, line, last = basis.located(state, at)
+    if question and kind == "thread":  # an answer is someone else's reply, never the question or a header
+        if any(quote in basis._plain(str(n.get("body", "")))
+               for n in notes[1:] if not n.get("system") and _author(n) != me):
+            return
+        refuse("no reply from someone else in this thread contains that quote")
+    if not question:
+        where = first.get("position") or {}
+        own = {where.get("new_path"), where.get("old_path")} - {None}
+        gone = kind == "base" and name in own and any(f["old_path"] == name and f["kind"] == "deleted"
+                                                      for f in state["files"])
+        if kind != "head" and not gone:
+            refuse("this thread states a defect, so it is closed only on the code at the reviewed head (path:line), "
+                   "not on a reply, a description or the old version; if you cannot quote it, reply and leave "
+                   "the thread open")
     wrong = basis._check(out, state, at, quote, transport)
     if wrong:
-        raise ValidationError(f"{request['label']} refused: {wrong}")
+        refuse(wrong)
+    at_line, intact = now
+    if not question and intact and kind == "head" and name == (first.get("position") or {}).get("new_path"):
+        places = basis._places(dict(enumerate(snapshot.lines_of(snapshot.file_text(out, name, "head", transport)), 1)),
+                               quote)
+        if all(abs(n - at_line) <= AROUND for n in places if not line or line - basis.NEAR <= n <= last + basis.NEAR):
+            refuse("those are the lines the thread was raised on, and they have not changed; quote what now stops "
+                   "the failure, or reply and leave the thread open")
 
 
 def _digest(*parts: object) -> str:
@@ -734,7 +754,10 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failur
         if request["kind"] == "resolve":
             _may_resolve(out, request, live.get(request["thread"]) or [], batch.get("items") or [], me,
                          now.get(request["thread"], (None,))[0], apart, request["thread"] in lost)
-            _resolution(out, state, request, live.get(request["thread"]) or [], transport)
+            notes = live.get(request["thread"]) or []
+            first = (notes or [{}])[0]
+            place = now.get(request["thread"]) or (_now(read, head, first) if first.get("position") else (None, None))
+            _resolution(out, state, request, notes, transport, me, place)
 
     pending = []
     with file_lock(ledger_path):

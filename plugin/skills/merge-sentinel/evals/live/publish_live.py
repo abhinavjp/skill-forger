@@ -445,6 +445,8 @@ class Run:
         for step, want in (("resolve", True), ("reopen", False), ("resolve", True)):
             round_ = {"snapshot": str(self.sa), "grant": self.grant("resolve", "reopen"),
                       "operations": [{"kind": step, "thread": name, "reason": "live check"}]}
+            if step == "resolve":  # words far from the thread's line: the live check is about the write, not the fix
+                round_["operations"][0].update(at=CODE, quote="def rule_59(entry):")
             code, text, writes = self.publish(f"c8-{step}-{len(out)}", round_)
             now = self._resolved(self.f1_thread)
             out.append(f"{step}: exit {code}, {len(writes)} writes, GitLab resolved={now}")

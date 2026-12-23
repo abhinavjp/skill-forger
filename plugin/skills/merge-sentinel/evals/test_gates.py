@@ -381,8 +381,9 @@ class Quoted(Reviewed):
     def test_a_quote_given_for_a_met_gate_must_be_where_it_says(self):
         self.run_cli("show", self.out, "--policy")
         for at, quote, wrong in (("description", "Plain.", ""),
-                                 ("policy", "A rollback script exists for every", "quotes the gate itself"),
-                                 ("policy", "The API owner refused the change", "does not contain that quote"),
+                                 ("policy", "A rollback script exists for every", "the policy states the gate"),
+                                 ("description", "A rollback script exists for every", "quotes the gate itself"),
+                                 ("policy", "The API owner refused the change", "the policy states the gate"),
                                  ("src/absent.py:3", "rollback exists", "src/absent.py"),
                                  ("", "The API owner agreed", "needs a location"), ("policy", "", "needs a location"),
                                  ("policy", None, "needs a location"), (None, "The API owner agreed", "needs a location")):

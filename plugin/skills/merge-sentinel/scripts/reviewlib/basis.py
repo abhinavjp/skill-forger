@@ -63,26 +63,45 @@ def _wrong(places: list, first: int, last: int, at: str) -> str:
     return ""
 
 
-def _check(out: Path, state: dict, at: str, quote: str, transport) -> str:
-    """Why the quote is not evidence, or "". path:line is the new version, base:path:line the old one."""
+def located(state: dict, at: str) -> tuple[str, str, int, int]:
+    """What "at" points to, as (kind, name, first line, last line): one reading for every caller.
+
+    Kinds: description, title, commit, thread, policy, head, base. A path the change touches is always a file.
+    """
     place = re.fullmatch(r"(.*?)(?::(\d+)(?:-(\d+))?)?", at.strip(), re.S)
     name, first = place[1], int(place[2] or 0)
     last = max(first, int(place[3] or 0))
-    changed = {p for f in state["files"] for p in (f["path"], f["old_path"])}
-    word = None if name in changed else re.fullmatch(r"(description|title|commit)s?(?:\s[^./\\]*)?", name, re.I)
-    thread = None if name in changed else re.fullmatch(r"(?:thread )?T(\d+)", name, re.I)
-    named = (state.get("policy_source") or {}).get("path", POLICY)
-    if word or thread or name in ("policy", named) and state["policy"]:
+    if name not in {p for f in state["files"] for p in (f["path"], f["old_path"])}:
+        word = re.fullmatch(r"(description|title|commit)s?(?:\s[^./\\]*)?", name, re.I)
         if word:
-            text = {"d": state.get("description") or "", "t": (state.get("mr") or {}).get("title") or "",
-                    "c": "\n".join(state.get("commits") or [])}[name[0].lower()]
-        elif thread:
-            text = "\n".join(snapshot.thread_text(out, t) for t in state["threads"] if t["number"] == int(thread[1]))
-        else:
-            text = snapshot.show_items(out, True)[0]
-        return _wrong(_places(dict(enumerate(text.split("\n"), 1)), quote), 0, 0, at)
+            return word[1].lower(), name, first, last
+        thread = re.fullmatch(r"(?:thread )?T(\d+)", name, re.I)
+        if thread:
+            return "thread", thread[1], first, last
+        if name in ("policy", policy_path(state)) and state["policy"]:
+            return "policy", name, first, last
     side = "base" if name.startswith("base:") else "head"
-    name = name[5:] if side == "base" else name
+    return side, name[5:] if side == "base" else name, first, last
+
+
+def policy_path(state: dict) -> str:
+    return (state.get("policy_source") or {}).get("path", POLICY)
+
+
+def _check(out: Path, state: dict, at: str, quote: str, transport) -> str:
+    """Why the quote is not evidence, or "". path:line is the new version, base:path:line the old one."""
+    kind, name, first, last = located(state, at)
+    changed = {p for f in state["files"] for p in (f["path"], f["old_path"])}
+    if kind not in ("head", "base"):
+        if kind == "thread":
+            text = "\n".join(snapshot.thread_text(out, t) for t in state["threads"] if t["number"] == int(name))
+        elif kind == "policy":
+            text = snapshot.show_items(out, True)[0]
+        else:
+            text = {"description": state.get("description") or "", "title": (state.get("mr") or {}).get("title") or "",
+                    "commit": "\n".join(state.get("commits") or [])}[kind]
+        return _wrong(_places(dict(enumerate(text.split("\n"), 1)), quote), 0, 0, at)
+    side = kind
     entry = next((f for f in state["files"] if name == f["path"] or (side == "base" and name == f["old_path"])), None)
     seen = shown.seen(out)
     if entry and snapshot.entry_keys(state, entry)[0] in seen:  # what the printed diff shows needs no request
@@ -125,7 +144,10 @@ def gate_problems(out: Path, state: dict, batch: dict, transport) -> list[str]:
         if answer.get("state") != "met" or not ("at" in answer or "quote" in answer):
             continue
         quote, at = _plain(str(answer.get("quote") or "")), str(answer.get("at") or "")
+        kind, name = located(state, at)[:2]
         wrong = ("it needs a location and a quote of at least 6 characters" if not at.strip() or len(quote) < 6
+                 else "the policy states the gate and cannot show that it is met"
+                 if kind == "policy" or name in (POLICY, policy_path(state))
                  else "that quotes the gate itself, which does not show that it is met" if quote in rules.get(key, "")
                  else _check(out, state, at, quote, transport))
         if wrong:

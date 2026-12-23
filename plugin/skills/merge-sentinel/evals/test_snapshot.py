@@ -21,7 +21,7 @@ sys.path.insert(0, str(SCRIPTS))
 import publish  # noqa: E402
 import snapshot as cli  # noqa: E402
 import validate_publication as guard  # noqa: E402
-from reviewlib import gitlab, shown, snapshot, sources, usages  # noqa: E402
+from reviewlib import basis, gitlab, shown, snapshot, sources, usages  # noqa: E402
 from reviewlib.models import LockedError, ValidationError  # noqa: E402
 
 HEAD, BASE = "h" * 40, "b" * 40
@@ -451,6 +451,31 @@ class Lifecycle(Base):
         resolve = {"kind": "resolve", "thread": "T1", "reason": "answered", "at": "T1", "quote": "Only the nightly job"}
         self.assertEqual(self.send(fake, resolve, items=[], relies_on=[])[1], 0)
 
+    def test_text_that_is_not_code_never_closes_a_defect(self):
+        for body in ("**High: Retry never stops**", "This leaks the handle when it throws."):  # ours, a person's
+            with self.subTest(body=body):
+                fake = Fake(notes=[self.thread(body=body)])
+                self.grant("resolve")
+                self.take(fake)
+                for at, quote in (("descriptions", "see group/lib!7"), ("description base:x", "see group/lib!7"), ("T1", "This leaks the handle")):
+                    with self.assertRaisesRegex(ValidationError, "closed only on the code"):
+                        self.send(fake, {"kind": "resolve", "thread": "T1", "reason": "fixed", "at": at,
+                                         "quote": quote}, items=[], relies_on=[])
+                with self.assertRaisesRegex(ValidationError, 'give "at" and "quote"'):
+                    self.send(fake, {"kind": "resolve", "thread": "T1", "reason": "fixed", "at": "src/f0.py",
+                                     "quote": "new"}, items=[], relies_on=[])
+
+    def test_a_question_is_not_answered_by_itself(self):
+        fake = Fake(notes=[self.thread(body="**Question: Who calls this?**")])
+        fake.discussions[0]["notes"].append({"id": 2, "body": "Asking again soon.", "author": {"username": "reviewer"}})
+        self.grant("resolve")
+        self.take(fake)
+        for quote in ("Who calls this", "reviewer", "Asking again soon"):
+            with self.assertRaisesRegex(ValidationError, "no reply from someone else"):
+                self.send(fake, {"kind": "resolve", "thread": "T1", "reason": "answered", "at": "T1",
+                                 "quote": quote}, items=[], relies_on=[])
+        self.assertEqual(fake.writes, [])
+
     CODE = [f"line {n}" for n in range(1, 11)]
 
     def pushed(self, before, after, **position):
@@ -466,6 +491,41 @@ class Lifecycle(Base):
 
     def note_body(self, fake):
         return [body["body"] for path, body in fake.writes if path.endswith("/notes")][-1]
+
+    def test_the_policy_path_is_read_as_a_file_once_the_change_touches_it(self):
+        state = {"files": [], "policy": True}
+        self.assertEqual(basis.located(state, ".merge-sentinel/policy.md:2")[0], "policy")
+        state["files"] = [{"path": ".merge-sentinel/policy.md", "old_path": ".merge-sentinel/policy.md"}]
+        self.assertEqual(basis.located(state, ".merge-sentinel/policy.md:2"), ("head", ".merge-sentinel/policy.md", 2, 2))
+        self.assertEqual(basis.located(state, "commit.py:4")[0], "head")
+
+    def test_the_unchanged_flagged_lines_do_not_close_their_thread(self):
+        fake = self.pushed(self.CODE, self.CODE[:7] + ["changed far away"] + self.CODE[8:])
+        self.take(fake)
+        resolve = {"kind": "resolve", "thread": "T1", "reason": "fixed"}
+        with self.assertRaisesRegex(ValidationError, "have not changed"):
+            self.send(fake, dict(resolve, at="src/f0.py:3", quote="line 3 line 4"), items=[], relies_on=[], head=fake.head)
+        self.assertEqual(fake.writes, [])
+        away = dict(resolve, at="src/f0.py:8", quote="changed far away")
+        self.assertEqual(self.send(fake, away, items=[], relies_on=[], head=fake.head)[1], 0)
+
+    def test_only_the_threads_own_deleted_file_closes_it_on_the_old_version(self):
+        for path, allowed in (("src/gone.py", True), ("src/f0.py", False)):
+            with self.subTest(path=path):
+                fake = Fake(notes=[self.thread(position={"new_path": path, "old_path": path, "old_line": 1})])
+                fake.diffs.append({"old_path": "src/gone.py", "new_path": "src/gone.py", "deleted_file": True,
+                                   "diff": "@@ -1 +0,0 @@\n-the retry never stops\n"})
+                fake.count = "2"
+                fake.raw[("src/gone.py", BASE)] = b"the retry never stops\n"
+                self.grant("resolve")
+                self.take(fake)
+                resolve = {"kind": "resolve", "thread": "T1", "reason": "the file is removed",
+                           "at": "base:src/gone.py:1", "quote": "the retry never stops"}
+                if allowed:
+                    self.assertEqual(self.send(fake, resolve, items=[], relies_on=[])[1], 0)
+                else:
+                    with self.assertRaisesRegex(ValidationError, "closed only on the code"):
+                        self.send(fake, resolve, items=[], relies_on=[])
 
     def test_a_listed_finding_cannot_also_be_fixed(self):
         self.grant("top-level-note")
