@@ -403,6 +403,7 @@ def decide(state: dict, batch: dict, facts: dict) -> dict:
     holds.extend(gate_holds)
     # Approval judges the code; only what the review itself found can refuse it.
     review_holds = [h for h in holds if h["scope"] == "merge"]
+    gap = state.get("gate_gap") or ""  # refuses approval only: it holds neither merge nor delivery
     holds.extend(provider_holds(state))
     merge, delivery = _levels(holds, state)
     target = (f"{state.get('project')}!{state.get('iid')}" if state.get("mode") == "gitlab"
@@ -413,8 +414,8 @@ def decide(state: dict, batch: dict, facts: dict) -> dict:
         "findings": [i for i in items if i["type"] in ("defect", "question")],
         "advisories": [i for i in items if i["type"] == "advisory"],
         "coverage": ("complete" if not gaps else "incomplete") + f" ({len(state.get('files') or [])} changed files)",
-        "approve_allowed": verdict == "approve" and not review_holds,
-        "approve_blockers": [h["title"] for h in review_holds],
+        "approve_allowed": verdict == "approve" and not review_holds and not gap,
+        "approve_blockers": [h["title"] for h in review_holds] + ([gap] if gap else []),
         "ready_to_merge": verdict == "approve" and not gaps and merge == "eligible" and state.get("mode") == "gitlab",
     }
 
@@ -572,7 +573,7 @@ def evaluate(rounds: list, connect, reread: bool = False) -> tuple:
         except snapshot.SnapshotError as error:
             problems.append(f"{out}: {error}")
             continue
-        if state.get("policy") and "gates" not in state:
+        if state.get("policy") and ("gates" not in state or "gate_gap" not in state):
             problems.append(f"{out}: this snapshot was taken before policy gates were read; run take again")
             continue
         found = lint(batch.get("items"), state) + _other_head(batch, state) + _gate_problems(batch, state)

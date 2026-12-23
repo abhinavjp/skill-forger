@@ -340,11 +340,12 @@ class Computed(Reviewed):
 
     def test_a_snapshot_that_holds_a_policy_but_no_gates_is_taken_again(self):
         state = snapshot.load(self.out)
-        del state["gates"]
-        (self.out / "snapshot.json").write_text(json.dumps(state), encoding="utf-8")
-        code, problems, _ = self.judge()
-        self.assertIsNone(code)
-        self.assertIn("run take again", problems)
+        for key in ("gates", "gate_gap"):
+            older = {k: v for k, v in state.items() if k != key}
+            (self.out / "snapshot.json").write_text(json.dumps(older), encoding="utf-8")
+            code, problems, _ = self.judge()
+            self.assertIsNone(code, key)
+            self.assertIn("run take again", problems)
 
     def test_a_group_waits_only_for_what_was_assessed(self):
         held = self.result()
@@ -463,6 +464,62 @@ class Written(Reviewed):
             status, printed = self.send()
             self.assertEqual((status, self.approvals()), (2, []), text + printed)
             self.assertIn("gate", printed)
+
+    def approval(self, text):
+        """(take's output, publish's status, approvals sent, its output), every listed gate answered met."""
+        status, printed, errors = self.take_cli("--policy", self.local_policy(text))
+        self.assertEqual(status, 0, errors)
+        self.run_cli("show", self.out, "--policy")
+        gates = {g["id"]: {"state": "met", "basis": "CI job 12 shows it."}
+                 for g in snapshot.load(self.out).get("gates", []) if g["listed"]}
+        before = len(self.approvals())
+        status, answer = self.send(gates=gates)
+        return printed, status, len(self.approvals()) - before, answer
+
+    def test_approval_is_refused_while_a_gate_may_be_unlisted(self):
+        for text, line in (
+                ("- **Merge gates**\n  - Sign-off.\n", 1),
+                ("The following gates apply before merge:\n- Sign-off.\n", 1),
+                ("| Kind | Merge gate |\n|---|---|\n| Security | sign-off |\n", 1),
+                ("## Release gates that also hold the merge\n- Sign-off.\n", 1),
+                ("## Delivery gates (these hold merging too)\n- Sign-off.\n", 1),
+                ("## Release gates\n- Sign-off.\n", 1),
+                ("## Merge gates\n### Sign-off is recorded\n### Docs\n- Docs updated\n", 2),
+                ("## Merge gates\nSign-off is needed, and also:\n- Docs updated\n", 2),
+                ("## Merge gates\n- CI green\n\n### Sign-off\n", 4),
+                ("## Delivery gates\n- Tag exists\n\nSign-off holds merging.\n", 4),
+                ("## Delivery gates\n- Tag exists\n\n---\n", 4),
+                ("## Delivery gates\n- Tag exists\n<!-- and a sign-off -->\n", 3),
+                ("## Delivery gates\n\n## Severity\n- x\n", 1),
+                ("# Rules\n<!--\nSign-off is a merge gate.\n-->\n", 3),
+                ("## Severity\n- Logic <!-- gated on sign-off -->\n", 2),
+                ("## Severity\n```yaml\nmerge_gates: [sign-off]\n```\n", 3),
+                ("\ufeff## Do not flag\r\n- A release is Gated by sign-off.\r\n", 2),
+                ("## Delivery gates <!-- these hold merging too -->\n- Tag exists\n", 1),
+                ("## Delivery gates\n- Tag exists <!-- sign-off holds merging -->\n", 2),
+                ("## Merge gates\n- CI green <!-- and a sign-off -->\n", 2),
+                ("## Delivery gates <these hold merging too>\n- Tag exists\n", 1),
+                ("## Delivery gates :merge:\n- Tag exists\n", 1),
+                ("##Merge gates\n- CI green\n\n### Sign-off is recorded\n", 1),
+                ("**Merge gates**\n- CI green\n\n### Sign-off is recorded\n", 1),
+                ("Merge gates:\n- CI green\n\n### Sign-off is recorded\n", 1),
+                ("<h2>Merge gates</h2>\n- CI green\n\n### Sign-off is recorded\n", 1)):
+            printed, status, sent, answer = self.approval(text)
+            self.assertEqual((status, sent), (2, 0), text + answer)
+            for said in (printed, answer):
+                self.assertIn(f"Policy line {line} may state a gate that is not listed", said, text)
+                self.assertIn('under "## Merge gates" or "## Delivery gates" as a list item', said, text)
+
+    def test_a_plain_policy_is_approved(self):
+        for text in ("## Merge gates\n- CI green\n\n## Delivery gates\n- Tag exists\n",
+                     "## 3. Merge gates\n\n1. CI green\n   on main\n\n   and signed\n  - nested\n\n## Severity\n- x\n",
+                     "## Do not flag\n- The `gateway` module.\n",
+                     "## Do not flag\n- Generated clients.\n<!-- none yet -->\n"):
+            printed, status, _, answer = self.approval(text)
+            self.assertEqual(status, 0, text + answer)
+            self.assertIn("Approval: allowed", answer, text)
+            self.assertNotIn("may state a gate", printed + answer)
+        self.assertEqual(len(self.approvals()), 1)  # one head, so the ledger sends it once
 
     def test_a_changed_gate_answer_posts_a_new_summary_without_local_paths(self):
         note = [{"kind": "top-level-note", "summary": True}]

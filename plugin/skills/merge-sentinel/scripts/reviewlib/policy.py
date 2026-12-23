@@ -3,7 +3,7 @@
 A heading that names gates opens a gate section: "#", underlined, a bold line or a bare label.
 Each list item in it is one gate; lines nested or wrapped under it belong to it. Any other text
 there, a section with no list item, and a line outside that states a gate are gates that nobody
-can answer, so a gate written another way is never taken for no gate.
+can answer. Phrasings cannot all be read, so approval also needs a plain policy: see unchecked().
 """
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ GATE = ("gate", "gates", "gating", "gated")
 LABEL = re.compile(r"(?:(?:merge|delivery|release|deployment)(?: (?:and|or))? )*gat(?:es?|ing)"
                    r"(?: (?:for|before) (?:merge|merging|delivery|release|deployment))?")
 STATED = re.compile(r"[ \t>|*_+-]*(?:\d{1,3}[.)][ \t]*)?(merge|delivery)[ /_-]+gat(?:es?|ing)[ *_]*[:|]", re.I)
+WORD = re.compile(r"(?<![a-z])gat(?:es?|ed|ing)(?![a-z])", re.I)
 
 
 def _words(text: str) -> list:
@@ -65,9 +66,16 @@ def _heading(lines: list, number: int, wrapped: bool):
 
 
 def _sections(text: str) -> tuple:
-    """(gate sections, [(scope, line)] that state a gate outside them)."""
+    """(gate sections, [(scope, line)] that state a gate outside them, numbers of the doubtful lines).
+
+    A doubtful line may hold a gate that is not listed: in a gate section it has a comment or is neither
+    blank nor part of a list item, or it is a heading that cannot be relied on; outside one it has the
+    word gate.
+    """
     text = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
-    text = HIDDEN.sub(lambda found: found[0] if found[1] or found[2] else "", text)
+    raw = text.split("\n")
+    # a dropped comment leaves its line breaks, so that every line keeps its number
+    text = HIDDEN.sub(lambda found: found[0] if found[1] or found[2] else "\n" * found[0].count("\n"), text)
     fenced = set()  # a heading or a list in a code fence is only an example
     for found in HIDDEN.finditer(text):
         if found[1] or found[2]:
@@ -75,6 +83,7 @@ def _sections(text: str) -> tuple:
             fenced.update(range(first, first + found[0].count("\n") + 1))
     lines = text.split("\n")
     sections, stray, loose = [], [], []  # loose: text of the open section since its last heading or item
+    doubtful = set()
     current, item, indent, blank, number = None, None, None, False, 0
 
     def close():
@@ -91,18 +100,26 @@ def _sections(text: str) -> tuple:
             close()
             deeper = current is not None and depth > current["depth"]
             named = any(set(words) & set(names) for names in SCOPES.values())
-            if set(words) & set(GATE) and (named or not deeper):
+            opens = set(words) & set(GATE) and (named or not deeper)
+            if deeper or (not opens and WORD.search(" ".join(raw[number:number + used]))):
+                doubtful.add(number)
+            if opens:
                 if deeper:
                     current["title"] = True
-                current = {"scopes": _scopes(words), "depth": depth, "items": [], "loose": [], "title": False}
+                current = {"scopes": _scopes(words), "depth": depth, "items": [], "loose": [], "title": False,
+                           "line": number, "name": " ".join(re.findall(r"[^\W\d_]+", raw[number].lower()))}
                 sections.append(current)
             elif not deeper:
                 current = None
+            if current is not None and raw[number:number + used] != lines[number:number + used]:
+                doubtful.add(number)  # a comment on a heading of the section may say what holds
             item, indent, blank = None, None, False
             number += used
             continue
         number += 1
         if current is None:
+            if WORD.search(raw[number - 1]):
+                doubtful.add(number - 1)
             said = None if example else STATED.match(line)
             if said:
                 stray.append((said[1].lower(), line))
@@ -110,6 +127,7 @@ def _sections(text: str) -> tuple:
         rule = not example and RULE.fullmatch(line)
         bullet = None if example or rule else ITEM.fullmatch(line)
         width = len(bullet[1].expandtabs()) if bullet else 0
+        listed = False
         if bullet and (indent is None or width <= indent):
             if " ".join(loose).rstrip().endswith(":"):
                 loose.clear()  # it only introduces the list
@@ -117,16 +135,26 @@ def _sections(text: str) -> tuple:
             indent = width if indent is None else indent
             item = [bullet[2] or ""]
             current["items"].append(item)
+            listed = True
         elif rule:
             item = None
         elif item is not None and line.strip() and (not blank or line[0] in " \t"):
             item.append(line)
+            listed = True
         elif line.strip():
             item = None
             loose.append(line)
+        if raw[number - 1] != line or (not listed and line.strip()):
+            doubtful.add(number - 1)
         blank = not line.strip()
     close()
-    return sections, stray
+    for section in sections:
+        # A heading for delivery alone may mean more than it is read as, unless it says only that.
+        # One without "#" or an underline (depth 7) ends at any "#" heading, also one meant to be inside it.
+        if (section["depth"] == 7 or not any(map(_joined, section["items"]))
+                or (section["scopes"] == ["delivery"] and section["name"] != "delivery gates")):
+            doubtful.add(section["line"])
+    return sections, stray, doubtful
 
 
 def _gate(scope: str, text: str, listed: bool) -> dict:
@@ -138,9 +166,21 @@ def _joined(lines: list) -> str:
     return " ".join(" ".join(lines).split())
 
 
+def unchecked(text: str) -> str:
+    """"" when every gate the policy may state is listed, else why approval cannot rest on the list."""
+    doubtful = _sections(text)[2]
+    if not doubtful:
+        return ""
+    first = min(doubtful)
+    line = _joined([text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n").split("\n")[first]])[:80]
+    more = f" (and {len(doubtful) - 1} more)" if len(doubtful) > 1 else ""
+    return (f'Policy line {first + 1} may state a gate that is not listed: "{line}"{more}. Put every gate under '
+            '"## Merge gates" or "## Delivery gates" as a list item, with nothing else in the section, and take again')
+
+
 def gates(text: str) -> list[dict]:
     """[{id, scope, text, listed}] in the policy's order. The id follows the item's words, not its spacing."""
-    sections, stray = _sections(text)
+    sections, stray, _ = _sections(text)
     stated = []
     for section in sections:
         texts = [t for t in map(_joined, section["items"]) if t]
