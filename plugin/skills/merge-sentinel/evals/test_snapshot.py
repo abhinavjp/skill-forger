@@ -601,6 +601,30 @@ class Lifecycle(Base):
                       relies_on=[])
         self.assertEqual(fake.writes, [])
 
+    def test_each_round_is_reported_and_only_a_failed_write_holds_the_next_approval(self):
+        batch = self.root / "batch.json"
+        batch.write_text(json.dumps({"rounds": [{"snapshot": str(self.root / name), "items": [],
+                                                 "operations": [{"kind": "reply"}]} for name in "abc"]}),
+                         encoding="utf-8")
+        told = []
+
+        def send(transport, out, *rest, after_failure=False):
+            told.append(after_failure)
+            if out.name == "b":
+                raise TypeError("unexpected")
+            return [f"confirmed in {out.name}"], 2 if out.name == "a" else 0
+
+        printed = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        with mock.patch.object(publish.rules, "evaluate", lambda typed, connector, **k: ([None] * len(typed), [])), \
+                mock.patch.object(publish, "publish", send), mock.patch.object(publish, "connect", lambda *a: None), \
+                mock.patch.object(publish.snapshot, "load", lambda out: {"host": ""}), \
+                mock.patch.object(publish, "plan", lambda *a: []), mock.patch.object(sys, "stdout", printed):
+            status = publish.main(["--input", str(batch)])
+        shown_lines = printed.buffer.getvalue().decode()
+        self.assertEqual((status, told), (1, [False, False, True]))
+        for words in ("confirmed in a", "STOPPED: TypeError", "confirmed in c"):
+            self.assertIn(words, shown_lines)
+
     def test_a_listed_finding_cannot_also_be_fixed(self):
         self.grant("top-level-note")
         with self.assertRaisesRegex(ValidationError, "fixed.*still list"):

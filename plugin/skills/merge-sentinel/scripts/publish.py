@@ -976,7 +976,7 @@ def main(argv: list[str] | None = None) -> int:
                     raise
                 except (ValidationError, snapshot.SnapshotError):
                     pass  # reported under its own round below
-        status, reports = 0, []
+        status, failed, reports = 0, False, []  # a refused approval is not a failed write
         for batch in rounds:
             out = Path(batch["snapshot"])
             lines = ["nothing to send: the round has no operations"]
@@ -985,12 +985,15 @@ def main(argv: list[str] | None = None) -> int:
                     state = snapshot.load(out)
                     transport = connect(args.host or state["host"], args.token_env, args.glab)
                     lines, code = publish(transport, out, args.ledger or out / "ledger.json", batch, args.dry_run,
-                                          after_failure=status != 0)
-                    status = status or code
+                                          after_failure=failed)
+                    status, failed = status or code, failed or code not in (0, 2)
             except LockedError:
-                lines, status = ["ledger is locked: another run is publishing"], 4
+                lines, status, failed = ["ledger is locked: another run is publishing"], 4, True
             except (ValidationError, snapshot.SnapshotError, TransportError) as error:
-                lines, status = [f"nothing sent: {error}"], 2
+                lines, status, failed = [f"nothing sent: {error}"], 2, True
+            except Exception as error:  # the rounds already sent must still be reported
+                lines, status, failed = [f"STOPPED: {type(error).__name__}: {error}; a write of this round may "
+                                         "have been sent; run the same command again"], 1, True
             reports.append((out, batch, lines))
         approving = [] if args.dry_run else [
             lines for _, batch, lines in reports
