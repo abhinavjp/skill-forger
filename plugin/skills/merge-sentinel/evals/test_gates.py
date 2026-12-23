@@ -430,11 +430,22 @@ class NotDone(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertTrue(self.says(line, line))
 
+    def test_wrapped_text_a_wrong_line_and_a_table_cell_are_still_read(self):
+        quote = "QA signed off before merge: pending"
+        for source in ("QA signed off before merge:\npending", "QA signed off\nbefore merge: pending",
+                       "QA signed off before merge: to do", "| [ ] | QA signed off before merge: pending |"):
+            with self.subTest(source=source):
+                words = basis._plain(" ".join(source.split()))
+                self.assertTrue(basis._not_done(source.split("\n"), 0, 0, words, self.RULE), quote)
+        wrapped = ["- [ ] Release checks:", "  QA signed off before merge"]
+        self.assertTrue(basis._not_done(wrapped, 0, 0, self.RULE, self.RULE))
+
     def test_a_rule_with_a_full_stop_and_a_negated_pending_word(self):
         self.RULE = "qa signed off before merge."
         self.assertTrue(self.says("QA signed off before merge: pending", "QA signed off before merge"))
-        done = "QA signed off before merge by Dana, no outstanding issues"
-        self.assertEqual(self.says(done, done), "")
+        for tail in ("no outstanding issues", "no longer pending", "no issues outstanding"):
+            done = "QA signed off before merge by Dana, " + tail
+            self.assertEqual(self.says(done, done), "", tail)
 
 
 class Unestablished(Reviewed):

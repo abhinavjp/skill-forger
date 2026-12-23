@@ -352,7 +352,7 @@ def _may_resolve(out: Path, request: dict, notes: list, items: list, me: str, at
                                      "that file may be it)" if lost and not same else ""))
 
 
-def _raised(read, head: str, note: dict):
+def _raised(read, head: str, state: dict, note: dict):
     """The thread's file as it was raised: (lines, flagged line, lines either side that are also old).
 
     None when no line is flagged: a removed line or a whole-file comment. The lines are None when that
@@ -365,7 +365,8 @@ def _raised(read, head: str, note: dict):
         return None
     signed = SIGNED.search(note.get("body", ""))
     raised = signed.group(1) if signed else then
-    before = read(path, raised)
+    before = read(path, raised) or next((read(f["old_path"], raised) for f in state["files"]
+                                         if f["path"] == path and f["old_path"] != path), None)
     if before and not then.startswith(raised):
         moved = read(path, then)
         line = _moved(before, moved, line, back=True) if moved and _blocks(tuple(before), tuple(moved))[1] else None
@@ -374,15 +375,25 @@ def _raised(read, head: str, note: dict):
     return before, line, 0 if not signed and head.startswith(raised) else AROUND
 
 
-def _was_there(was: tuple, quote: str) -> bool:
-    """Whether these words already covered, or sat beside, the flagged line: they then show no fix.
+def _squash(lines: list) -> str:
+    return "".join("".join(lines).split())
 
-    Compared as text, so re-indenting, moving or renaming the code does not make it a change.
+
+def _was_there(was: tuple, quoted: list) -> bool:
+    """Whether the quoted lines already covered, or sat beside, the flagged line: they then show no fix.
+
+    Spacing and line breaks are ignored, so re-indenting, re-wrapping, moving or renaming code does not
+    make it a change. Anything else that differs, a comment mark or a letter's case included, does.
     """
     before, at, spread = was
-    return any(first <= at <= last or at - spread <= first and last <= at + spread
-               for first in basis._places(dict(enumerate(before, 1)), quote)
-               for last in [basis._end(before, first, quote)])
+    code = _squash(quoted)
+    for first in range(1, len(before) + 1):
+        run, last = "", first - 1
+        while last < len(before) and len(run) < len(code):
+            run, last = run + _squash([before[last]]), last + 1
+        if code and run == code and (first <= at <= last or at - spread <= first and last <= at + spread):
+            return True
+    return False
 
 
 def _left(read, head: str, state: dict, was) -> bool:
@@ -392,14 +403,14 @@ def _left(read, head: str, state: dict, was) -> bool:
     before, at, spread = was
     if before is None:
         return True
-    code = basis._plain(before[at - 1])
-    if len(code) < 6:
-        code = basis._plain("\n".join(before[max(0, at - 1 - spread):at + spread]))
+    code = _squash(before[at - 1:at])
+    if len(code) < 20:  # a short line is common: look for it with its neighbours
+        code = _squash(before[max(0, at - 2):at + 1])
     for entry in state["files"]:
-        if entry["kind"] == "deleted":
+        if entry["kind"] == "deleted" or entry["why"] == "binary":
             continue
         lines = read(entry["path"], head)
-        if lines is None or code in basis._plain("\n".join(lines)):
+        if lines is None or code in _squash(lines):
             return True
     return False
 
@@ -424,7 +435,7 @@ def _resolution(out: Path, state: dict, request: dict, notes: list, transport, m
     path = where.get("new_path")
     question = QUESTION.match(str(first.get("body", "")))
     kind, name = basis.located(state, at)[:2]
-    was = None if question else _raised(read, head, first)
+    was = None if question else _raised(read, head, state, first)
     if not question and path:  # nothing needs quoting: the listing shows the file is gone
         signed = SIGNED.search(first.get("body", ""))
         raised = signed.group(1) if signed else where.get("head_sha")
@@ -438,9 +449,10 @@ def _resolution(out: Path, state: dict, request: dict, notes: list, transport, m
                "can no longer happen (for a question, the reply that answers it may be quoted from thread T<n>)")
     if question and kind == "thread":  # an answer is someone else's reply, never the question or a header
         asked, bare = basis._plain(str(first.get("body", ""))), quote.rstrip(" .!?;:,")
+        echoes = {part.strip(" .!?;:,") for part in re.split(r"(?<=[.!?:])\s+", asked)}
         for n in notes[1:]:
             said = basis._plain(re.sub(r"(?m)^\s*>.*$", "", str(n.get("body", ""))))
-            if (not n.get("system") and _author(n) != me and quote in said
+            if (not n.get("system") and _author(n) != me and quote in said and said.strip(" .!?;:,") not in echoes
                     and (quote not in asked or said.rstrip(" .!?;:,") == bare)):
                 return
         refuse("no reply from someone else in this thread contains that quote")
@@ -456,7 +468,13 @@ def _resolution(out: Path, state: dict, request: dict, notes: list, transport, m
             if name == path or any(f["path"] == name and f["old_path"] == path for f in state["files"]):
                 refuse("the version this thread was raised on cannot be read, so its old lines cannot be told "
                        "from a fix; reply and leave the thread open")
-        elif _was_there(was, quote):
+        else:
+            lines = snapshot.lines_of(snapshot.file_text(out, name, "head", transport))
+            line = basis.located(state, at)[2]
+            starts = [n for n in basis._places(dict(enumerate(lines, 1)), quote)
+                      if not line or abs(n - line) <= basis.NEAR]
+            if not all(_was_there(was, lines[n - 1:basis._end(lines, n, quote)]) for n in starts):
+                return
             refuse("those are the lines the thread was raised on, and their words have not changed; quote what "
                    "now stops the failure, or reply and leave the thread open")
 

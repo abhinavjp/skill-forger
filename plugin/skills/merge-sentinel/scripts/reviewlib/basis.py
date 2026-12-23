@@ -161,26 +161,36 @@ def _source(out: Path, state: dict, at: str, transport) -> list[str]:
 
 def _not_done(source: list, first: int, last: int, quote: str, rule: str) -> str:
     """Why the quoted words do not record the gate as done: an unticked item, or the gate restated as to do."""
-    spans = [source[n - 1:_end(source, n, quote)] for n in _places(dict(enumerate(source, 1)), quote)
-             if not first or first - NEAR <= n <= last + NEAR] or [[quote]]
-    box = r"[\s>]*(?:[-*+]|\d+[.)])?\s*\[%s\]"
+    box = r"[\s>|]*(?:[-*+]|\d+[.)])?\s*\[%s\]"
     rule = rule.rstrip(" .!?;:,")
+
+    def item(n: int) -> int:
+        """The line a list item starts on, when line n only continues it."""
+        start = n
+        while start > 1 and source[start - 1][:1].isspace() and not re.match(box % r"[\sxX]", source[start - 1]) \
+                and source[start - 2].strip():
+            start -= 1
+        return start if re.match(box % r"[\sxX]", source[start - 1]) else n
+
+    spans = [source[item(n) - 1:_end(source, n, quote)] for n in _places(dict(enumerate(source, 1)), quote)
+             if not first or first - NEAR <= n <= last + NEAR] or [[quote]]
 
     def unticked(span: list) -> bool:
         open_boxes = [line for line in span if re.match(box % r"\s", line)]
         return bool(open_boxes) and (not any(re.match(box % "[xX]", line) for line in span)
                                      or any(rule and rule in _plain(line) for line in open_boxes))
 
-    def pending(line: str) -> bool:
-        if re.match(box % "[xX]", line) or rule not in _plain(line):
+    def pending(span: list) -> bool:
+        said = _plain("\n".join(line for line in span if not re.match(box % "[xX]", line)))  # wrapped or not
+        if rule not in said:
             return False
-        rest = re.sub(r"\b(?:no|nothing|none)\s+(?:is\s+)?(?:outstanding|pending|awaiting)\b", " ",
-                      _plain(line).replace(rule, " "))
-        return bool(re.search(r"\b(?:not|pending|todo|tbd|awaiting|outstanding|yet)\b", rest))
+        rest = re.sub(r"\b(?:(?:no|nothing|none)(?:\s+(?:longer|\w+s))?|not)\s+(?:is\s+)?(?:outstanding|pending|awaiting)\b",
+                      " ", said.replace(rule, " "))
+        return bool(re.search(r"\b(?:not|pending|todo|tbd|awaiting|outstanding|yet)\b|\bto[- ]do\W*$", rest))
 
     if all(unticked(span) for span in spans):
         return "that is an unticked checklist item"
-    if rule and all(any(pending(line) for line in span) for span in spans):
+    if rule and all(pending(span) for span in spans):
         return "that restates the gate as still to be done"
     return ""
 
@@ -198,6 +208,8 @@ def gate_problems(out: Path, state: dict, batch: dict, transport) -> list[str]:
         quote, at = _plain(str(answer.get("quote") or "")), str(answer.get("at") or "")
         kind, name, first, last = located(state, at)
         short = not at.strip() or len(quote) < 6
+        if kind not in ("head", "base"):
+            first = last = 0
         undone = "" if short else _not_done(_source(out, state, at, transport), first, last, quote, rules.get(key, ""))
         wrong = ("it needs a location and a quote of at least 6 characters" if short
                  else undone if undone

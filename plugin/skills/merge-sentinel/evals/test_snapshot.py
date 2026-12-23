@@ -572,6 +572,32 @@ class Lifecycle(Base):
                 self.take(fake)
                 self.refused(fake, f"src/f0.py:{at}", "line 3 line 4")
 
+    def test_a_change_to_a_comment_mark_case_or_operator_is_a_fix(self):
+        for name, old, new in (("guard re-enabled", "# validate(x)", "validate(x)"),
+                               ("guard disabled", "risky(x)", "# risky(x)"),
+                               ("case", "user.isadmin", "user.isAdmin"),
+                               ("operator", "total = x ** 2", "total = x * 2"),
+                               ("shortened", "return total + 1", "return total")):
+            with self.subTest(name):
+                self.out = self.root / name  # each case its own snapshot
+                fake = self.pushed(self.CODE[:2] + [old] + self.CODE[3:], self.CODE[:2] + [new] + self.CODE[3:])
+                self.take(fake)
+                self.closed(fake, "src/f0.py:3", new)
+
+    def test_re_wrapping_the_flagged_line_is_not_a_fix(self):
+        before = self.CODE[:2] + ["call(alpha, beta)"] + self.CODE[3:]
+        fake = self.pushed(before, self.CODE[:2] + ["call(alpha,", "     beta)"] + self.CODE[3:])
+        self.take(fake)
+        self.refused(fake, "src/f0.py:3", "call(alpha, beta)")
+
+    def test_a_reply_that_says_the_question_back_is_not_an_answer(self):
+        fake = Fake(notes=[self.thread(body="**Question: Is the retry limit intentional?**")])
+        fake.discussions[0]["notes"].append({"id": 2, "body": "Is the retry limit intentional?",
+                                             "author": {"username": "dev"}})
+        self.grant("resolve")
+        self.take(fake)
+        self.refused(fake, "T1", "the retry limit intentional", "no reply from someone else")
+
     def test_renaming_the_file_does_not_make_its_old_lines_a_fix(self):
         fake = self.pushed(self.CODE, self.CODE)
         fake.diffs[0].update(old_path="src/f0.py", new_path="src/new.py", renamed_file=True)
