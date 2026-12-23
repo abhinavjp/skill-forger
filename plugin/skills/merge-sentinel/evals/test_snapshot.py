@@ -426,20 +426,14 @@ class Lifecycle(Base):
             self.round(Fake(), [self.FINDING], {"kind": "top-level-note",
                                                 "summary": {"fixed": ["Retry never stops (src/f0.py:3)"]}})
 
-    def test_a_fixed_entry_that_only_holds_an_open_title_is_another_finding(self):
+    def test_an_open_finding_is_never_listed_as_fixed_inside_a_longer_entry(self):
         self.grant("top-level-note")
-        item = dict(self.FINDING, path="src/f0.py")
-        for entry in ("Retry never stops", "retry never stops.", "Retry never stops in `src/f0.py`",
-                      "Retry never stops at src/f0.py:3"):
-            with self.assertRaisesRegex(ValidationError, "fixed.*still list", msg=entry):
-                self.round(Fake(), [item], {"kind": "top-level-note", "summary": {"fixed": [entry]}})
-        for entry in ("Retry never stops in src/other.py", "Retry never stops (datasrc/f0.py)",
-                      "Retry never stops on the second path"):
-            fake = Fake()
-            self.round(fake, [item], {"kind": "top-level-note", "summary": {"fixed": [entry]}})
-            self.assertIn(entry, self.note_body(fake))
-            self.ledger.unlink()
-            self.grant("top-level-note")
+        fake = Fake()
+        for entry in ("Retry never stops: guarded now", "High: Retry never stops", "Retry never stops, thread T1",
+                      "Retry never stops in the job runner"):
+            with self.assertRaisesRegex(ValidationError, "still list.*reworded"):
+                self.round(fake, [self.FINDING], {"kind": "top-level-note", "summary": {"fixed": [entry]}})
+        self.assertEqual(fake.writes, [])
 
     def test_a_finding_dropped_while_its_lines_stand_is_not_called_fixed(self):
         other = self.CODE[:7] + ["changed far away"] + self.CODE[8:]
