@@ -615,6 +615,19 @@ class QuickActions(Base):
                 self.send(self.fake, fine, bad)
         self.assertEqual(self.fake.writes, [])
 
+    def test_a_line_that_starts_with_a_path_is_sent(self):
+        body = "Read:\n/etc/app.conf\n  /usr/local/bin/tool --close\n/app.conf is absent\n/api/v1/users returns 500"
+        lines, status = self.send(self.fake, {"kind": "reply", "thread": "T1", "body": body})
+        self.assertEqual((status, len(self.fake.writes)), (0, 1), lines)
+
+    def test_a_command_beside_a_path_stays_refused(self):
+        for body in ("/merge", "/close /etc/app.conf", "/label ~a/b", "/copy_metadata group/app!5", "/merge/",
+                     "/approve.", "/merge\t", "/etc", "/etc/app.conf\n/merge", "/estimate 1.5h", "/-/x\n/close",
+                     "/spend\u2028/etc/x"):
+            with self.assertRaisesRegex(ValidationError, "quick action", msg=body):
+                self.send(self.fake, {"kind": "reply", "thread": "T1", "body": body})
+        self.assertEqual(self.fake.writes, [])
+
     def test_comments_paths_and_inline_quotes_are_sent(self):
         body = "// a comment\n  /* another */\nRun `/approve` yourself; see src/a.py\n/ 2 = half"
         lines, status = self.send(self.fake, dict(Publish.INLINE, fix=body),

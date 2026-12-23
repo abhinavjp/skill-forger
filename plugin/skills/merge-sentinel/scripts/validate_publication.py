@@ -43,7 +43,9 @@ TRANSITIONS = {
 }
 MERGEABILITY = {"mergeable", "blocked", "indeterminate"}
 SHARED_FIELDS = ("schema_version", "target", "snapshot", "remote", "conditions_met")
-QUICK_ACTION = re.compile(r"\s*/[A-Za-z]")  # GitLab runs such a line of a note as the writer's command
+# GitLab runs such a line of a note as the writer's command. A command name ends at a space or the line's end,
+# so a first word that goes on after "/" or "." is a path: /etc/app.conf.
+QUICK_ACTION = re.compile(r"\s*/[A-Za-z](?![\w-]*[/.]\w)")
 
 
 class QuickAction(ValidationError):
