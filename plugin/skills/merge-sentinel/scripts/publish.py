@@ -145,11 +145,13 @@ def summary_body(summary: object, batch: dict, head: str) -> str:
                                   "remove it from fixed or from the items; a fixed entry for another finding "
                                   "must be reworded so that it does not hold that title")
     dropped = batch.get("_unchanged") or ()
-    withdrawn = [entry for entry in fixed if any(_names(entry, title) for title in dropped)]
+    unsure = [entry for entry in fixed if any(_names(entry, title) for title in batch.get("_uncompared") or ())]
+    withdrawn = [entry for entry in fixed if entry not in unsure and any(_names(entry, title) for title in dropped)]
     said = contradiction("\n".join(_text(v) for v in (extra.get("fixed") or []) + (extra.get("notes") or [])), result)
     if said:
         raise ValidationError(f'"{said}" contradicts the computed result (not ready to merge); remove it')
-    lists = (("Fixed since last review", [entry for entry in fixed if entry not in withdrawn]),
+    lists = (("Fixed since last review", [entry for entry in fixed if entry not in withdrawn + unsure]),
+             ("Not verified as fixed (the flagged lines could not be compared)", unsure),
              ("Withdrawn or not reproduced (the flagged lines are unchanged)", withdrawn),
              ("Not reviewed", batch.get("unread")),
              ("Not read, not blocking", result.get("skipped")),
@@ -222,31 +224,35 @@ def _moved(before: list | None, after: list | None, line: int, back: bool = Fals
     return None
 
 
-def _now(read, head: str, note: dict) -> tuple[int | None, bool]:
+def _now(read, head: str, note: dict) -> tuple[int | None, bool | None]:
     """A thread's line at this head, and whether it and the lines around it are as when it was raised.
 
-    The line is None when placing it would take too long: it is then not guessed.
+    The line is None when placing it would take too long: it is then not guessed. The second value is None
+    when the two versions could not be compared: a removed line, or a file that is unreadable or not there.
     GitLab moves a position along with a push, so the head it was raised at comes from the signature.
     """
     where = note.get("position") or {}
     path, line, then = where.get("new_path"), where.get("new_line"), where.get("head_sha")
+    signed = SIGNED.search(note.get("body", ""))
+    raised = signed.group(1) if signed else then
     if not line or not then:
-        return line or where.get("old_line"), False
+        return line or where.get("old_line"), True if raised and head.startswith(raised) else None
     if then != head:
         before, after = read(path, then), read(path, head)
         moved = _moved(before, after, line)
         if moved is None:
-            told = before is None or after is None or _blocks(tuple(before), tuple(after))[1]
-            return line if told else None, False
+            if not before or not after:
+                return line, None
+            return (line, False) if _blocks(tuple(before), tuple(after))[1] else (None, None)
         line = moved
-    signed = SIGNED.search(note.get("body", ""))
-    raised = signed.group(1) if signed else then
     if head.startswith(raised):
         return line, True
     before, after = read(path, raised), read(path, head)
     origin = _moved(before, after, line, back=True)
-    return line, origin is not None and (before[max(0, origin - 1 - AROUND):origin + AROUND]
-                                        == after[max(0, line - 1 - AROUND):line + AROUND])
+    if origin is None:
+        return line, False if before and after and _blocks(tuple(before), tuple(after))[1] else None
+    return line, (before[max(0, origin - 1 - AROUND):origin + AROUND]
+                  == after[max(0, line - 1 - AROUND):line + AROUND])
 
 
 def _reader(transport, project: str):
@@ -611,7 +617,8 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failur
     now = {ident: _now(read, head, first) for ident, first in mine}
     titles = [(_title_of(first.get("body", "")), now[ident][1]) for ident, first in mine]
     lost = {ident for ident, first in mine if now[ident][0] is None and first["position"].get("new_line")}
-    batch = dict(batch, _unchanged={t for t, intact in titles if intact} - {t for t, intact in titles if not intact})
+    batch = dict(batch, _unchanged={t for t, intact in titles if intact} - {t for t, intact in titles if not intact},
+                 _uncompared={t for t, intact in titles if intact is None})
     open_threads = [(ident, first["position"].get("new_path"), now[ident][0], _title_of(first.get("body", "")))
                     for ident, first in mine if not first.get("resolved")]
     planned = plan(out, state, batch)

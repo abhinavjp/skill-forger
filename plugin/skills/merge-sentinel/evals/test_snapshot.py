@@ -471,6 +471,37 @@ class Lifecycle(Base):
             self.assertIn("**Fixed since last review**\n- Retry never stops", self.note_body(fake), position)
             self.ledger.unlink()
 
+    def test_a_finding_that_cannot_be_compared_is_not_called_fixed(self):
+        removed = {"new_line": None, "old_line": 3}
+        gone = ("src/f0.py", HEAD), ("src/f0.py", "c" * 40)
+        changed = self.CODE[:2] + ["guarded"] + self.CODE[3:]
+        for position, missing, status in ((removed, None, 0), (dict(removed, head_sha=None), None, 0),
+                                          ({"head_sha": None}, None, 0), ({}, gone[0], 500), ({}, gone[1], 500),
+                                          ({}, gone[0], 404), ({}, gone[1], 404)):
+            fake = self.pushed(self.CODE, changed, **position)
+            self.take(fake)
+            real = fake.request
+
+            def request(method, path, params=None, body=None):
+                if missing and path.endswith("/raw") and "policy" not in path and params["ref"] == missing[1]:
+                    raise gitlab.TransportError("no", status)
+                return real(method, path, params, body)
+
+            fake.request = request
+            self.send(fake, {"kind": "top-level-note", "summary": {"fixed": ["Retry never stops"]}},
+                      items=[], relies_on=[], head=fake.head)
+            body, case = self.note_body(fake), (position, missing, status)
+            self.assertNotIn("Fixed since last review", body, case)
+            self.assertIn("**Not verified as fixed (the flagged lines could not be compared)**\n- Retry never stops",
+                          body, case)
+            self.ledger.unlink()
+
+    def test_a_removed_line_at_the_same_head_is_unchanged(self):
+        fake = Fake(notes=[self.thread(position={"new_path": "src/f0.py", "old_line": 2, "head_sha": HEAD})])
+        self.grant("top-level-note")
+        self.round(fake, [], {"kind": "top-level-note", "summary": {"fixed": ["Retry never stops"]}})
+        self.assertIn("**Withdrawn or not reproduced (the flagged lines are unchanged)**", self.note_body(fake))
+
     def test_a_defect_that_moved_keeps_its_thread(self):
         fake = self.pushed(self.CODE, ["new"] * 5 + self.CODE)
         moved = dict(self.FINDING, line=8, title="Loop is unbounded")
