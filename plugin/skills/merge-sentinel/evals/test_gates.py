@@ -497,6 +497,73 @@ class Written(Reviewed):
             self.assertEqual((status, self.approvals()), (2, []), text + printed)
             self.assertIn("gate", printed)
 
+    def info(self, **values):
+        real = self.fake.request
+
+        def request(method, path, params=None, body=None):
+            answer = real(method, path, params, body)
+            if method == "GET" and path.endswith("/merge_requests/5"):
+                return json.dumps(dict(json.loads(answer), **values)).encode()
+            if method == "GET" and path.endswith("/approvals"):
+                by = [{"user": {"username": "reviewer"}}] if self.approvals() else []
+                return json.dumps({"approvals_left": 1, "approved_by": by}).encode()
+            return answer
+        self.fake.request = request
+
+    def test_a_refused_approval_does_not_hold_back_the_review(self):
+        self.assertEqual(self.send(gates=self.answers("met", "unmet", "met"))[0], 2)
+        self.assertEqual((len(self.notes()), self.approvals()), (1, []))
+        self.assertIn("**Approval not sent:** Merge gate", self.notes()[0])
+        self.assertNotIn("before this review's approval", self.notes()[0])
+        status, text = self.send(gates=self.answers("met", "unmet", "met"))  # said once, and still refused
+        self.assertEqual((status, len(self.notes())), (2, 1), text)
+        status, text = self.send(gates=self.answers("met", "met", "met"))
+        self.assertEqual((status, len(self.notes()), len(self.approvals())), (0, 2, 1), text)
+        self.assertNotIn("Approval not sent", self.notes()[1])
+
+    def test_an_approval_the_provider_or_the_grant_does_not_allow_leaves_the_note(self):
+        gates = self.answers("met", "met", "met")
+        self.info(detailed_merge_status="ci_must_pass")
+        status, text = self.send(gates=gates)
+        self.assertEqual((status, len(self.notes()), self.approvals()), (2, 1, []), text)
+        self.assertIn("approve refused", text)
+        self.assertIn("**Approval not sent:** GitLab does not report the merge request as mergeable", self.notes()[0])
+        self.setUp()
+        self.ledger.unlink()
+        self.grant("top-level-note")
+        status, text = self.send(gates=gates)
+        self.assertEqual((status, len(self.notes()), self.approvals()), (2, 1, []), text)
+        self.assertIn("approve refused: no grant covers approve", text)
+        self.assertIn("**Approval not sent:** the user has not authorized it", self.notes()[0])
+
+    def test_an_approval_that_was_sent_is_not_reported_as_refused(self):
+        self.info()
+        gates = self.answers("met", "met", "met")
+        self.assertEqual(self.send(gates=gates)[0], 0)
+        self.info(detailed_merge_status="ci_must_pass")
+        status, text = self.send(gates=gates)
+        self.assertEqual((status, len(self.notes()), len(self.approvals())), (0, 1, 1), text)
+        status, text = self.send(gates=self.answers("met", "unmet", "met"))
+        self.assertEqual((status, len(self.notes()), len(self.approvals())), (2, 2, 1), text)
+        self.assertIn("The approval sent earlier for this commit still stands", self.notes()[1])
+
+    def test_the_note_does_not_quote_a_private_policy_or_this_machine(self):
+        self.approval(Unestablished.TEXT)
+        self.assertIn("**Approval not sent:** policy line 5 may state a gate", self.notes()[0])
+        self.assertNotIn("Private wording", self.notes()[0])
+        self.setUp()
+        with mock.patch.dict(os.environ, {"MERGE_SENTINEL_REVIEW_ONLY": "1"}):
+            self.assertEqual(self.send(gates=self.answers("met", "met", "met"))[0], 2)
+        self.assertIn("**Approval not sent:** this reviewer only reviews", self.notes()[0])
+        self.assertNotIn("MERGE_SENTINEL", self.notes()[0])
+
+    def test_a_quick_action_after_a_refused_approval_still_stops_every_round(self):
+        operations = [{"kind": "approve"}, {"kind": "top-level-note", "summary": {"notes": ["a\n/merge"]}}]
+        with mock.patch.object(publish, "_text", str):  # a body that kept its line break
+            status, text = self.send(operations=operations)
+        self.assertEqual((status, self.fake.writes), (2, []), text)
+        self.assertIn("quick action", text)
+
     def test_a_policy_edited_after_the_snapshot_stops_every_write(self):
         def absent():
             self.fake.raw.pop((DEFAULT, "main"), None)
@@ -545,8 +612,9 @@ class Written(Reviewed):
         self.run_cli("show", self.out, "--policy")
         gates = {g["id"]: {"state": "met", "basis": "CI job 12 shows it."}
                  for g in snapshot.load(self.out).get("gates", []) if g["listed"]}
-        before = len(self.approvals())
+        before, discussions = len(self.approvals()), list(self.fake.discussions)
         status, answer = self.send(gates=gates)
+        self.fake.discussions = discussions  # the next policy is judged without this one's note
         return printed, status, len(self.approvals()) - before, answer
 
     def test_approval_is_refused_while_a_gate_may_be_unlisted(self):

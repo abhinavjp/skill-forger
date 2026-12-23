@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import copy
 import difflib
 import functools
 import hashlib
@@ -102,6 +103,38 @@ def contradiction(text: str, result: dict) -> str:
     return ""
 
 
+def _refusal(result: dict) -> tuple[str, str]:
+    """Why the computed result refuses approval: in full, and in words fit for the merge request."""
+    if result["approve_allowed"]:
+        return "", ""
+    verdict, blockers = result["code_verdict"], result["approve_blockers"]
+    public = [] if verdict == "approve" else [f"code verdict is {verdict}"]
+    for reason in blockers:
+        if reason == result.get("gate_gap"):
+            reason = rules.public_gap(reason)
+        elif reason.startswith("review-only:"):
+            reason = "this reviewer only reviews"
+        public.append(reason)
+    return "; ".join([f"approve refused: code verdict is {verdict}"] + blockers), "; ".join(public)
+
+
+def _approves_too(batch: dict) -> bool:
+    """Whether the batch asks for approval together with other writes."""
+    items = batch.get("operations")
+    return isinstance(items, list) and len({op.get("kind") == "approve" for op in items}) == 2
+
+
+def _without_approval(batch: dict, reason: str, public: str) -> dict:
+    """The review is still delivered when its approval is refused; the note says so."""
+    return dict(batch, operations=[op for op in batch["operations"] if op.get("kind") != "approve"],
+                _refused=reason, _refused_note=public)
+
+
+def _refused_by_result(batch: dict) -> dict:
+    reason, public = _refusal(batch["_result"]) if batch.get("_result") and _approves_too(batch) else ("", "")
+    return _without_approval(batch, reason, public) if reason else batch
+
+
 def summary_body(summary: object, batch: dict, head: str) -> str:
     """The review note, rendered from the computed result; the reviewer adds only fixed and notes."""
     result = batch.get("_result")
@@ -127,6 +160,8 @@ def summary_body(summary: object, batch: dict, head: str) -> str:
     if result.get("gate_gap"):
         out.append(f"**Readiness is not established:** {rules.public_gap(result['gate_gap'])}. To clear: the policy "
                    'owner puts every gate under "## Merge gates" or "## Delivery gates" as a list item, then review again.')
+    if batch.get("_refused_note"):
+        out.append(f"**Approval not sent:** {batch['_refused_note']}.")
     approving = any(op.get("kind") == "approve" for op in batch.get("operations") or [])
     holds = [f"- {h['title']}"
              f"{' (before this review' + chr(39) + 's approval)' if approving and APPROVALS_LEFT.fullmatch(h['title']) else ''}"
@@ -170,7 +205,8 @@ def summary_identity(summary: object, batch: dict, head: str) -> str:
                               for i in batch.get("items") or []),
                        extra.get("fixed"), extra.get("notes"), batch.get("unread")]
                       + ([result["gates"]] if result.get("gates") else [])
-                      + ([result["gate_gap"]] if result.get("gate_gap") else []), sort_keys=True)
+                      + ([result["gate_gap"]] if result.get("gate_gap") else [])
+                      + (["approval not sent"] if batch.get("_refused_note") else []), sort_keys=True)
 
 
 def _title_of(body: str) -> str:
@@ -410,8 +446,7 @@ def plan(out: Path, state: dict, batch: dict) -> list[dict]:
             if not result:
                 raise ValidationError('approve needs the round\'s typed "items"')
             if not result["approve_allowed"]:
-                raise ValidationError(f"approve refused: code verdict is {result['code_verdict']}"
-                                      + "".join(f"; {title}" for title in result["approve_blockers"]))
+                raise ValidationError(_refusal(result)[0])
         body = item.get("body", "")
         if kind == "inline-discussion":
             body = finding_body(item)
@@ -554,6 +589,46 @@ def _grant(state: dict, given: dict, ledger: dict) -> dict | None:
     return None
 
 
+def _approval_unavailable(state: dict, info: dict, batch: dict, ledger: dict) -> tuple[str, str]:
+    """Why the grant or the provider does not allow the approval now: in full, and for the note."""
+    if _mergeability(info) != "mergeable":
+        why = "GitLab does not report the merge request as mergeable"
+        return f"approve refused: {why}", why
+    asked = {"target": {"repository": state["project"], "merge_request": state["iid"]},
+             "remote": {"head_sha": state["refs"]["head_sha"]}, "conditions_met": batch.get("conditions_met", [])}
+    trial = copy.deepcopy(ledger)  # the grant given now is recorded with the writes, not here
+    revoked = _grant(state, batch["grant"], trial) if "grant" in batch else None
+    try:
+        guard._authorize(asked, trial, "approve")
+    except ValidationError as error:
+        known = revoked and "approve" in revoked["operations"]
+        return (f"approve refused: {error}" + (". A grant of the same scope was revoked" if known else ""),
+                "the user has not authorized it")
+    return "", ""
+
+
+def _judge_approval(transport, base: str, state: dict, info: dict, batch: dict, ledger: dict, me: str) -> tuple:
+    """(batch, lines): an approval that is refused is left out, and the rest of the review is still sent."""
+    if not _approves_too(batch):
+        return batch, []
+    judged = _refused_by_result(batch)
+    reason, public = judged.get("_refused", ""), judged.get("_refused_note", "")
+    by_result = bool(reason)
+    if not by_result:
+        reason, public = _approval_unavailable(state, info, batch, ledger)
+    if not reason:
+        return batch, []
+    key = _digest(state["project"], state["iid"], state["refs"]["head_sha"], "approve", "", "")
+    stands = key in ledger["operations"] and _already_applied(
+        transport, base, {"kind": "approve", "fingerprint": ""}, {}, me)
+    if stands and not by_result:  # nothing is refused: it was sent before the merge facts changed
+        return _without_approval(batch, "", ""), ["skipped approve: already-confirmed"]
+    if stands:
+        public += ". The approval sent earlier for this commit still stands; a person must withdraw it"
+    return _without_approval(batch, reason, public), [reason + (". The approval sent earlier still stands" if stands
+                                                                else "") + ". The other writes are reported below"]
+
+
 def with_result(transport, out: Path, batch: dict) -> dict:
     """The round with its computed result; a verdict the reviewer typed must agree with it."""
     if batch.get("items") is None:
@@ -624,6 +699,8 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failur
                  _uncompared={t for t, intact in titles if intact is None})
     open_threads = [(ident, first["position"].get("new_path"), now[ident][0], _title_of(first.get("body", "")))
                     for ident, first in mine if not first.get("resolved")]
+    batch, lines = _judge_approval(transport, base, state, info, batch, guard._load_ledger(ledger_path), me)
+    refused = 2 if batch.get("_refused") else 0
     planned = plan(out, state, batch)
     apart = {op.get("item") for op in batch["operations"] if op.get("distinct")}
     for request in planned:
@@ -631,7 +708,7 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failur
             _may_resolve(out, request, live.get(request["thread"]) or [], batch.get("items") or [], me,
                          now.get(request["thread"], (None,))[0], apart, request["thread"] in lost)
 
-    lines, pending = [], []
+    pending = []
     with file_lock(ledger_path):
         ledger = guard._load_ledger(ledger_path)
         revoked = _grant(state, batch["grant"], ledger) if "grant" in batch else None
@@ -697,7 +774,7 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failur
     # The note reports what the other writes did; approval is last, so that a failed write can hold it back.
     pending.sort(key=lambda r: (r["kind"] == "approve", r["summary"]))
     if dry_run:
-        return lines + [f"would send {r['label']}" for r in pending], 0
+        return lines + [f"would send {r['label']}" for r in pending], refused
 
     status = 0
     resolved = {r["thread"]: all(n.get("resolved") for n in live.get(r["thread"]) or [] if n.get("resolvable"))
@@ -733,7 +810,7 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failur
         if request["kind"] in ("resolve", "reopen"):
             resolved[request["thread"]] = request["kind"] == "resolve"
         lines.append(f"confirmed {request['label']} -> {remote_id}")
-    return lines, status
+    return lines, status or refused
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -785,7 +862,7 @@ def main(argv: list[str] | None = None) -> int:
             if batch.get("operations"):
                 out = Path(batch["snapshot"])
                 try:
-                    plan(out, snapshot.load(out), batch)
+                    plan(out, snapshot.load(out), _refused_by_result(batch))
                 except guard.QuickAction:
                     raise
                 except (ValidationError, snapshot.SnapshotError):

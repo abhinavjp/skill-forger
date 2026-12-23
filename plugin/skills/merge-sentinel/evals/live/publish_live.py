@@ -456,8 +456,8 @@ class Run:
         round_ = {"snapshot": str(self.sa), "grant": self.grant("inline-discussion", "approve"), "items": [high],
                   "operations": [{"kind": "inline-discussion", "item": 1}, {"kind": "approve"}]}
         code, text, writes = self.publish("c9-approve-refused", round_)
-        self.record("approve refused when the verdict forbids it", code == 2 and not writes and "approve refused" in text,
-                    f"exit {code}, {len(writes)} writes (the inline finding in the same round was not sent either)")
+        self.record("approve refused when the verdict forbids it", code == 2 and len(writes) == 1 and "approve refused" in text,
+                    f"exit {code}, {len(writes)} writes (the inline finding in the same round is still sent)")
 
         self.settle(self.d, self.d_head)
         sd = self.snap(self.d, self.work / "snap-d")
