@@ -440,10 +440,15 @@ class NotDone(unittest.TestCase):
         wrapped = ["- [ ] Release checks:", "  QA signed off before merge"]
         self.assertTrue(basis._not_done(wrapped, 0, 0, self.RULE, self.RULE))
 
+    def test_evidence_in_its_own_bullet_does_not_take_the_parents_open_box(self):
+        source = ["- [ ] Deploy", "  - Rollback script is scripts/rb.sql"]
+        said = basis._plain("Rollback script is scripts/rb.sql")
+        self.assertEqual(basis._not_done(source, 0, 0, said, self.RULE), "")
+
     def test_a_rule_with_a_full_stop_and_a_negated_pending_word(self):
         self.RULE = "qa signed off before merge."
         self.assertTrue(self.says("QA signed off before merge: pending", "QA signed off before merge"))
-        for tail in ("no outstanding issues", "no longer pending", "no issues outstanding"):
+        for tail in ("no outstanding issues", "no longer pending", "no issues outstanding", "nothing left to do"):
             done = "QA signed off before merge by Dana, " + tail
             self.assertEqual(self.says(done, done), "", tail)
 

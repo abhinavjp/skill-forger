@@ -396,15 +396,28 @@ def _was_there(was: tuple, quoted: list) -> bool:
     return False
 
 
-def _left(read, head: str, state: dict, was) -> bool:
+def _rewrapped(was: tuple, lines: list, first: int, last: int) -> bool:
+    """Whether the quoted lines are only part of the flagged line, wrapped onto several."""
+    before, at, _ = was
+    code = _squash(before[at - 1:at])
+    for start in range(1, first + 1):
+        run, end = "", start - 1
+        while end < len(lines) and len(run) < len(code):
+            run, end = run + _squash([lines[end]]), end + 1
+        if code and run == code and end >= last:
+            return True
+    return False
+
+
+def _left(out: Path, state: dict, transport, read, head: str, was) -> bool:
     """Whether the flagged code of a removed file may live on in a file the change still has."""
     if not was:
         return False
     before, at, spread = was
     if before is None:
         return True
-    code = _squash(before[at - 1:at])
-    if len(code) < 20:  # a short line is common: look for it with its neighbours
+    code = alone = _squash(before[at - 1:at])
+    if len(code) < 20:  # a short line is common: look for it with its neighbours, or newly added elsewhere
         code = _squash(before[max(0, at - 2):at + 1])
     for entry in state["files"]:
         if entry["kind"] == "deleted" or entry["why"] == "binary":
@@ -412,6 +425,10 @@ def _left(read, head: str, state: dict, was) -> bool:
         lines = read(entry["path"], head)
         if lines is None or code in _squash(lines):
             return True
+        if code != alone and len(alone) >= 12:
+            added = positions(snapshot.diff_text(out, entry))[0]
+            if any(old is None and n <= len(lines) and _squash([lines[n - 1]]) == alone for n, old in added.items()):
+                return True
     return False
 
 
@@ -442,7 +459,7 @@ def _resolution(out: Path, state: dict, request: dict, notes: list, transport, m
         if (raised and read(path, raised)  # it was there when the thread was raised, and is not renamed
                 and not any(f["old_path"] == path and f["path"] != path for f in state["files"])
                 and snapshot._raw_file(transport, state["project"], path, head) is snapshot.ABSENT
-                and not _left(read, head, state, was)):
+                and not _left(out, state, transport, read, head, was)):
             return
     if not at or len(quote) < 6:
         refuse('give "at" and "quote": path:line at the reviewed head and words from there that show the failure '
@@ -452,7 +469,8 @@ def _resolution(out: Path, state: dict, request: dict, notes: list, transport, m
         echoes = {part.strip(" .!?;:,") for part in re.split(r"(?<=[.!?:])\s+", asked)}
         for n in notes[1:]:
             said = basis._plain(re.sub(r"(?m)^\s*>.*$", "", str(n.get("body", ""))))
-            if (not n.get("system") and _author(n) != me and quote in said and said.strip(" .!?;:,") not in echoes
+            echo = said.strip(" .!?;:,") in echoes and (len(said.split()) > 2 or said.rstrip().endswith("?"))
+            if (not n.get("system") and _author(n) != me and quote in said and not echo
                     and (quote not in asked or said.rstrip(" .!?;:,") == bare)):
                 return
         refuse("no reply from someone else in this thread contains that quote")
@@ -470,10 +488,10 @@ def _resolution(out: Path, state: dict, request: dict, notes: list, transport, m
                        "from a fix; reply and leave the thread open")
         else:
             lines = snapshot.lines_of(snapshot.file_text(out, name, "head", transport))
-            line = basis.located(state, at)[2]
-            starts = [n for n in basis._places(dict(enumerate(lines, 1)), quote)
-                      if not line or abs(n - line) <= basis.NEAR]
-            if not all(_was_there(was, lines[n - 1:basis._end(lines, n, quote)]) for n in starts):
+            line, last = basis.located(state, at)[2:]
+            spans = [(n, basis._end(lines, n, quote)) for n in basis._places(dict(enumerate(lines, 1)), quote)
+                     if not line or line - basis.NEAR <= n <= last + basis.NEAR]
+            if not any(_was_there(was, lines[n - 1:end]) or _rewrapped(was, lines, n, end) for n, end in spans):
                 return
             refuse("those are the lines the thread was raised on, and their words have not changed; quote what "
                    "now stops the failure, or reply and leave the thread open")

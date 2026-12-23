@@ -168,7 +168,7 @@ def _not_done(source: list, first: int, last: int, quote: str, rule: str) -> str
         """The line a list item starts on, when line n only continues it."""
         start = n
         while start > 1 and source[start - 1][:1].isspace() and not re.match(box % r"[\sxX]", source[start - 1]) \
-                and source[start - 2].strip():
+                and not re.match(r"\s*(?:[-*+]|\d+[.)])\s", source[start - 1]) and source[start - 2].strip():
             start -= 1
         return start if re.match(box % r"[\sxX]", source[start - 1]) else n
 
@@ -184,7 +184,7 @@ def _not_done(source: list, first: int, last: int, quote: str, rule: str) -> str
         said = _plain("\n".join(line for line in span if not re.match(box % "[xX]", line)))  # wrapped or not
         if rule not in said:
             return False
-        rest = re.sub(r"\b(?:(?:no|nothing|none)(?:\s+(?:longer|\w+s))?|not)\s+(?:is\s+)?(?:outstanding|pending|awaiting)\b",
+        rest = re.sub(r"\b(?:(?:no|nothing|none)(?:\s+(?:longer|\w+s))?|not)\s+(?:is\s+)?(?:outstanding|pending|awaiting)\b|\bnothing(?:\s+(?:left|else|more))?\s+to[- ]do\b",
                       " ", said.replace(rule, " "))
         return bool(re.search(r"\b(?:not|pending|todo|tbd|awaiting|outstanding|yet)\b|\bto[- ]do\W*$", rest))
 

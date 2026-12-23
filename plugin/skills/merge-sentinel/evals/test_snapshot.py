@@ -540,6 +540,23 @@ class Lifecycle(Base):
                         self.send(fake, quoted, items=[], relies_on=[])
                     self.assertEqual(fake.writes, [])
 
+    def test_a_short_flagged_line_moved_out_of_a_deleted_file_keeps_the_thread_open(self):
+        then = "a" * 40
+        fake = Fake(notes=[self.thread(position={"new_path": "src/gone.py", "new_line": 2, "head_sha": then})])
+        moved = "def run(cmd):\n    os.system(cmd)\n"
+        fake.diffs[0]["diff"] = "@@ -0,0 +1,2 @@\n" + "".join(f"+{line}\n" for line in moved.splitlines())
+        fake.diffs.append({"old_path": "src/gone.py", "new_path": "src/gone.py", "deleted_file": True,
+                           "diff": "@@ -1,3 +0,0 @@\n-first\n-os.system(cmd)\n-last\n"})
+        fake.count = "2"
+        fake.raw[("src/f0.py", HEAD)] = moved.encode()
+        for ref in (BASE, then):
+            fake.raw[("src/gone.py", ref)] = b"first\nos.system(cmd)\nlast\n"
+        self.grant("resolve")
+        self.take(fake)
+        with self.assertRaisesRegex(ValidationError, 'give "at" and "quote"'):
+            self.send(fake, {"kind": "resolve", "thread": "T1", "reason": "the file is removed"}, items=[],
+                      relies_on=[])
+
     def refused(self, fake, at, quote, why="have not changed"):
         with self.assertRaisesRegex(ValidationError, why):
             self.send(fake, {"kind": "resolve", "thread": "T1", "reason": "fixed", "at": at, "quote": quote},
@@ -568,6 +585,7 @@ class Lifecycle(Base):
                  "moved": (self.CODE[4:] + self.CODE[:4], 9)}
         for name, (lines, at) in after.items():
             with self.subTest(name):
+                self.out = self.root / name  # each case its own snapshot
                 fake = self.pushed(self.CODE, lines)
                 self.take(fake)
                 self.refused(fake, f"src/f0.py:{at}", "line 3 line 4")
@@ -589,6 +607,30 @@ class Lifecycle(Base):
         fake = self.pushed(before, self.CODE[:2] + ["call(alpha,", "     beta)"] + self.CODE[3:])
         self.take(fake)
         self.refused(fake, "src/f0.py:3", "call(alpha, beta)")
+
+    def test_a_quoted_range_may_hold_the_fix_below_its_first_line(self):
+        fake = self.pushed(self.CODE, self.CODE[:8] + ["if not x: raise ValueError"] + self.CODE[8:])
+        self.take(fake)
+        self.closed(fake, "src/f0.py:3-10", "if not x: raise ValueError")
+
+    def test_untouched_code_does_not_close_because_its_words_appear_elsewhere_too(self):
+        lines = self.CODE[:2] + ["risky(x)"] + self.CODE[3:] + ["y = risky(x)"]
+        fake = self.pushed(lines, lines)
+        self.take(fake)
+        self.refused(fake, "src/f0.py", "risky(x)")
+
+    def test_quoting_part_of_a_re_wrapped_line_is_not_a_fix(self):
+        before = self.CODE[:2] + ["call(alpha, beta)"] + self.CODE[3:]
+        fake = self.pushed(before, self.CODE[:2] + ["call(alpha,", "     beta)"] + self.CODE[3:])
+        self.take(fake)
+        self.refused(fake, "src/f0.py:3", "call(alpha,")
+
+    def test_a_short_answer_in_the_questions_words_is_an_answer(self):
+        fake = Fake(notes=[self.thread(body="**Question: Intentional?**")])
+        fake.discussions[0]["notes"].append({"id": 2, "body": "Intentional.", "author": {"username": "dev"}})
+        self.grant("resolve")
+        self.take(fake)
+        self.closed(fake, "T1", "intentional")
 
     def test_a_reply_that_says_the_question_back_is_not_an_answer(self):
         fake = Fake(notes=[self.thread(body="**Question: Is the retry limit intentional?**")])
