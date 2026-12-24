@@ -129,7 +129,8 @@ class SkillAssetTests(unittest.TestCase):
         self.assertIn("Severity goes into the item, never `blocks_merge` or `blocks`", skill)
         self.assertNotIn("follow-ups open", skill)
         for phrase in ("never limits what you may investigate", "one per failure mode", "drop only what the code disproves",
-                       "deciding question", "**Blocker, Critical, High**: merging", "**Medium, Low**: real"):
+                       "deciding question", "**Blocker, Critical**: lost or wrong data", "**High**: the same harms",
+                       "**Medium**: a real defect"):
             self.assertIn(phrase, brief)
 
     def test_a_low_defect_missed_earlier_is_still_a_defect(self) -> None:

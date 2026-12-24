@@ -13,7 +13,9 @@
   consumers and local conventions.
 - **Less noise.** Passes are given the requirements and recorded decisions.
   One unread source is one question, a missing test or screenshot is advisory,
-  and severity follows ordinary use. Merges, issue updates and messages have
+  and severity follows ordinary use. The review brief traces each requirement,
+  checks callers and screen states, and refutes before keeping a finding.
+  Merges, issue updates and messages have
   their own short rule in `references/publication.md`.
 - **Project policy contract** (`references/project-policy.md`), read from the
   target branch. A policy can add gates, never grant writes.
