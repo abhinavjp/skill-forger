@@ -324,6 +324,44 @@ def _author(note: dict) -> object:
     return (note.get("author") or {}).get("username")
 
 
+def _ours(notes: list, me: str) -> bool:
+    """Whether this reviewer opened the thread: its account, with the marker or signature it writes."""
+    first = notes[0] if notes else {}
+    body = str(first.get("body", ""))
+    return _author(first) == me and bool(MARKER.search(body) or SIGNED.search(body))
+
+
+def _ours_open(notes: list, me: str) -> bool:
+    return _ours(notes, me) and any(n.get("resolvable") and not n.get("resolved") for n in notes)
+
+
+def _held_threads(state: dict, batch: dict, live: dict, me: str) -> tuple[str, str]:
+    """Why this reviewer's own threads hold the approval, open now or once the batch is written: in full,
+    and for the note. ("", "") when none does."""
+    numbers = {t["id"]: f"T{t['number']}" for t in state["threads"]}
+    ids = {label: ident for ident, label in numbers.items()}
+    operations = batch.get("operations") or []
+
+    def targets(kind: str) -> set:
+        return {ids.get(str(op.get("thread")), str(op.get("thread"))) for op in operations if op.get("kind") == kind}
+
+    held = {ident for ident, notes in live.items() if _ours_open(notes, me)} - targets("resolve")
+    held |= {ident for ident in targets("reopen") if _ours(live.get(ident) or [], me)}
+    settled = {_title_of(notes[0].get("body", "")) for ident, notes in live.items()
+               if ident not in held and _ours(notes, me)}
+    items = batch.get("items") or []
+    opening = [f"item {op.get('item')} (opened by this run)" for op in operations
+               if op.get("kind") == "inline-discussion"
+               and not (isinstance(op.get("item"), int) and 0 < op["item"] <= len(items)
+                        and _text(items[op["item"] - 1].get("title")).lower() in settled)]
+    names = sorted(numbers.get(ident, ident) for ident in held) + opening
+    if not names:
+        return "", ""
+    one = len(names) == 1
+    return (f"this reviewer's thread{'' if one else 's'} {', '.join(names)} {'is' if one else 'are'} not resolved",
+            f"{len(names)} of this reviewer's threads {'is' if one else 'are'} not resolved")
+
+
 def _may_resolve(out: Path, request: dict, notes: list, items: list, me: str, at: int | None = None,
                  apart: set = frozenset(), lost: bool = False) -> None:
     """Resolving hides a thread: it must be the thread that was read, about nothing the review still lists."""
@@ -355,12 +393,17 @@ def _may_resolve(out: Path, request: dict, notes: list, items: list, me: str, at
                                      "that file may be it)" if lost and not same else ""))
 
 
+def _as_raised(read, state: dict, path: str, ref: str) -> list | None:
+    """A file as it was at a revision, under the name it has now or the one it had before."""
+    return read(path, ref) or next((read(f["old_path"], ref) for f in state["files"]
+                                    if f["path"] == path and f["old_path"] != path), None)
+
+
 def _raised(read, head: str, state: dict, note: dict):
-    """The thread's file as it was raised: (lines, flagged line, lines either side that are also old).
+    """The thread's file as it was raised, and the flagged line in it.
 
     None when no line is flagged: a removed line or a whole-file comment. The lines are None when that
-    version cannot be told. GitLab moves a position along with a push, so a thread without our signature
-    that stands at this head may have been moved here: only the flagged line itself is then known to be old.
+    version cannot be told. GitLab moves a position along with a push, so the line is traced back.
     """
     where = note.get("position") or {}
     path, line, then = where.get("new_path"), where.get("new_line"), where.get("head_sha")
@@ -368,14 +411,13 @@ def _raised(read, head: str, state: dict, note: dict):
         return None
     signed = SIGNED.search(note.get("body", ""))
     raised = signed.group(1) if signed else then
-    before = read(path, raised) or next((read(f["old_path"], raised) for f in state["files"]
-                                         if f["path"] == path and f["old_path"] != path), None)
+    before = _as_raised(read, state, path, raised)
     if before and not then.startswith(raised):
         moved = read(path, then)
         line = _moved(before, moved, line, back=True) if moved and _blocks(tuple(before), tuple(moved))[1] else None
     if not before or not line or line > len(before):
-        return None, 0, 0
-    return before, line, 0 if not signed and head.startswith(raised) else AROUND
+        return None, 0
+    return before, line
 
 
 def _squash(lines: list) -> str:
@@ -398,8 +440,8 @@ def _was_there(was: tuple, quoted: list) -> bool:
     Spacing and line breaks are ignored, so re-indenting, re-wrapping, moving or renaming code does not
     make it a change. Anything else that differs, a comment mark or a letter's case included, does.
     """
-    before, at, spread = was
-    return any(first <= at <= last or at - spread <= first and last <= at + spread
+    before, at = was
+    return any(first <= at <= last or at - AROUND <= first and last <= at + AROUND
                for first, last in _runs(before, _squash(quoted)))
 
 
@@ -425,7 +467,7 @@ def _dedented(was: tuple, lines: list) -> list:
     Indentation is meaning in Python, so this is a change that ignoring spacing would hide. Every copy of the
     line must have left the block; a file that does not parse, or a line that starts no statement, shows nothing.
     """
-    before, at, _ = was
+    before, at = was
     code = _squash(before[at - 1:at])
     old = _held(before).get(at)
     copies = [n for n, line in enumerate(lines, 1) if _squash([line]) == code]
@@ -445,7 +487,7 @@ def _left(out: Path, state: dict, transport, read, head: str, was) -> bool:
     """Whether the flagged code of a removed file may live on in a file the change still has."""
     if not was:
         return False
-    before, at, spread = was
+    before, at = was
     if before is None:
         return True
     code = alone = _squash(before[at - 1:at])
@@ -464,13 +506,24 @@ def _left(out: Path, state: dict, transport, read, head: str, was) -> bool:
     return False
 
 
+def _flat(lines: list) -> str:
+    """Words as a quote is matched to them (case, spacing and markup aside)."""
+    return "".join("".join(basis._plain(line).split()) for line in lines)
+
+
+def _part_of(quote: str, span: list, versions: list) -> bool:
+    """Whether only part of the quoted lines was quoted, and that part was there before."""
+    words = "".join(quote.split())
+    return words != _flat(span) and any(words in version for version in versions)
+
+
 def _unchanged_since(was: tuple, state: dict, path: str, name: str, lines: list, read, head: str, ref: str):
     """Whether a run of the quoted file's lines says nothing new, when the flagged line still stands.
 
     The flagged line is then no fix by itself, so the words that close the thread must have come after it.
     None when the flagged line is gone or changed: the quote is then judged by its place alone.
     """
-    before, at, _ = was
+    before, at = was
     code = _squash(before[at - 1:at])
     homes = {path} | {f["path"] for f in state["files"] if f["old_path"] == path}
     texts = {home: lines if home == name else read(home, head) for home in homes}
@@ -480,8 +533,33 @@ def _unchanged_since(was: tuple, state: dict, path: str, name: str, lines: list,
         return None
     names = [name] + [f["old_path"] for f in state["files"] if f["path"] == name and f["old_path"] != name]
     then = [read(n, ref) for n in names if n != path]
-    known = [_squash(text) for text in [before] + then if text]
-    return lambda quoted: None in then or any(_squash(quoted) in text for text in known)
+    versions = [text for text in [before] + then if text]
+    known, words = [_squash(text) for text in versions], [_flat(text) for text in versions]
+    return lambda quoted, quote: (None in then or any(_squash(quoted) in text for text in known)
+                                  or _part_of(quote, quoted, words))
+
+
+def _moved_away(out: Path, state: dict, read, head: str, was: tuple, path: str) -> bool:
+    """Whether the flagged line left its file and was added to another of this change: it moved, not went."""
+    before, at = was
+    homes = {path} | {f["path"] for f in state["files"] if f["old_path"] == path}
+    code = _squash(before[at - 1:at])
+    if any(text is None or any(_runs(text, code)) for text in (read(home, head) for home in homes)):
+        return False  # still in its file, or that cannot be told: the checks on the quote judge it
+    if len(code) < 12:  # a short line is common: look for it with its neighbours
+        code = _squash(before[max(0, at - 2):at + 1])
+    for entry in state["files"]:
+        if entry["path"] in homes or entry["kind"] == "deleted" or entry["why"] == "binary":
+            continue
+        lines = read(entry["path"], head)
+        if lines is None:
+            return True
+        # with no diff to tell added lines by, any copy counts
+        added = None if entry["source"] == "unavailable" else {
+            n for n, old in positions(snapshot.diff_text(out, entry))[0].items() if old is None}
+        if any(added is None or added.intersection(range(first, last + 1)) for first, last in _runs(lines, code)):
+            return True
+    return False
 
 
 def _resolution(out: Path, state: dict, request: dict, notes: list, transport, me: str, read, head: str) -> None:
@@ -507,9 +585,10 @@ def _resolution(out: Path, state: dict, request: dict, notes: list, transport, m
     was = None if question else _raised(read, head, state, first)
     signed = SIGNED.search(str(first.get("body", "")))
     raised = signed.group(1) if signed else where.get("head_sha")
-    if not question and signed and head.startswith(raised):
-        refuse("this thread was raised on this same commit, so nothing has been fixed since; reply and leave the "
-               "thread open")
+    if not question and raised and head.startswith(raised):
+        why = ("this thread was raised on this same commit, so nothing has been fixed since" if signed else
+               "this thread is not signed and stands at this commit, so nothing shows what came after it")
+        refuse(why + "; reply and leave the thread open")
     if not question and path:  # nothing needs quoting: the listing shows the file is gone
         if (raised and read(path, raised)  # it was there when the thread was raised, and is not renamed
                 and not any(f["old_path"] == path and f["path"] != path for f in state["files"])
@@ -538,35 +617,63 @@ def _resolution(out: Path, state: dict, request: dict, notes: list, transport, m
     wrong = basis._check(out, state, at, quote, transport)
     if wrong:
         refuse(wrong)
-    if was and kind == "head":
-        if was[0] is None:
-            refuse("the version this thread was raised on cannot be read, so its old lines cannot be told "
-                   "from a fix; reply and leave the thread open")
-        else:
-            lines = snapshot.lines_of(snapshot.file_text(out, name, "head", transport))
-            line, last = basis.located(state, at)[2:]
-            spans = [(n, basis._end(lines, n, quote)) for n in basis._places(dict(enumerate(lines, 1)), quote)
-                     if not line or line - basis.NEAR <= n <= last + basis.NEAR]
-            flagged = list(_runs(lines, _squash(was[0][was[1] - 1:was[1]])))  # the flagged line still at the head
-            same = name == path or any(f["path"] == name and f["old_path"] == path for f in state["files"])
-            moved_out = _dedented(was, lines) if same and name.endswith(".py") else []
-            # an unsigned thread at this head may have been moved here: nothing tells what is newer than it
-            stale = (_unchanged_since(was, state, path, name, lines, read, head, raised)
-                     if was[2] and not moved_out else None)
+    if question:
+        return
+    if not path or not raised:
+        refuse("no file is flagged by this thread at a known commit, so no words can be shown to have come after "
+               "it; reply and leave the thread open")
+    unread = ("the version this thread was raised on cannot be read, so its old lines cannot be told from a fix; "
+              "reply and leave the thread open")
+    if was and was[0] is None:
+        refuse(unread)
+    same = name == path or any(f["path"] == name and f["old_path"] == path for f in state["files"])
+    lines = snapshot.lines_of(snapshot.file_text(out, name, "head", transport))
+    line, last = basis.located(state, at)[2:]
+    spans = [(n, basis._end(lines, n, quote)) for n in basis._places(dict(enumerate(lines, 1)), quote)
+             if not line or line - basis.NEAR <= n <= last + basis.NEAR]
+    if was is None:  # a removed line or a whole-file comment: nothing to trace, so only what was added counts
+        then = _as_raised(read, state, path, raised)
+        if not same:
+            refuse(f"this thread flags no line that can be traced, so quote its own file, {snapshot.printable(path)}; "
+                   "or reply and leave the thread open")
+        if not then:
+            refuse(unread)
+        if not _blocks(tuple(then), tuple(lines))[1]:
+            refuse("the file is too large to compare with the version this thread was raised on; reply and leave "
+                   "the thread open")
+        known, words = _squash(then), [_flat(then)]
 
-            def old(first: int, end: int) -> bool:
-                if any(first <= n <= end for n in moved_out):
-                    return False
-                return _was_there(was, lines[first - 1:end]) or any(a <= end and first <= b for a, b in flagged)
+        def added(first: int, end: int) -> bool:
+            span = lines[first - 1:end]
+            return (_squash(span) not in known and not _part_of(quote, span, words)
+                    and any(lines[n - 1].strip() and _moved(then, lines, n, back=True) is None
+                            for n in range(first, end + 1)))
 
-            if not any(old(*span) for span in spans):
-                if stale and any(stale(lines[a - 1:b]) for a, b in spans):
-                    refuse("the line the thread was raised on is still there, and the quoted words are not new since "
-                           "then; quote what was added to stop the failure (with the line above it, if the same words "
-                           "were already elsewhere), or reply and leave the thread open")
-                return
-            refuse("the quote takes in the lines the thread was raised on, and their words have not changed; quote "
-                   "only what now stops the failure, or reply and leave the thread open")
+        if not any(added(*span) for span in spans):
+            refuse("the quoted words are not new since this thread was raised; quote what was added to stop the "
+                   "failure (with the line above it, if the same words were already elsewhere), or reply and leave "
+                   "the thread open")
+        return
+    flagged = list(_runs(lines, _squash(was[0][was[1] - 1:was[1]])))  # the flagged line still at the head
+    moved_out = _dedented(was, lines) if same and name.endswith(".py") else []
+    if not moved_out and _moved_away(out, state, read, head, was, path):
+        refuse("the flagged line is not in its file now but was added to another file of this change, so it moved "
+               "rather than went; reply and leave the thread open")
+    stale = None if moved_out else _unchanged_since(was, state, path, name, lines, read, head, raised)
+
+    def old(first: int, end: int) -> bool:
+        if any(first <= n <= end for n in moved_out):
+            return False
+        return _was_there(was, lines[first - 1:end]) or any(a <= end and first <= b for a, b in flagged)
+
+    if not any(old(*span) for span in spans):
+        if stale and any(stale(lines[a - 1:b], quote) for a, b in spans):
+            refuse("the line the thread was raised on is still there, and the quoted words are not new since "
+                   "then; quote what was added to stop the failure (with the line above it, if the same words "
+                   "were already elsewhere), or reply and leave the thread open")
+        return
+    refuse("the quote takes in the lines the thread was raised on, and their words have not changed; quote "
+           "only what now stops the failure, or reply and leave the thread open")
 
 
 def _digest(*parts: object) -> str:
@@ -675,6 +782,8 @@ def plan(out: Path, state: dict, batch: dict) -> list[dict]:
         said = result and "summary" not in item and contradiction(body, result)
         if said:
             raise ValidationError(f'"{said}" contradicts the computed result (not ready to merge); remove it')
+        if any(at != state["refs"]["head_sha"][:8] for at in SIGNED.findall(body)):  # it dates the thread
+            raise ValidationError("the signature line is written by this script; remove it from the text")
         request = {"kind": kind, "body": body, "thread": "", "position": None,
                    "at": str(item.get("at") or "").strip(), "quote": str(item.get("quote") or ""),
                    "distinct": bool(item.get("distinct")),
@@ -826,21 +935,29 @@ def _approval_unavailable(state: dict, info: dict, batch: dict, ledger: dict) ->
     return "", ""
 
 
-def _judge_approval(transport, base: str, state: dict, info: dict, batch: dict, ledger: dict, me: str) -> tuple:
+def _judge_approval(transport, base: str, state: dict, info: dict, batch: dict, ledger: dict, me: str,
+                    live: dict) -> tuple:
     """(batch, lines): an approval that is refused is left out, and the rest of the review is still sent."""
+    if not any(op.get("kind") == "approve" for op in batch.get("operations") or []):
+        return batch, []
+    held, held_public = _held_threads(state, batch, live, me)
     if not _approves_too(batch):
+        if held and (batch.get("_result") or {}).get("approve_allowed"):  # else the result gives the refusal
+            raise ValidationError(f"approve refused: {held}")
         return batch, []
     judged = _refused_by_result(batch)
     reason, public = judged.get("_refused", ""), judged.get("_refused_note", "")
-    by_result = bool(reason)
-    if not by_result:
+    if not reason and held:
+        reason, public = f"approve refused: {held}", held_public
+    lasting = bool(reason)  # about the review itself, not about the merge facts of this moment
+    if not reason:
         reason, public = _approval_unavailable(state, info, batch, ledger)
     if not reason:
         return batch, []
     key = _digest(state["project"], state["iid"], state["refs"]["head_sha"], "approve", "", "")
     stands = key in ledger["operations"] and _already_applied(
         transport, base, {"kind": "approve", "fingerprint": ""}, {}, me)
-    if stands and not by_result:  # nothing is refused: it was sent before the merge facts changed
+    if stands and not lasting:  # nothing is refused: it was sent before the merge facts changed
         return _without_approval(batch, "", ""), ["skipped approve: already-confirmed"]
     if stands:
         public += ". The approval sent earlier for this commit still stands; a person must withdraw it"
@@ -864,6 +981,46 @@ def with_result(transport, out: Path, batch: dict) -> dict:
     return batch
 
 
+def _stale(transport, base: str, state: dict) -> tuple[dict, str]:
+    """The merge request as it is now, and why this review no longer speaks for it ("" while it does).
+
+    Asked again before every write. The provider holds only the approval to a head, so a push or an edit
+    that lands between this read and the write that follows it cannot be stopped from here.
+    """
+    info = transport.get_json(base)
+    refs = info.get("diff_refs") or {}
+    head = state["refs"]["head_sha"]
+    if refs.get("head_sha") != head:
+        return info, (f"stale head: reviewed {head[:12]}, live {str(refs.get('head_sha'))[:12]}; "
+                      "take the snapshot again and review what changed")
+    target = info.get("target_branch", "")
+    if (refs.get("start_sha") != state["refs"]["start_sha"]
+            or target != (state.get("mr") or {}).get("target_branch", target)):
+        return info, ("the merge request is compared against another target now; take the snapshot again and "
+                      "review what changed")
+    moved = snapshot.policy_moved(transport, state, target)
+    if moved:
+        return info, f"{moved}; take the snapshot again and judge the change by the policy it prints"
+    return info, ""
+
+
+def _before_write(transport, base: str, state: dict, request: dict, me: str) -> tuple[str, str]:
+    """(why nothing more may be written, why this approval may not be sent), read just before the write."""
+    try:
+        info, stale = _stale(transport, base, state)
+        if stale or request["kind"] != "approve":
+            return stale, ""
+        open_ours = [str(d.get("id")) for d in transport.pages(base + "/discussions")
+                     if _ours_open(d.get("notes") or [], me)]
+    except Exception as error:  # what cannot be read again is not taken to be unchanged
+        return f"the merge request could not be read again ({error}); run the same command again", ""
+    if open_ours:
+        return "", f"approve refused: this reviewer's thread {', '.join(open_ours)} is not resolved"
+    if _mergeability(info) != "mergeable":
+        return "", "approve refused: GitLab does not report the merge request as mergeable"
+    return "", ""
+
+
 def publish(transport, out: Path, ledger_path: Path, batch: dict, dry_run: bool = False,
             after_failure: bool = False) -> tuple[list[str], int]:
     """One publisher at a time: a second run would take live reservations for abandoned ones."""
@@ -879,15 +1036,11 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failur
         raise ValidationError("publishing needs a merge request snapshot")
     base = f"projects/{urllib.parse.quote(state['project'], safe='')}/merge_requests/{state['iid']}"
     batch = with_result(transport, out, batch)
-    info = transport.get_json(base)
-    refs = info.get("diff_refs") or {}
     head = state["refs"]["head_sha"]
-    if refs.get("head_sha") != head:
-        raise ValidationError(f"stale head: reviewed {head[:12]}, live {str(refs.get('head_sha'))[:12]}; "
-                              "take the snapshot again and review what changed")
-    moved = snapshot.policy_moved(transport, state, info.get("target_branch", ""))
-    if moved:
-        raise ValidationError(f"{moved}; take the snapshot again and judge the change by the policy it prints")
+    info, stale = _stale(transport, base, state)
+    if stale:
+        raise ValidationError(stale)
+    refs = info.get("diff_refs") or {}
     me = transport.get_json("user").get("username")
     if not me:
         raise ValidationError("cannot tell which account is writing: the provider gave no user name")
@@ -918,7 +1071,7 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failur
                  _uncompared={t for t, intact in titles if intact is None})
     open_threads = [(ident, first["position"].get("new_path"), now[ident][0], _title_of(first.get("body", "")))
                     for ident, first in mine if not first.get("resolved")]
-    batch, lines = _judge_approval(transport, base, state, info, batch, guard._load_ledger(ledger_path), me)
+    batch, lines = _judge_approval(transport, base, state, info, batch, guard._load_ledger(ledger_path), me, live)
     refused = 2 if batch.get("_refused") else 0
     planned = plan(out, state, batch)
     apart = {op.get("item") for op in batch["operations"] if op.get("distinct")}
@@ -997,7 +1150,7 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failur
     if dry_run:
         return lines + [f"would send {r['label']}" for r in pending], refused
 
-    status = 0
+    status = written = 0
     resolved = {r["thread"]: all(n.get("resolved") for n in live.get(r["thread"]) or [] if n.get("resolvable"))
                 for r in planned if r["kind"] in ("resolve", "reopen")}
     for number, request in enumerate(pending):
@@ -1005,6 +1158,19 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failur
         if request["kind"] == "approve" and (status or after_failure):
             _record(ledger_path, request["key"], "failed", error="not sent")
             lines.append(f"NOT SENT {request['label']}: an earlier write failed; run the same command again")
+            continue
+        stale, held = _before_write(transport, base, state, request, me)
+        if stale:  # the review no longer speaks for the merge request: nothing further goes out
+            for rest in pending[number:]:
+                _record(ledger_path, rest["key"], "failed", error="not sent")
+                lines.append(f"NOT SENT {rest['label']}")
+            lines.append(f"STOPPED: {written} written, {len(pending) - number} not sent: {stale}")
+            status = 5
+            break
+        if held:
+            _record(ledger_path, request["key"], "failed", error="not sent")
+            lines.append(f"NOT SENT {request['label']}: {held}")
+            status = status or 2
             continue
         if request["summary"] and resolved:
             shared = batch["_result"]  # the block the run prints says the same as the note
@@ -1028,6 +1194,7 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failur
                 break
             continue
         _record(ledger_path, request["key"], "confirmed", remote_id, undoes=request["undoes"])
+        written += 1
         if request["kind"] in ("resolve", "reopen"):
             resolved[request["thread"]] = request["kind"] == "resolve"
         lines.append(f"confirmed {request['label']} -> {remote_id}")
@@ -1050,7 +1217,8 @@ def main(argv: list[str] | None = None) -> int:
         if not isinstance(rounds, list):
             raise ValidationError("rounds must be a list")
         for batch in rounds:
-            batch.pop("_result", None)  # only this run computes it
+            for key in [k for k in batch if k.startswith("_")]:
+                del batch[key]  # only this run computes these
         if args.snapshot:
             for batch in rounds:
                 if Path(batch.setdefault("snapshot", str(args.snapshot))).resolve() != args.snapshot.resolve():

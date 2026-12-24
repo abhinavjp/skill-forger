@@ -19,6 +19,15 @@
 - **The script computes the result.** Items are typed, `verdict.py` and
   `publish.py` derive the verdict, holds and approval permission, and a
   suggestion that would hold the change is refused.
+- **Writes and approval held to what is still true.** `publish.py` reads the
+  head, target and policy again before every write and stops the rest
+  ("NOT SENT", "STOPPED: N written, M not sent"). Approval also waits for this
+  reviewer's own threads and a mergeable request. A thread closes only on words
+  shown to be newer than it: unsigned threads at the current head, unpositioned
+  threads and moved flagged lines get a reply instead. Only "settled" counts as
+  settled, the input cannot set the script's own values, and a signature line
+  cannot be written by hand. A policy with a gate in prose names every line to
+  fix.
 - **Publisher fixes** found on a real GitLab: no second summary when only
   provider facts change, resolve works again after a reopen, and merge facts are
   read again after an approval.

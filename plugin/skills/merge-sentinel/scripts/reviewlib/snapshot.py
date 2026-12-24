@@ -568,7 +568,7 @@ def _store(out: Path, state: dict, diffs: list, threads: dict, policy: str, raw:
     current = {f["path"]: _content(state, f) for f in state["files"]}
     current["head"] = version(state)
     current["policy"] = _hash(policy)
-    state["gate_gap"] = unchecked_gates(policy)
+    state["gate_gap"] = unchecked_gates(policy, printable((state.get("policy_source") or {}).get("path") or "policy"))
     _json(out / "current.json", {"schema_version": 1, "current": current})
     _json(out / "snapshot.json", state)
 

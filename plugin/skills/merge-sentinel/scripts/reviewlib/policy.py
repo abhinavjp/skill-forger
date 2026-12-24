@@ -163,20 +163,21 @@ def _joined(lines: list) -> str:
     return " ".join(" ".join(lines).split())
 
 
-def unchecked(text: str) -> str:
-    """"" when every gate the policy may state is listed, else why approval cannot rest on the list."""
+def unchecked(text: str, where: str = "policy") -> str:
+    """"" when every gate the policy may state is listed, else why approval cannot rest on the list.
+
+    Every line to fix is named, so that one edit of the policy clears them all. where is the policy file.
+    """
     sections, _, doubtful = _sections(text)
     lines = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n").split("\n")
     plain = {s["line"] for s in sections if PLAIN.fullmatch(lines[s["line"]])}
     doubtful |= {n for n, line in enumerate(lines) if WORD.search(line) and n not in plain}
     if not doubtful:
         return ""
-    first = min(doubtful)
-    line = _joined([lines[first]])[:80]
-    more = f" (and {len(doubtful) - 1} more)" if len(doubtful) > 1 else ""
-    return (f'Policy line {first + 1} may state a gate that is not listed: "{line}"{more}. Put every gate under '
-            '"## Merge gates" or "## Delivery gates" as a list item, with nothing else in the section and the word '
-            '"gate" nowhere else, and take again')
+    named = "; ".join(f'{where}:{n + 1} "{_joined([lines[n]])[:80]}"' for n in sorted(doubtful))
+    return (f"Policy line {min(doubtful) + 1} may state a gate that is not listed. Lines to fix: {named}. Put every "
+            'gate under "## Merge gates" or "## Delivery gates" as a list item, with nothing else in the section, '
+            'write the word "gate" nowhere else (reword those lines), and take again')
 
 
 def gates(text: str) -> list[dict]:

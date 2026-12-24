@@ -415,7 +415,9 @@ class PublishEnforces(Base):
     def test_a_resolve_is_sent_again_after_a_reopen(self):
         self.grant("resolve", "reopen")
         self.fake.discussions.append({"id": "t1", "notes": [
-            {"id": 1, "body": "x", "resolvable": True, "resolved": False}]})
+            {"id": 1, "body": "x", "resolvable": True, "resolved": False,
+             "position": {"new_path": "src/f0.py", "new_line": 2, "head_sha": "a" * 40}}]})
+        self.fake.raw[("src/f0.py", "a" * 40)] = b"keep\nold\ntail\n"
         self.take(self.fake)
         for kind in ("resolve", "reopen", "resolve"):
             self.assertEqual(self.send({"kind": kind, "thread": "T1", "reason": "fixed", **SEEN}, items=[])[1], 0)

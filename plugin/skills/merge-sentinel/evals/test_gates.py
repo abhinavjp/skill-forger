@@ -126,6 +126,25 @@ DEFAULT = ".merge-sentinel/policy.md"
 OTHER = "## Merge gates\n- A load test ran.\n"
 
 
+class ProsePolicy(unittest.TestCase):
+    TEXT = ("# Review rules\n\nThe sign-off gate must be green before merging.\n\n## Severity\n- Typos are Low.\n\n"
+            "Releases are gated on the tag.\n")
+
+    def test_every_line_to_fix_is_named_with_its_file_and_how_to_fix_it(self):
+        self.assertEqual(policy.gates(self.TEXT), [])
+        said = policy.unchecked(self.TEXT, "docs/review.md")
+        self.assertTrue(said.startswith("Policy line 3 may state a gate that is not listed"), said)
+        for line in ('docs/review.md:3 "The sign-off gate must be green before merging."',
+                     'docs/review.md:8 "Releases are gated on the tag."'):
+            self.assertIn(line, said)
+        self.assertIn('under "## Merge gates" or "## Delivery gates" as a list item', said)
+
+    def test_no_line_is_left_out_of_a_long_list(self):
+        said = policy.unchecked("A gate holds this.\n" * 12, "docs/review.md")
+        for number in range(1, 13):
+            self.assertIn(f"docs/review.md:{number} ", said)
+
+
 class Gated(Command):
     def target(self, text=POLICY, path=DEFAULT, ref="main"):
         self.fake.raw[(path, ref)] = text.encode("utf-8")
@@ -505,6 +524,15 @@ class Unestablished(Reviewed):
             {"type": "gate", "scope": "merge", "title": "Sign-off", "basis": "Policy line 5.", "clear": "Get it."}])
         self.assertIn("Merge: held", verdict.render(result))
         self.assertIn("Ready to merge: no (Sign-off)", verdict.render(result))
+
+
+class NamedFile(Reviewed):
+    TEXT = "## Delivery gates\n- Tag exists\n\n## Severity\n- A gated release is High.\n"
+
+    def test_the_refusal_names_the_policy_file_and_line(self):
+        result = self.result(gates=self.answers("met"))
+        self.assertFalse(result["approve_allowed"])
+        self.assertIn(f"{DEFAULT}:5 ", result["gate_gap"])
 
 
 class Unlisted(Reviewed):

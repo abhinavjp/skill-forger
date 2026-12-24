@@ -402,8 +402,16 @@ class Lifecycle(Base):
                 "position": {"new_path": "src/f0.py", "new_line": 3}}
         return {"id": "t1", "notes": [dict(note, **note_changes)]}
 
+    def raised_earlier(self, **note_changes):
+        """A thread on line 3 of the file as it was before the push under review."""
+        then = "a" * 40
+        fake = Fake(notes=[self.thread(position={"new_path": "src/f0.py", "new_line": 3, "head_sha": then})])
+        fake.discussions[0]["notes"][0].update(note_changes)
+        fake.raw[("src/f0.py", then)] = b"keep\nold\ntail\n"
+        return fake
+
     def test_resolve_needs_a_reason_an_unchanged_thread_and_a_closed_finding(self):
-        fake = Fake(notes=[self.thread()])
+        fake = self.raised_earlier()
         self.grant("resolve")
         resolve = {"kind": "resolve", "thread": "T1", "reason": "the loop now stops after 3 tries", **SEEN}
         with self.assertRaisesRegex(ValidationError, "reason"):
@@ -426,7 +434,7 @@ class Lifecycle(Base):
         self.assertIn("the loop now stops after 3 tries", lines[0])
 
     def test_a_defect_thread_closes_only_on_code_at_the_head(self):
-        fake = Fake(notes=[self.thread()])
+        fake = self.raised_earlier()
         fake.discussions[0]["notes"].append({"id": 2, "body": "Fixed in the last push.", "author": {"username": "dev"}})
         fake.raw[("src/f0.py", HEAD)] = b"keep\nnew\nadded\ntail\n"
         self.grant("resolve")
@@ -769,17 +777,26 @@ class Lifecycle(Base):
     def test_a_guard_added_above_closes_a_thread_the_provider_moved(self):
         after = self.CODE[:2] + ["guard the call"] + self.CODE[2:]
         fake = self.pushed(self.CODE, after, new_line=4)
-        fake.discussions[0]["notes"][0]["position"]["head_sha"] = fake.head
+        thread = fake.discussions[0]["notes"][0]
+        thread["position"]["head_sha"] = fake.head  # the provider moved the position along with the push
+        self.take(fake)
+        self.refused(fake, "src/f0.py:3", "guard the call", "not signed")
+        thread["body"] += "\n\nMerge Sentinel · evidence-led review · head " + "a" * 8
+        fake.raw[("src/f0.py", "a" * 8)] = ("\n".join(self.CODE) + "\n").encode()
+        self.out = self.root / "signed"
         self.take(fake)
         self.refused(fake, "src/f0.py:4", "line 3")
         self.closed(fake, "src/f0.py:3", "guard the call")
 
     def test_a_comment_on_a_whole_file_or_a_removed_line_does_not_crash(self):
-        for where in ({"new_line": None}, {"new_line": None, "old_line": 3}):
+        after = self.CODE[:2] + ["restored the check"] + self.CODE[2:]
+        for number, where in enumerate(({"new_line": None}, {"new_line": None, "old_line": 3})):
             with self.subTest(where=where):
-                fake = self.pushed(self.CODE, self.CODE, **where)
+                self.out = self.root / f"snap{number}"  # a snapshot keeps the files it has read
+                fake = self.pushed(self.CODE, after, **where)
                 self.take(fake)
-                self.closed(fake, "src/f0.py:3", "line 3 line 4")
+                self.refused(fake, "src/f0.py:4", "line 3 line 4", "not new since")
+                self.closed(fake, "src/f0.py:3", "restored the check")
 
     def test_a_question_is_not_answered_by_quoting_it_back(self):
         fake = Fake(notes=[self.thread(body="**Question: Who calls this?**")])
@@ -948,7 +965,7 @@ class Lifecycle(Base):
     def test_a_summary_does_not_count_a_thread_the_same_run_resolved(self):
         for blocking, said in ((None, "**Merge: eligible**"), (False, "GitLab has not rechecked"),
                                (True, "**Merge: eligible**")):
-            fake = Fake(notes=[self.thread()])
+            fake = self.raised_earlier()
             answer = fake.request
 
             def request(method, path, params=None, body=None):
@@ -1083,6 +1100,8 @@ class ReviewedDefects(Base):
 
     def test_interrupted_resolve_and_bad_response_are_settled(self):
         fake = Fake(notes=[note("t1", "fix this", resolved=False)])
+        fake.discussions[0]["notes"][0]["position"]["head_sha"] = "a" * 40
+        fake.raw[("src/f0.py", "a" * 40)] = b"keep\nold\ntail\n"
         self.take(fake)
         self.grant("resolve")
         fake.fail = ValueError("not json")

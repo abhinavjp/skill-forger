@@ -234,7 +234,7 @@ def awaited(entry: object, items: list) -> dict | None:
 
 
 def is_settled(entry: dict) -> bool:
-    return str(entry.get("status") or "").lower() not in ("open", "unknown")
+    return str(entry.get("status") or "").strip().lower() in ("", "settled")
 
 
 def asked(batch: dict) -> bool:
