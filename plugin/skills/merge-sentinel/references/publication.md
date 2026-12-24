@@ -2,9 +2,11 @@
 
 ## Failures and uncertainty
 
-`publish.py` reports each operation. `failed` did not happen: fix the cause and run the same command again. `UNCERTAIN` may have happened: run the same command again; it reads the remote first and sends only what is absent. `skipped` is already there. A stale head, or a policy edited or unreadable since the snapshot, stops every write: snapshot again and review what moved. Report what was and was not published.
+`publish.py` reports each operation. `failed` did not happen: fix the cause and run the same command again. `UNCERTAIN` may have happened: run the same command again; it reads the remote first and sends only what is absent. `skipped` is already there. A stale head, or a policy edited or unreadable since the snapshot, stops every write: snapshot again and review what moved. Head, target and policy are re-read before every write, so a change mid-batch stops the rest; one landing between that read and the write cannot be stopped. `approve` waits while this reviewer's own threads are open. Report what was and was not published.
 
 ## Writing through a connector
+
+Merges, issue updates and messages follow project policy and the user's authority. Read the head again, merge with the source-SHA guard, then read back. List every merge request of the issue and its comments first: merge a grouped set together, or say which waits and why. Send one message per recipient per issue.
 
 Use this only where the scripts cannot reach the provider. Re-read head and discussions once, immediately before writing; drop or `reply` to anything already raised. Validate the round in one call with `validate_publication.py validate`, send the writes together, then `record` their outcomes in one call:
 

@@ -16,13 +16,13 @@ python <skill>/scripts/snapshot.py take --mr group/app!12 --mr group/lib!7   # -
 python <skill>/scripts/snapshot.py take --local --repo PATH --base main --head HEAD   # --policy PATH: rules the user names
 ```
 
-It prints state, files, discussions, reviewable diffs, uses of changed names elsewhere, and failed job logs, so do not fetch these. Output is paged: never cut it; request all unread pages together.
+It prints state, files, discussions, reviewable diffs, uses of changed names elsewhere, and failed job logs, so do not fetch these. Never cut paged output; request all unread pages together. Do not poll long commands or read script source.
 
 Then ask only what is open: `file <dir> <path>...` and `search <dir> <text>...` (both take `--ref base|TAG` and `--project other/repo`), `grep <dir> <text>...` (diffs and discussions only), `find <dir> <name>` (another project). Run each command alone: no shell variables, `cd`, `;`, pipes or heredocs. No script, or not GitLab: `references/evidence.md`.
 
 ## Find: independent passes
 
-Before judging, start fresh subagents with this host's own subagent tool, never a model CLI. They only read and never run the code under review. Give them the target (`<dir>`, base, head, changed files, code location), the full `file` and `search` commands, the requirements, and the JSON answer format and named sections of `references/review-brief.md`, nothing else from this skill:
+Before judging, start fresh subagents with this host's own subagent tool, never a model CLI. They only read and never run the code under review. Give them the target (`<dir>`, base, head, changed files, code location), the full `file` and `search` commands, the requirements and recorded decisions (text or file path), and the JSON answer format and named sections of `references/review-brief.md`, nothing else from this skill:
 
 1. Two independent discovery passes in parallel: Discovery and Severity.
 2. One adjudication pass: all three sections and the path of one file with both sets of findings.
@@ -34,14 +34,16 @@ Turn the adjudicated findings into items. Severity goes into the item, never `bl
 ## Judge
 
 - A defect is a concrete failure the change causes or was meant to stop, traced in code you read (a broken requirement you can read is one, even when the fix needs a fact you lack). An untraced suspicion is a question.
-- One failure often has more than one place. Search the other writers, callers and same-pattern sites, changed or not, and name every failing one in that finding. For a fix, also search untouched files for the construct it replaced. For a secret, trace every sender, libraries included.
-- High or above names who reaches the bad state (caller, writer or setting) with `path:line`; if none, it is a question with `decides: true`. For a new entry point, a requirement or explicit role check naming the actor is enough; an internal state still needs a path to it.
+- Name every failing writer, caller and same-pattern site, changed or not. For a fix, search untouched files for what it replaced; for a secret, trace every sender, libraries included.
+- High or above names who reaches the bad state (caller, writer or setting) with `path:line`; if none, it is a question with `decides: true`. For a new entry point, a requirement or explicit role check naming the actor is enough; an internal state still needs a path to it. Rate by what that actor meets in ordinary use.
+- One unread source gets one question or dependency, listing what hangs on it.
+- A missing test, screenshot or run result is an advisory unless a requirement or gate demands it.
 - Check a claim the result depends on ("fixed", "tested") at the revision that will run, such as the pinned dependency version.
 - Every changed file is `reviewed`, `excluded-with-reason` or `blocked`; list the blocked ones in `unread`.
 
 ## The result: one command, every review
 
-Write every item into one file, then run `python <skill>/scripts/verdict.py --input review.json`. One round per merge request; rounds in one file are one delivery group. To publish, run `publish.py` (below) instead: it prints the same result first.
+Write every item into one file, then run `python <skill>/scripts/verdict.py --input review.json`. One round per merge request; rounds in one file are one delivery group. To publish, run `publish.py` (below) instead.
 
 ```json
 {"rounds": [{"snapshot": "<dir>", "head": "<its head>", "unread": [], "relies_on": [
@@ -53,7 +55,7 @@ Write every item into one file, then run `python <skill>/scripts/verdict.py --in
   {"type": "advisory", "title": "...", "not_blocking_because": "..."}]}]}
 ```
 
-`relies_on` lists every value, unit, rule or behaviour of other code that this change needs and its own lines do not show: quote where it is settled (`base:<path>:12` for the old version), or mark it `{"fact": "...", "status": "open", "item": 1}` when nothing readable settles it, and raise it as a defect, a deciding question or a dependency, never a gate. `item` is a position in `items`, counted from 1. A `dependency` goes in the round of the merge request that waits. A `gate` needs a written rule that requires it (policy, issue, description or user). The script computes the verdict, eligibility, holds and approval. If it lists problems, fix them and rerun. Any defect means changes required. Report its block as written, then each finding, file coverage and reviewed head. A later round supersedes an earlier summary. Answer each gate the index lists in its round, not as a `gate` item: `"gates": {"<id>": {"state": "met|unmet|unknown", "basis": "<fact or quote>"}}`; met without a basis is `unknown`.
+`relies_on` lists every value, unit, rule or behaviour of other code the change needs but does not show: quote where it is settled (`base:<path>:12` for the old version), or mark it `{"fact": "...", "status": "open", "item": 1}` (position in `items`, counted from 1) and raise that item as a defect, deciding question or dependency, never a gate. A `dependency` goes in the round of the merge request that waits. A `gate` needs a written rule that requires it (policy, issue, description or user). The script computes the verdict, eligibility, holds and approval. If it lists problems, fix them and rerun. Any defect means changes required. Report its block as written, then each finding, file coverage and reviewed head. A later round supersedes an earlier summary. Answer each gate the index lists in its round, not as a `gate` item: `"gates": {"<id>": {"state": "met|unmet|unknown", "basis": "<fact or quote>"}}`; met without a basis is `unknown`.
 
 ## Write for the developer
 
@@ -64,7 +66,7 @@ Every finding, in chat and in the merge request:
 **Why:** first, in one plain sentence, what a user or the business sees; then when it happens.
 **Fix:** what to change.
 
-One problem per finding. Use plain English for non-native readers: short sentences, common words, exact names from the code. Keep the triggering condition. Check that the fix works here and breaks no other user of what it changes. If it needs a fact you lack, say the result needed and ask for the fact. Summaries and messages use the same style, in the format and language the user or policy sets.
+One problem per finding. Use plain English for non-native readers: short sentences, common words, exact names from the code. Check that the fix works here and breaks no other user of what it changes. If it needs a fact you lack, say the result needed and ask for the fact. Summaries and messages too, in the user's or policy's format and language.
 
 ## Write only what was granted
 
@@ -74,4 +76,4 @@ Operations: `{"kind": "inline-discussion", "item": 1}` (a defect or question), `
 
 ## Only when needed
 
-`references/review-patterns.md` (subtle contract or concurrency change), `references/risk-overlays.md` (auth, tenancy, money, data, migration), `references/implementation-compliance.md` (an issue or specification is in scope), `references/project-policy.md` (the index or the user names a policy), `references/rereview.md` (checking earlier findings), `references/publication.md` (a write failed or must go through a connector).
+`references/review-patterns.md` and `references/risk-overlays.md` (one-pass reviews), `references/implementation-compliance.md` (compliance asked, or requirements conflict), `references/project-policy.md` (a policy is named), `references/rereview.md` (earlier findings), `references/publication.md` (failed or connector write; any merge, issue update or message).
