@@ -509,6 +509,33 @@ class Lifecycle(Base):
         away = dict(resolve, at="src/f0.py:8", quote="changed far away")
         self.assertEqual(self.send(fake, away, items=[], relies_on=[], head=fake.head)[1], 0)
 
+    def test_while_the_flagged_line_stands_only_new_words_close_its_thread(self):
+        after = self.CODE[:7] + ["changed far away"] + self.CODE[8:]
+        signed = "**High: Retry never stops**\n\nMerge Sentinel \u00b7 evidence-led review \u00b7 head "
+        resolve = {"kind": "resolve", "thread": "T1", "reason": "fixed", "at": "src/f0.py"}
+        cases = (("unsigned", "", "line 9", "not new since"), ("signed", "a" * 8, "line 9", "not new since"),
+                 ("signed, new words", "a" * 8, "changed far away", ""),
+                 ("same commit", "c" * 8, "line 9", "same commit"),
+                 ("same commit, any words", "c" * 8, "changed far away", "same commit"))
+        for name, raised, quote, refusal in cases:
+            with self.subTest(name):
+                fake = self.pushed(self.CODE, after)
+                fake.raw[("src/f0.py", "a" * 8)] = fake.raw[("src/f0.py", HEAD)]
+                fake.raw[("src/f0.py", "c" * 8)] = fake.raw[("src/f0.py", "c" * 40)]
+                if raised:
+                    fake.discussions[0]["notes"][0]["body"] = signed + raised
+                if refusal:
+                    with self.assertRaisesRegex(ValidationError, refusal):
+                        self.round(fake, [], dict(resolve, quote=quote))
+                    self.assertEqual(fake.writes, [])
+                else:
+                    self.assertEqual(self.round(fake, [], dict(resolve, quote=quote))[1], 0)
+
+    def test_an_old_line_may_close_a_thread_whose_flagged_line_is_gone(self):
+        fake = self.pushed(self.CODE, self.CODE[:2] + ["bounded"] + self.CODE[3:])
+        resolve = {"kind": "resolve", "thread": "T1", "reason": "fixed", **MOVED}
+        self.assertEqual(self.round(fake, [], resolve)[1], 0)
+
     def test_only_removing_the_file_after_the_thread_was_raised_closes_it_unquoted(self):
         then, position = "a" * 40, {"new_path": "src/gone.py", "old_path": "src/gone.py", "new_line": 1}
         cases = (("removed since", dict(position, head_sha=then), True, False, True),
@@ -872,10 +899,10 @@ class Lifecycle(Base):
         self.assertEqual(fake.writes, [])
 
     def test_a_line_too_costly_to_place_is_not_guessed(self):
-        other = ["top"] + self.CODE[:2] + ["x"] + self.CODE[2:] + ["end"]
+        other = ["top"] + self.CODE[:2] + ["stop after 3"] + self.CODE[2:] + ["end"]
         self.assertEqual(publish._moved(self.CODE, other, 3), 5)
         item = dict(self.FINDING, line=10, title="Loop is unbounded")
-        resolve = {"kind": "resolve", "thread": "T1", "reason": "gone", **MOVED}
+        resolve = {"kind": "resolve", "thread": "T1", "reason": "gone", "at": "src/f0.py", "quote": "stop after 3"}
         publish._blocks.cache_clear()
         self.addCleanup(publish._blocks.cache_clear)
         with mock.patch.object(publish, "MAX_PAIRS", 0):

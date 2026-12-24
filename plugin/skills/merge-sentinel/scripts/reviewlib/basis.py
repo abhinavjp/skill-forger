@@ -224,11 +224,28 @@ def gate_problems(out: Path, state: dict, batch: dict, transport) -> list[str]:
     return found
 
 
+def awaited(entry: object, items: list) -> dict | None:
+    """The dependency item an open fact waits for, named by its "item" number."""
+    number = entry.get("item") if isinstance(entry, dict) else None
+    if type(number) is not int or not 1 <= number <= len(items) or is_settled(entry):
+        return None
+    item = items[number - 1]
+    return item if isinstance(item, dict) and item.get("type") == "dependency" else None
+
+
+def is_settled(entry: dict) -> bool:
+    return str(entry.get("status") or "").lower() not in ("open", "unknown")
+
+
+def asked(batch: dict) -> bool:
+    items = [i for i in batch.get("items") or [] if isinstance(i, dict)]
+    return REQUIRED and not any((i.get("type") == "defect" and i.get("blocks") is not False)
+                                or (i.get("type") == "question" and i.get("decides") is True) for i in items)
+
+
 def problems(out: Path, state: dict, batch: dict, transport) -> list[str]:
     """Only a round that finds nothing blocking is asked: a held one already says what is wrong."""
-    items = [i for i in batch.get("items") or [] if isinstance(i, dict)]
-    if not REQUIRED or any((i.get("type") == "defect" and i.get("blocks") is not False) or (i.get("type") == "question" and i.get("decides") is True)
-                           for i in items):
+    if not asked(batch):
         return []
     given = batch.get("relies_on")
     if not isinstance(given, list):
@@ -238,10 +255,12 @@ def problems(out: Path, state: dict, batch: dict, transport) -> list[str]:
         label = f"relies_on {number}"
         if not (isinstance(entry, dict) and str(entry.get("fact") or "").strip()):
             found.append(f"{label}: needs a fact")
-        elif str(entry.get("status") or "").lower() in ("open", "unknown"):
+        elif awaited(entry, batch["items"]):
+            continue  # its hold refuses approval until that merge request is merged
+        elif not is_settled(entry):
             found.append(f"{label} \"{str(entry['fact'])[:80]}\": it is open, so the change cannot be approved as it "
                          "stands. File the item that raises it: a blocking defect, a question with decides: true, or a "
-                         "dependency.")
+                         'dependency, and for a dependency give its number here as "item": N.')
         else:
             quote, at = _plain(str(entry.get("quote") or "")), str(entry.get("at") or "")
             wrong = ("it needs a location and a quote of at least 6 characters" if not at.strip() or len(quote) < 6

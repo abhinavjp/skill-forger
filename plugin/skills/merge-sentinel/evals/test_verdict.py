@@ -221,6 +221,20 @@ class FollowUps(unittest.TestCase):
                      gates={"M1": {"state": "met", "basis": "QA signed."}})
         self.assertEqual(met["code_verdict"], "no blockers, follow-ups open")
 
+    def test_unreadable_approvals_do_not_make_follow_ups_required(self):
+        gap = "approvals unavailable (403)"
+        result = decide([LATER], dict(STATE, problems=[gap]))
+        self.assertEqual((result["code_verdict"], result["merge"], result["approve_allowed"], result["ready_to_merge"]),
+                         ("no blockers, follow-ups open", "unknown", False, False))
+        self.assertEqual([h["title"] for h in result["holds"]][:2],
+                         ["Code review: no blockers, follow-ups open", "Review incomplete"])
+        self.assertEqual(decide([LATER], dict(STATE, problems=[gap, "diff missing"]))["code_verdict"],
+                         "changes required")
+
+    def test_a_passs_own_field_is_refused_in_an_item(self):
+        for item in (dict(DEFECT, severity="Medium", blocks_merge=False), dict(ADVISORY, blocks_merge=True)):
+            self.assertIn("blocks_merge", "".join(verdict.lint([item], STATE)))
+
     def test_open_facts_are_still_asked_for(self):
         fact = {"fact": "amount is in cents", "status": "open", "item": 1}
         for given in ({}, {"relies_on": [fact]}):
@@ -405,6 +419,20 @@ class PublishEnforces(Base):
             self.send({"kind": "approve"}, items=[DEFECT], code_verdict="approve")
         self.assertEqual(self.fake.writes, [])
 
+    def test_an_open_fact_may_wait_for_a_dependency_until_it_is_merged(self):
+        dependency = {"type": "dependency", "mr": "group/lib!7", "why": "calls lib's parse()"}
+
+        def evaluate(number, items=(ADVISORY, dependency)):
+            fact = {"fact": "parse() returns cents", "status": "open", "item": number}
+            return verdict.evaluate([{"snapshot": str(self.out), "relies_on": [fact], "items": list(items)}],
+                                    lambda state: self.fake)
+        results, problems = evaluate(2)
+        self.assertEqual((problems, results[0]["merge"], results[0]["approve_allowed"]), ([], "held", False))
+        for number in (1, 0, 3, -1, True, "2", None):
+            self.assertIn("it is open", "".join(evaluate(number)[1]), number)
+        self.fake.dependency = "merged"
+        self.assertIn("can no longer wait", "".join(evaluate(2)[1]))
+
     def test_follow_ups_refuse_approval_and_are_always_published(self):
         self.grant("approve", "inline-discussion", "top-level-note")
         approve, note = {"kind": "approve"}, {"kind": "top-level-note", "summary": True}
@@ -412,6 +440,8 @@ class PublishEnforces(Base):
             self.send(approve, items=[LATER])
         with self.assertRaisesRegex(ValidationError, "item 2: blocks is false"):
             self.send({"kind": "inline-discussion", "item": 1}, items=[DEFECT, dict(LATER, title="Slow", line=9)])
+        with self.assertRaisesRegex(ValidationError, "item 1: blocks is false"):  # its thread may be skipped
+            self.send({"kind": "inline-discussion", "item": 1}, items=[LATER])
         with self.assertRaisesRegex(ValidationError, "contradicts the computed result"):
             self.send(note, items=[dict(LATER, not_blocking_because="LGTM.")])
         self.assertEqual(self.fake.writes, [])

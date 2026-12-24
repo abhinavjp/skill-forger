@@ -470,6 +470,26 @@ def _left(out: Path, state: dict, transport, read, head: str, was) -> bool:
     return False
 
 
+def _unchanged_since(was: tuple, state: dict, path: str, name: str, lines: list, read, head: str, ref: str):
+    """Whether a run of the quoted file's lines says nothing new, when the flagged line still stands.
+
+    The flagged line is then no fix by itself, so the words that close the thread must have come after it.
+    None when the flagged line is gone or changed: the quote is then judged by its place alone.
+    """
+    before, at, _ = was
+    code = _squash(before[at - 1:at])
+    homes = {path} | {f["path"] for f in state["files"] if f["old_path"] == path}
+    texts = {home: lines if home == name else read(home, head) for home in homes}
+    if not any(texts.values()):  # moved to a file the listing does not tie to it
+        texts[name] = lines
+    if not any(text is None or any(_runs(text, code)) for text in texts.values()):
+        return None
+    names = [name] + [f["old_path"] for f in state["files"] if f["path"] == name and f["old_path"] != name]
+    then = [read(n, ref) for n in names if n != path]
+    known = [_squash(text) for text in [before] + then if text]
+    return lambda quoted: None in then or any(_squash(quoted) in text for text in known)
+
+
 def _resolution(out: Path, state: dict, request: dict, notes: list, transport, me: str, read, head: str) -> None:
     """A thread is closed on words that can be read, not on a claim.
 
@@ -491,9 +511,12 @@ def _resolution(out: Path, state: dict, request: dict, notes: list, transport, m
     question = QUESTION.match(str(first.get("body", "")))
     kind, name = basis.located(state, at)[:2]
     was = None if question else _raised(read, head, state, first)
+    signed = SIGNED.search(str(first.get("body", "")))
+    raised = signed.group(1) if signed else where.get("head_sha")
+    if not question and signed and head.startswith(raised):
+        refuse("this thread was raised on this same commit, so nothing has been fixed since; reply and leave the "
+               "thread open")
     if not question and path:  # nothing needs quoting: the listing shows the file is gone
-        signed = SIGNED.search(first.get("body", ""))
-        raised = signed.group(1) if signed else where.get("head_sha")
         if (raised and read(path, raised)  # it was there when the thread was raised, and is not renamed
                 and not any(f["old_path"] == path and f["path"] != path for f in state["files"])
                 and snapshot._raw_file(transport, state["project"], path, head) is snapshot.ABSENT
@@ -523,9 +546,8 @@ def _resolution(out: Path, state: dict, request: dict, notes: list, transport, m
         refuse(wrong)
     if was and kind == "head":
         if was[0] is None:
-            if name == path or any(f["path"] == name and f["old_path"] == path for f in state["files"]):
-                refuse("the version this thread was raised on cannot be read, so its old lines cannot be told "
-                       "from a fix; reply and leave the thread open")
+            refuse("the version this thread was raised on cannot be read, so its old lines cannot be told "
+                   "from a fix; reply and leave the thread open")
         else:
             lines = snapshot.lines_of(snapshot.file_text(out, name, "head", transport))
             line, last = basis.located(state, at)[2:]
@@ -534,6 +556,9 @@ def _resolution(out: Path, state: dict, request: dict, notes: list, transport, m
             flagged = list(_runs(lines, _squash(was[0][was[1] - 1:was[1]])))  # the flagged line still at the head
             same = name == path or any(f["path"] == name and f["old_path"] == path for f in state["files"])
             moved_out = _dedented(was, lines) if same and name.endswith(".py") else []
+            # an unsigned thread at this head may have been moved here: nothing tells what is newer than it
+            stale = (_unchanged_since(was, state, path, name, lines, read, head, raised)
+                     if was[2] and not moved_out else None)
 
             def old(first: int, end: int) -> bool:
                 if any(first <= n <= end for n in moved_out):
@@ -541,6 +566,10 @@ def _resolution(out: Path, state: dict, request: dict, notes: list, transport, m
                 return _was_there(was, lines[first - 1:end]) or any(a <= end and first <= b for a, b in flagged)
 
             if not any(old(*span) for span in spans):
+                if stale and any(stale(lines[a - 1:b]) for a, b in spans):
+                    refuse("the line the thread was raised on is still there, and the quoted words are not new since "
+                           "then; quote what was added to stop the failure (with the line above it, if the same words "
+                           "were already elsewhere), or reply and leave the thread open")
                 return
             refuse("the quote takes in the lines the thread was raised on, and their words have not changed; quote "
                    "only what now stops the failure, or reply and leave the thread open")
@@ -686,12 +715,11 @@ def plan(out: Path, state: dict, batch: dict) -> list[dict]:
             request["label"] += f" ({reason})"
         guard.no_quick_action(request["label"], request["body"])
         planned.append(request)
-    raised = {op.get("item") for op in items if op.get("kind") in ("inline-discussion", "reply")}
-    hidden = [str(n) for n, item in enumerate(typed or [], 1) if rules.is_follow_up(item) and n not in raised]
+    # a planned thread does not count as shown: it may be skipped beside another open thread
+    hidden = [str(n) for n, item in enumerate(typed or [], 1) if rules.is_follow_up(item)]
     if hidden and not any(request["summary"] for request in planned):
         raise ValidationError(f"item {', '.join(hidden)}: blocks is false, so the merge request must show it as a "
-                              'follow-up. Add {"kind": "top-level-note", "summary": true} or raise the item in a '
-                              "thread, or remove blocks")
+                              'follow-up. Add {"kind": "top-level-note", "summary": true}, or remove blocks')
     return planned
 
 

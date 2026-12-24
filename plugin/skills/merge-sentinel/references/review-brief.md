@@ -1,6 +1,11 @@
 # Review Brief
 
-Paste the sections named in `SKILL.md` into each pass, with the target and the requirements, and nothing else from this skill. Ask for JSON: `findings`, each with `title`, `severity`, `blocks_merge`, `path`, `line`, `issue`, `why`, `fix` and `unconfirmed`, and `not_verified`.
+Paste the sections named in `SKILL.md` into each pass, with the target, the `file` and `search` commands and the requirements, and nothing else from this skill. Ask for JSON: `findings`, each with `title`, `severity`, `blocks_merge`, `path`, `line`, `issue`, `why`, `fix` and `unconfirmed`, and `not_verified`.
+
+`blocks_merge` is a pass's field, never an item's. When you write the items:
+- Confirmed, Blocker to High: a `defect`; leave `blocks` out, whatever `blocks_merge` says.
+- Confirmed, Medium or Low: `blocks_merge` false becomes `"blocks": false` with `"not_blocking_because"`; true means leave `blocks` out.
+- Unconfirmed: a `question`, as `SKILL.md` says.
 
 ## Discovery
 

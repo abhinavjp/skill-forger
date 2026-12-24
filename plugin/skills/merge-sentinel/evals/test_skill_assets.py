@@ -119,10 +119,17 @@ class SkillAssetTests(unittest.TestCase):
         for phrase in ("Two independent discovery passes", "One adjudication pass", "own subagent tool",
                        "never a model CLI", "Say which was done"):
             self.assertIn(phrase, skill)
+        self.assertIn("the full `file` and `search` commands", skill)
         brief = self.read_reference("review-brief.md")
+        self.assertIn("`blocks_merge` is a pass's field, never an item's", brief)
         for phrase in ("never limits what you may investigate", "one per failure mode", "drop only what the code disproves",
                        "deciding question", "**Blocker, Critical, High** block", "**Medium, Low** do not block"):
             self.assertIn(phrase, brief)
+
+    def test_a_low_defect_missed_earlier_is_still_a_defect(self) -> None:
+        content = self.read_reference("rereview.md")
+        self.assertIn("if Low is still a `defect`", content)
+        self.assertNotIn("if low is advisory", content)
 
     def test_every_changed_file_requires_a_terminal_coverage_state(self) -> None:
         skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")

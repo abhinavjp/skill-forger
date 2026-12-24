@@ -124,6 +124,9 @@ def lint(items: object, state: dict) -> list[str]:
             kind = item["type"] = "advisory"
         if "blocks" in item and (kind != "defect" or not isinstance(item["blocks"], bool)):
             problems.append(f"{label}: blocks is true or false, and only on a defect; remove it")
+        if "blocks_merge" in item:
+            problems.append(f"{label}: blocks_merge is a pass's field and is not read here; remove it. On a Medium or "
+                            'Low defect, false becomes "blocks": false with not_blocking_because')
         if kind == "defect":
             missing = [f for f in FIELDS if not _text(item.get(f))]
             if _text(item.get("severity")).capitalize() not in SEVERITIES:
@@ -423,7 +426,8 @@ def decide(state: dict, batch: dict, facts: dict) -> dict:
     unread = [_text(u) for u in batch.get("unread") or [] if _text(u)]
     gaps = list(state.get("problems") or []) + unread
     gaps += [f"{snapshot.printable(path)} (cited as a requirement, not read)" for path in facts.get("unread") or []]
-    if verdict == "approve" and any(not g.startswith("approvals unavailable") for g in gaps):
+    unseen = [g for g in gaps if not g.startswith("approvals unavailable")]
+    if verdict == "approve" and unseen:
         verdict = "incomplete"  # code that was not read cannot be approved
     if gaps:
         holds.append(_hold("merge", "unknown", "Review incomplete", "Not reviewed: " + "; ".join(gaps) + ".",
@@ -443,11 +447,12 @@ def decide(state: dict, batch: dict, facts: dict) -> dict:
     holds.extend(gate_holds)
     gap = state.get("gate_gap") or ""  # no hold, but approval is refused and readiness is not claimed
     if (verdict == "changes required" and not deciding and all(map(is_follow_up, defects))
-            and len(holds) == 1 and not gap):  # the one hold is the verdict's own: nothing else is outstanding
+            and len(holds) == 1 + bool(gaps) and not unseen and not gap):
+        # nothing else is outstanding but, at most, approvals that could not be read: that hold stays
         verdict = FOLLOW_UPS
-        holds = [_hold("merge", "unknown", f"Code review: {verdict}",
-                       f"{len(defects)} open defect{'s' if len(defects) != 1 else ''} filed as not blocking.",
-                       "Fix them and review again, or a person with authority accepts them as follow-ups.")]
+        holds[0] = _hold("merge", "unknown", f"Code review: {verdict}",
+                         f"{len(defects)} open defect{'s' if len(defects) != 1 else ''} filed as not blocking.",
+                         "Fix them and review again, or a person with authority accepts them as follow-ups.")
     # Approval judges the code; only what the review itself found can refuse it.
     review_holds = [h for h in holds if h["scope"] == "merge"]
     holds.extend(provider_holds(state))
@@ -677,6 +682,12 @@ def evaluate(rounds: list, connect, reread: bool = False) -> tuple:
                 transport = None
         facts = gather(out, state, batch["items"], transport)
         found = check_questions(batch["items"], facts)
+        for entry in batch["relies_on"] if basis.asked(batch) else []:
+            item = basis.awaited(entry, batch["items"])
+            if item and facts["deps"].get(_mr(item["mr"], state)) == "merged":  # its hold is gone
+                found.append(f"relies_on \"{_text(entry.get('fact'))[:80]}\": {_mr(item['mr'], state)} is merged, so "
+                             "the fact can no longer wait for it. Quote what settles it, or raise a blocking defect "
+                             "or a question with decides: true.")
         shown.remember(out, [snapshot.search_key(state, t) for t, hits in facts["search"].items() if hits is not None])
         if found:
             problems.extend(f"{out}: {p}" for p in found)
