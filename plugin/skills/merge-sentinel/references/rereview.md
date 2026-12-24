@@ -8,7 +8,7 @@ Take the snapshot again into the same directory: it prints head movement, change
 
 Review the delta and whatever earlier conclusions depended on. Do not raise again a finding the user waived or counterevidence disproved, unless you can quote new evidence. Keep a conclusion until something it depends on changes; one about callers or about something being absent depends on the head, not only on the files you read. `review_state.py reconcile --state evidence.json --input <dir>/current.json` tracks this.
 
-Validate each claimed fix against current code, not the reply or the resolved flag: did it remove the failure, move it, or create another? A fix is new code: check what it removed and what it newly allows. Search for the same failure by other paths; `fixed` means none is left, otherwise it is `persistent`: say which path is fixed and which is not. Label threads `fixed`, `persistent`, `reopened`, `obsolete` or `new`. A defect in code unchanged since the last round meets the same bar, is labelled missed earlier, and if Low is still a `defect`, with `"blocks": false` and `"not_blocking_because"`, never an advisory.
+Validate each claimed fix against current code, not the reply or the resolved flag: did it remove the failure, move it, or create another? A fix is new code: check what it removed and what it newly allows. Search for the same failure by other paths; `fixed` means none is left, otherwise it is `persistent`: say which path is fixed and which is not. Label threads `fixed`, `persistent`, `reopened`, `obsolete` or `new`. A defect in code unchanged since the last round meets the same bar, is labelled missed earlier, and is a `defect` whatever its severity, never an advisory.
 
 ## Threads
 

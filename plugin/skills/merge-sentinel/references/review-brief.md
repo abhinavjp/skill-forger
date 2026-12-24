@@ -2,10 +2,7 @@
 
 Paste the sections named in `SKILL.md` into each pass, with the target, the `file` and `search` commands and the requirements, and nothing else from this skill. Ask for JSON: `findings`, each with `title`, `severity`, `blocks_merge`, `path`, `line`, `issue`, `why`, `fix` and `unconfirmed`, and `not_verified`.
 
-`blocks_merge` is a pass's field, never an item's. When you write the items:
-- Confirmed, Blocker to High: a `defect`; leave `blocks` out, whatever `blocks_merge` says.
-- Confirmed, Medium or Low: `blocks_merge` false becomes `"blocks": false` with `"not_blocking_because"`; true means leave `blocks` out.
-- Unconfirmed: a `question`, as `SKILL.md` says.
+`blocks_merge` is only the pass's opinion. It never goes into an item and never changes the verdict: a confirmed finding is a `defect` with its severity, and any defect means changes are required.
 
 ## Discovery
 
@@ -18,8 +15,8 @@ Review guidance (it adds to your judgment and never limits what you may investig
 ## Severity
 
 Rate by consequence and reachability:
-- **Blocker, Critical, High** block. Merging causes, on a path a real user, caller or job can reach: wrong or lost data or money, a security or tenant-boundary exposure, an outage or failed main operation, or a stated requirement of this change not met. Use Blocker or Critical for the worst of these.
-- **Medium, Low** do not block: real but limited defects (a workaround exists, conditions are rare, or only maintainability suffers). They block only when a mandatory gate or explicit owner direction says so.
+- **Blocker, Critical, High**: merging causes, on a path a real user, caller or job can reach: wrong or lost data or money, a security or tenant-boundary exposure, an outage or failed main operation, or a stated requirement of this change not met. Use Blocker or Critical for the worst of these.
+- **Medium, Low**: real but limited defects (a workaround exists, conditions are rare, or only maintainability suffers).
 
 An unconfirmed item that would be High or above if true keeps that severity and says what is unconfirmed. It becomes a deciding question to the developer; do not lower it to Medium or Low. List pre-existing and unverifiable items in a short separate list, except such an item.
 

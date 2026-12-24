@@ -29,7 +29,7 @@ Before applying the rules below, start fresh subagents with this host's own suba
 
 Do one pass only for a trivial, low-risk change or a host without a subagent tool. Say which was done.
 
-Turn the adjudicated findings into items (the brief maps `blocks_merge`): confirmed is a `defect`; unconfirmed that would be High or above if true is a `question` with `decides: true`, never only a note; other unconfirmed ones have `decides: false` and `not_blocking_because`. List pre-existing and unverifiable ones separately.
+Turn the adjudicated findings into items. Severity goes into the item, never `blocks_merge` or `blocks`: neither changes the verdict. Confirmed is a `defect`, whatever its severity; unconfirmed that would be High or above if true is a `question` with `decides: true`, never only a note; other unconfirmed ones have `decides: false` and `not_blocking_because`. List pre-existing and unverifiable ones separately.
 
 ## Judge
 
@@ -53,7 +53,7 @@ Write every item into one file, then run `python <skill>/scripts/verdict.py --in
   {"type": "advisory", "title": "...", "not_blocking_because": "..."}]}]}
 ```
 
-`relies_on` lists every value, unit, rule or behaviour of other code that this change needs and its own lines do not show: quote where it is settled (`base:<path>:12` for the old version), or mark it `{"fact": "...", "status": "open", "item": 1}` when nothing you can read settles it, and raise it as a blocking defect, a deciding question or a dependency, never a gate. `decides` is true when the answer decides whether the changed code is right. A `dependency` goes in the round of the merge request that waits. A `gate` needs a written rule that requires it (policy, issue, description or user). The script computes the verdict, merge and delivery eligibility, holds and approval. If it lists problems, fix them and rerun. Any defect means changes are required. Only a Medium or Low one that can wait may say `"blocks": false` with `"not_blocking_because"`; with nothing else open, the verdict is "no blockers, follow-ups open", never an approval. Report its block as written, then each finding, file coverage and the reviewed head. A later round supersedes an earlier summary. Answer each gate the index lists in its round, not as a `gate` item: `"gates": {"<id>": {"state": "met|unmet|unknown", "basis": "<fact or quote>"}}`; met without a basis is `unknown`.
+`relies_on` lists every value, unit, rule or behaviour of other code that this change needs and its own lines do not show: quote where it is settled (`base:<path>:12` for the old version), or mark it `{"fact": "...", "status": "open", "item": 1}` when nothing you can read settles it, and raise it as a defect, a deciding question or a dependency, never a gate. `decides` is true when the answer decides whether the changed code is right. A `dependency` goes in the round of the merge request that waits. A `gate` needs a written rule that requires it (policy, issue, description or user). The script computes the verdict, merge and delivery eligibility, holds and approval. If it lists problems, fix them and rerun. Any defect means changes are required. Report its block as written, then each finding, file coverage and the reviewed head. A later round supersedes an earlier summary. Answer each gate the index lists in its round, not as a `gate` item: `"gates": {"<id>": {"state": "met|unmet|unknown", "basis": "<fact or quote>"}}`; met without a basis is `unknown`.
 
 ## Write for the developer
 

@@ -239,17 +239,17 @@ def is_settled(entry: dict) -> bool:
 
 def asked(batch: dict) -> bool:
     items = [i for i in batch.get("items") or [] if isinstance(i, dict)]
-    return REQUIRED and not any((i.get("type") == "defect" and i.get("blocks") is not False)
-                                or (i.get("type") == "question" and i.get("decides") is True) for i in items)
+    return REQUIRED and not any(i.get("type") == "defect" or (i.get("type") == "question" and i.get("decides") is True)
+                                for i in items)
 
 
 def problems(out: Path, state: dict, batch: dict, transport) -> list[str]:
-    """Only a round that finds nothing blocking is asked: a held one already says what is wrong."""
+    """Only a round that would approve is asked: a held one already says what is wrong."""
     if not asked(batch):
         return []
     given = batch.get("relies_on")
     if not isinstance(given, list):
-        return ["this round finds nothing that blocks the code. Add " + ASK]
+        return ["this round would approve the code. Add " + ASK]
     found = []
     for number, entry in enumerate(given, 1):
         label = f"relies_on {number}"
@@ -259,7 +259,7 @@ def problems(out: Path, state: dict, batch: dict, transport) -> list[str]:
             continue  # its hold refuses approval until that merge request is merged
         elif not is_settled(entry):
             found.append(f"{label} \"{str(entry['fact'])[:80]}\": it is open, so the change cannot be approved as it "
-                         "stands. File the item that raises it: a blocking defect, a question with decides: true, or a "
+                         "stands. File the item that raises it: a defect, a question with decides: true, or a "
                          'dependency, and for a dependency give its number here as "item": N.')
         else:
             quote, at = _plain(str(entry.get("quote") or "")), str(entry.get("at") or "")
