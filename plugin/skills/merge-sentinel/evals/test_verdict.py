@@ -373,6 +373,13 @@ class PublishEnforces(Base):
                                     lambda state: self.fake)
         results, problems = evaluate(2)
         self.assertEqual((problems, results[0]["merge"], results[0]["approve_allowed"]), ([], "held", False))
+        shown = "- parse() returns cents (waits for group/lib!7)"
+        self.assertIn("Not settled, waits for a dependency:\n" + shown, verdict.render(results[0]))
+        batch = {"_result": results[0], "items": [ADVISORY, dependency]}
+        self.assertIn("**Not settled, waits for a dependency**\n" + shown, publish.summary_body(True, batch, "a" * 40))
+        settled = dict(batch, _result=dict(results[0], open_facts=[]))
+        self.assertNotIn("Not settled", publish.summary_body(True, settled, "a" * 40) + verdict.render(settled["_result"]))
+        self.assertNotEqual(*(publish.summary_identity(True, b, "a" * 40) for b in (batch, settled)))
         for number in (1, 0, 3, -1, True, "2", None):
             self.assertIn("it is open", "".join(evaluate(number)[1]), number)
         self.fake.dependency = "merged"

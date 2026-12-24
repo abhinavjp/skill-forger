@@ -482,6 +482,9 @@ def render(result: dict) -> str:
         out.extend(f"- {_text(i['title'])}. Does not block because: {_text(i['not_blocking_because'])}"
                    + (f" (lint override: {_text(i['override'])})" if _text(i.get("override")) else "")
                    for i in result["advisories"])
+    if result.get("open_facts"):
+        out.append("Not settled, waits for a dependency:")
+        out.extend(f"- {fact}" for fact in result["open_facts"])
     out.append(f"Coverage: {result['coverage']}")
     return "\n".join(out)
 
@@ -641,9 +644,11 @@ def evaluate(rounds: list, connect, reread: bool = False) -> tuple:
                 transport = None
         facts = gather(out, state, batch["items"], transport)
         found = check_questions(batch["items"], facts)
-        for entry in batch["relies_on"] if basis.asked(batch) else []:
-            item = basis.awaited(entry, batch["items"])
-            if item and facts["deps"].get(_mr(item["mr"], state)) == "merged":  # its hold is gone
+        waiting = [(entry, basis.awaited(entry, batch["items"]))
+                   for entry in (batch["relies_on"] if basis.asked(batch) else [])]
+        waiting = [(entry, item) for entry, item in waiting if item]
+        for entry, item in waiting:
+            if facts["deps"].get(_mr(item["mr"], state)) == "merged":  # its hold is gone
                 found.append(f"relies_on \"{_text(entry.get('fact'))[:80]}\": {_mr(item['mr'], state)} is merged, so "
                              "the fact can no longer wait for it. Quote what settles it, or raise a defect "
                              "or a question with decides: true.")
@@ -652,6 +657,7 @@ def evaluate(rounds: list, connect, reread: bool = False) -> tuple:
             problems.extend(f"{out}: {p}" for p in found)
             continue
         result = decide(state, batch, facts)
+        result["open_facts"] = [f"{_text(entry['fact'])} (waits for {_mr(item['mr'], state)})" for entry, item in waiting]
         reason = capability.review_only_reason()
         if reason:
             result["approve_allowed"] = False

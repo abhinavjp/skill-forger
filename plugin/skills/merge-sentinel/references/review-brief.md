@@ -1,6 +1,6 @@
 # Review Brief
 
-Paste the sections named in `SKILL.md` into each pass, with the target, the `file` and `search` commands and the requirements, and nothing else from this skill. Ask for JSON: `findings`, each with `title`, `severity`, `blocks_merge`, `path`, `line`, `issue`, `why`, `fix` and `unconfirmed`, and `not_verified`.
+Paste the sections named in `SKILL.md` into each pass, with the target (base, head and changed files included), the `file` and `search` commands, the requirements and the answer format below, and nothing else from this skill. A pass is read-only and does not run the code under review. Answer format, JSON: `findings`, each with `title`, `severity`, `blocks_merge`, `path`, `line`, `issue`, `why`, `fix` and `unconfirmed`, and `not_verified`.
 
 `blocks_merge` is only the pass's opinion. It never goes into an item and never changes the verdict: a confirmed finding is a `defect` with its severity, and any defect means changes are required.
 

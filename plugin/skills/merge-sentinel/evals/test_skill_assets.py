@@ -120,6 +120,10 @@ class SkillAssetTests(unittest.TestCase):
                        "never a model CLI", "Say which was done"):
             self.assertIn(phrase, skill)
         self.assertIn("the full `file` and `search` commands", skill)
+        for phrase in ("in parallel: Discovery and Severity.", "never run the code under review", "changed files",
+                       "JSON answer format", "whatever the severity, and always if it would be High or above",
+                       '"hits_checked"', "counted from 1"):
+            self.assertIn(phrase, skill)
         brief = self.read_reference("review-brief.md")
         self.assertIn("never changes the verdict", brief)
         self.assertIn("Severity goes into the item, never `blocks_merge` or `blocks`", skill)

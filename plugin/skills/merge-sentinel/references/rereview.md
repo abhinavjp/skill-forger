@@ -12,6 +12,8 @@ Validate each claimed fix against current code, not the reply or the resolved fl
 
 ## Threads
 
-A `resolve` needs `"reason"`, plus `"at"` and `"quote"`: words at the reviewed head that show the failure can no longer happen. A question thread may quote the answering reply at `T3`. Give neither if its file is gone. A defect thread never closes on the commit it was raised on; on a later one, if the flagged line is still there, the quoted words must be new since then.
+A `resolve` needs `"reason"`, plus `"at"` and `"quote"`: words at the reviewed head that show the failure can no longer happen. A question thread may quote the answering reply at `T3`. Give neither if its file is gone. A defect thread that `publish.py` signed never closes on the commit it was raised on; an unsigned one does not record that commit for certain, so check it yourself. On a later commit, if the flagged line is still there, the quoted words must be new since then.
+
+The quote check is a guard, not proof that the defect is gone: unrelated new words can pass it. Read the flagged code first, and resolve only when the failure can no longer happen.
 
 When a location cannot be matched with certainty, do not resolve, reopen or reply automatically; report the gap. For a resolved thread that persists and with permission, reopen, then reply.

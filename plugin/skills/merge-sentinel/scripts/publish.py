@@ -190,6 +190,7 @@ def summary_body(summary: object, batch: dict, head: str) -> str:
     lists = (("Fixed since last review", [entry for entry in fixed if entry not in withdrawn + unsure]),
              ("Not verified as fixed (the flagged lines could not be compared)", unsure),
              ("Withdrawn or not reproduced (the flagged lines are unchanged)", withdrawn),
+             ("Not settled, waits for a dependency", result.get("open_facts")),
              ("Not reviewed", batch.get("unread")),
              ("Not read, not blocking", result.get("skipped")),
              ("Notes", extra.get("notes")))
@@ -208,6 +209,7 @@ def summary_identity(summary: object, batch: dict, head: str) -> str:
                        extra.get("fixed"), extra.get("notes"), batch.get("unread")]
                       + ([result["gates"]] if result.get("gates") else [])
                       + ([result["gate_gap"]] if result.get("gate_gap") else [])
+                      + ([result["open_facts"]] if result.get("open_facts") else [])
                       + (["approval not sent"] if batch.get("_refused_note") else []), sort_keys=True)
 
 
