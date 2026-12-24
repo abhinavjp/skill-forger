@@ -325,14 +325,37 @@ def _author(note: dict) -> object:
 
 
 def _ours(notes: list, me: str) -> bool:
-    """Whether this reviewer opened the thread: its account, with the marker or signature it writes."""
+    """Whether this reviewer opened the thread: its account, with the marker or signature it writes.
+
+    The summary note raises nothing, though a reply makes a thread of it: it is not one.
+    """
     first = notes[0] if notes else {}
     body = str(first.get("body", ""))
+    if not first.get("position") and body.startswith("**Code review:"):
+        return False
     return _author(first) == me and bool(MARKER.search(body) or SIGNED.search(body))
 
 
 def _ours_open(notes: list, me: str) -> bool:
     return _ours(notes, me) and any(n.get("resolvable") and not n.get("resolved") for n in notes)
+
+
+def _fingerprint(operation: dict, anchor: str, words: str) -> str:
+    """The marker a write carries: the one given, else one made of where it goes and what it says."""
+    given = str(operation.get("finding_fingerprint") or "")
+    if given and not re.fullmatch(r"[0-9a-f]{8,64}", given):
+        given = _digest(given)  # the marker read back from the remote is hex
+    return given or _digest(anchor, words)
+
+
+def _marked(operation: dict, items: list, marks: set) -> bool:
+    """Whether this finding's own marker is on the remote: its write is then skipped and opens nothing."""
+    number = operation.get("item")
+    if not (isinstance(number, int) and 0 < number <= len(items)):
+        return False
+    merged = _from_item(operation, items)
+    words = " ".join(finding_body(merged).split()).lower()
+    return _fingerprint(merged, merged.get("path", ""), words) in marks
 
 
 def _held_threads(state: dict, batch: dict, live: dict, me: str) -> tuple[str, str]:
@@ -347,13 +370,11 @@ def _held_threads(state: dict, batch: dict, live: dict, me: str) -> tuple[str, s
 
     held = {ident for ident, notes in live.items() if _ours_open(notes, me)} - targets("resolve")
     held |= {ident for ident in targets("reopen") if _ours(live.get(ident) or [], me)}
-    settled = {_title_of(notes[0].get("body", "")) for ident, notes in live.items()
-               if ident not in held and _ours(notes, me)}
+    marks = {mark for notes in live.values() for note in notes if _author(note) == me
+             for mark in MARKER.findall(note.get("body", ""))}
     items = batch.get("items") or []
     opening = [f"item {op.get('item')} (opened by this run)" for op in operations
-               if op.get("kind") == "inline-discussion"
-               and not (isinstance(op.get("item"), int) and 0 < op["item"] <= len(items)
-                        and _text(items[op["item"] - 1].get("title")).lower() in settled)]
+               if op.get("kind") == "inline-discussion" and not _marked(op, items, marks)]
     names = sorted(numbers.get(ident, ident) for ident in held) + opening
     if not names:
         return "", ""
@@ -362,18 +383,24 @@ def _held_threads(state: dict, batch: dict, live: dict, me: str) -> tuple[str, s
             f"{len(names)} of this reviewer's threads {'is' if one else 'are'} not resolved")
 
 
+NEWER_REPLY = "the thread has a newer reply than the snapshot saw; take the snapshot again and answer it"
+
+
+def _unseen_reply(out: Path, thread: str, notes: list, me: str) -> bool:
+    """Whether someone else wrote in the thread, or edited, after the snapshot read it."""
+    raw = json.loads((out / "raw" / "discussions.json").read_text(encoding="utf-8"))
+    seen = {(n.get("id"), n.get("body")) for d in raw if str(d.get("id")) == thread for n in d.get("notes") or []}
+    return any(_author(n) != me and not n.get("system") and (n.get("id"), n.get("body")) not in seen for n in notes)
+
+
 def _may_resolve(out: Path, request: dict, notes: list, items: list, me: str, at: int | None = None,
                  apart: set = frozenset(), lost: bool = False) -> None:
     """Resolving hides a thread: it must be the thread that was read, about nothing the review still lists."""
     states = [n.get("resolved") for n in notes if n.get("resolvable")]
     if not notes or (states and all(states)):
         return
-    raw = json.loads((out / "raw" / "discussions.json").read_text(encoding="utf-8"))
-    seen = {(n.get("id"), n.get("body"))
-            for d in raw if str(d.get("id")) == request["thread"] for n in d.get("notes") or []}
-    if any(_author(n) != me and not n.get("system") and (n.get("id"), n.get("body")) not in seen for n in notes):
-        raise ValidationError(f"{request['label']} refused: the thread has a newer reply than the snapshot saw; "
-                              "take the snapshot again and answer it")
+    if _unseen_reply(out, request["thread"], notes, me):
+        raise ValidationError(f"{request['label']} refused: {NEWER_REPLY}")
     first = notes[0]
     where, title = first.get("position") or {}, _title_of(first.get("body", ""))
     at = at or where.get("new_line") or where.get("old_line")
@@ -539,8 +566,17 @@ def _unchanged_since(was: tuple, state: dict, path: str, name: str, lines: list,
                                   or _part_of(quote, quoted, words))
 
 
-def _moved_away(out: Path, state: dict, read, head: str, was: tuple, path: str) -> bool:
-    """Whether the flagged line left its file and was added to another of this change: it moved, not went."""
+def _carried(then: list, lines: list, first: int, end: int) -> bool:
+    """Whether these lines stood together, in this order, in the earlier version; blank lines aside."""
+    at = [_moved(then, lines, n, back=True) for n in range(first, end + 1) if lines[n - 1].strip()]
+    return None not in at and all(not _squash(then[a:b - 1]) for a, b in zip(at, at[1:]))
+
+
+def _moved_away(out: Path, state: dict, read, head: str, was: tuple, path: str, raised: str) -> bool:
+    """Whether the flagged line left its file and was added to another of this change: it moved, not went.
+
+    A copy the other file already had when the thread was raised does not count.
+    """
     before, at = was
     homes = {path} | {f["path"] for f in state["files"] if f["old_path"] == path}
     code = _squash(before[at - 1:at])
@@ -557,7 +593,12 @@ def _moved_away(out: Path, state: dict, read, head: str, was: tuple, path: str) 
         # with no diff to tell added lines by, any copy counts
         added = None if entry["source"] == "unavailable" else {
             n for n, old in positions(snapshot.diff_text(out, entry))[0].items() if old is None}
-        if any(added is None or added.intersection(range(first, last + 1)) for first, last in _runs(lines, code)):
+        then = _as_raised(read, state, entry["path"], raised) or []  # unread or not there: every copy is new
+        runs = list(_runs(lines, code))
+        new = [(a, b) for a, b in runs if added is None or added.intersection(range(a, b + 1))]
+        # one more copy than there was (copies end on different lines), or one that does not stand where it did
+        more = len({b for _, b in runs}) > len({b for _, b in _runs(then, code)})
+        if new and (more or not all(_carried(then, lines, a, b) for a, b in new)):
             return True
     return False
 
@@ -631,7 +672,7 @@ def _resolution(out: Path, state: dict, request: dict, notes: list, transport, m
     line, last = basis.located(state, at)[2:]
     spans = [(n, basis._end(lines, n, quote)) for n in basis._places(dict(enumerate(lines, 1)), quote)
              if not line or line - basis.NEAR <= n <= last + basis.NEAR]
-    if was is None:  # a removed line or a whole-file comment: nothing to trace, so only what was added counts
+    if was is None:  # a removed line or a whole-file comment: nothing to trace, so only what changed counts
         then = _as_raised(read, state, path, raised)
         if not same:
             refuse(f"this thread flags no line that can be traced, so quote its own file, {snapshot.printable(path)}; "
@@ -644,19 +685,18 @@ def _resolution(out: Path, state: dict, request: dict, notes: list, transport, m
         known, words = _squash(then), [_flat(then)]
 
         def added(first: int, end: int) -> bool:
-            span = lines[first - 1:end]
+            span = lines[first - 1:end]  # new words, or lines that a removal brought together
             return (_squash(span) not in known and not _part_of(quote, span, words)
-                    and any(lines[n - 1].strip() and _moved(then, lines, n, back=True) is None
-                            for n in range(first, end + 1)))
+                    and not _carried(then, lines, first, end))
 
         if not any(added(*span) for span in spans):
             refuse("the quoted words are not new since this thread was raised; quote what was added to stop the "
-                   "failure (with the line above it, if the same words were already elsewhere), or reply and leave "
-                   "the thread open")
+                   "failure (with the line above it, if the same words were already elsewhere) or the lines on both "
+                   "sides of what was removed, or reply and leave the thread open")
         return
     flagged = list(_runs(lines, _squash(was[0][was[1] - 1:was[1]])))  # the flagged line still at the head
     moved_out = _dedented(was, lines) if same and name.endswith(".py") else []
-    if not moved_out and _moved_away(out, state, read, head, was, path):
+    if not moved_out and _moved_away(out, state, read, head, was, path, raised):
         refuse("the flagged line is not in its file now but was added to another file of this change, so it moved "
                "rather than went; reply and leave the thread open")
     stale = None if moved_out else _unchanged_since(was, state, path, name, lines, read, head, raised)
@@ -803,10 +843,8 @@ def plan(out: Path, state: dict, batch: dict) -> list[dict]:
         words = " ".join(request["body"].split()).lower()
         if request["summary"]:
             words = summary_identity(item["summary"], batch, state["refs"]["head_sha"])
-        given = str(item.get("finding_fingerprint") or "")
-        if given and not re.fullmatch(r"[0-9a-f]{8,64}", given):
-            given = _digest(given)  # the marker read back from the remote is hex
-        request["fingerprint"] = given or (_digest(anchor, words) if request["body"] else "")
+        request["fingerprint"] = (_fingerprint(item, anchor, words)
+                                  if request["body"] or item.get("finding_fingerprint") else "")
         request["key"] = _digest(state["project"], state["iid"], state["refs"]["head_sha"], kind, anchor,
                                  request["fingerprint"])
         opposite = {"resolve": "reopen", "reopen": "resolve"}.get(kind)
@@ -1004,14 +1042,21 @@ def _stale(transport, base: str, state: dict) -> tuple[dict, str]:
     return info, ""
 
 
-def _before_write(transport, base: str, state: dict, request: dict, me: str) -> tuple[str, str]:
-    """(why nothing more may be written, why this approval may not be sent), read just before the write."""
+def _before_write(transport, out: Path, base: str, state: dict, request: dict, me: str) -> tuple[str, str]:
+    """(why nothing more may be written, why this write may not be sent), read just before the write."""
     try:
         info, stale = _stale(transport, base, state)
-        if stale or request["kind"] != "approve":
+        if stale or request["kind"] not in ("approve", "resolve"):
             return stale, ""
-        open_ours = [str(d.get("id")) for d in transport.pages(base + "/discussions")
-                     if _ours_open(d.get("notes") or [], me)]
+        discussions = list(transport.pages(base + "/discussions"))
+        if request["kind"] == "resolve":
+            notes = next((d.get("notes") for d in discussions if str(d.get("id")) == request["thread"]), None)
+            if not notes:
+                return "", "resolve refused: the thread is not among the merge request's discussions now"
+            if _unseen_reply(out, request["thread"], notes, me):
+                return "", f"resolve refused: {NEWER_REPLY}"
+            return "", ""
+        open_ours = [str(d.get("id")) for d in discussions if _ours_open(d.get("notes") or [], me)]
     except Exception as error:  # what cannot be read again is not taken to be unchanged
         return f"the merge request could not be read again ({error}); run the same command again", ""
     if open_ours:
@@ -1142,6 +1187,9 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failur
                 thread = settled.get(request["fingerprint"])
                 if thread:
                     reason += f" in resolved thread {thread}; if the defect is back, reopen it and reply"
+                if request["kind"] == "resolve" and any(n.get("resolvable") and not n.get("resolved")
+                                                        for n in live.get(request["thread"]) or []):
+                    reason += "; the thread is open again"
                 lines.append(f"skipped {request['label']}: {reason}")
         if not dry_run:
             atomic_write_json(ledger_path, ledger)
@@ -1159,7 +1207,7 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failur
             _record(ledger_path, request["key"], "failed", error="not sent")
             lines.append(f"NOT SENT {request['label']}: an earlier write failed; run the same command again")
             continue
-        stale, held = _before_write(transport, base, state, request, me)
+        stale, held = _before_write(transport, out, base, state, request, me)
         if stale:  # the review no longer speaks for the merge request: nothing further goes out
             for rest in pending[number:]:
                 _record(ledger_path, rest["key"], "failed", error="not sent")

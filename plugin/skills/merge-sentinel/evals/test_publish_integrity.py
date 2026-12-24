@@ -161,6 +161,43 @@ class OpenThreads(ts.Base):
         self.assertIn("NOT SENT approve: approve refused", "\n".join(lines))
 
 
+    def test_a_replied_to_summary_note_does_not_hold_but_an_unpositioned_finding_does(self):
+        for number, (title, held) in enumerate((("Code review: approve", False), ("High: Retry never stops", True))):
+            with self.subTest(title):
+                self.out = self.root / f"snap{number}"
+                thread = ours("n1")
+                del thread["notes"][0]["position"]
+                thread["notes"][0]["body"] = f"**{title}**\n\n<!-- merge-sentinel:fp=abcdef0123 -->"
+                thread["notes"].append({"id": 2, "body": "Thanks", "author": {"username": "dev"},
+                                        "resolvable": True, "resolved": False})
+                fake = ts.Fake(notes=[thread])
+                if held:
+                    with self.assertRaisesRegex(ValidationError, "approve refused.*not resolved"):
+                        self.approve(fake, {"kind": "approve"})
+                else:
+                    lines, status = self.approve(fake, {"kind": "approve"})
+                    self.assertEqual((status, len(self.approvals(fake))), (0, 1), lines)
+
+    def test_only_a_finding_already_raised_word_for_word_is_exempt_from_the_hold(self):
+        asked = {"type": "question", "decides": False, "not_blocking_because": "either value works",
+                 "search": ["limit"], "title": "Retry never stops", "issue": "i", "why": "w", "fix": "say why",
+                 "path": "src/f0.py", "line": 2}
+        operations = ({"kind": "inline-discussion", "item": 1}, {"kind": "top-level-note", "summary": True},
+                      {"kind": "approve"})
+        fake = ts.Fake(notes=[ours(resolved=True)])  # the same title, but not the same finding
+        lines, status = self.approve(fake, *operations, items=[asked])
+        self.assertEqual((status, self.approvals(fake)), (2, []), lines)
+        summaries = [body["body"] for path, body in fake.writes if path.endswith("/notes")]
+        self.assertIn("**Approval not sent:**", summaries[0])
+        sent = len(fake.writes)
+        self.approve(fake, *operations, items=[asked])
+        self.assertEqual(len(fake.writes), sent)  # no second summary
+        for discussion in fake.discussions:
+            discussion["notes"][0]["resolved"] = True
+        lines, status = self.approve(fake, *operations, items=[asked])
+        self.assertEqual((status, len(self.approvals(fake))), (0, 1), lines)
+
+
 class Forged(ts.Base):
     def test_only_a_settled_status_counts_as_settled(self):
         for status in ("open", "unknown", "open ", "pending", "unverified", "tbd", "not settled", "no"):
@@ -256,6 +293,63 @@ class Resolve(ts.Base):
         fake.raw[("src/other.py", PUSHED)] = f"{flagged}\ntail\nmore\n".encode()
         self.take(fake)
         self.closed(fake, "src/f0.py:3", "run_safely()")
+
+    def test_only_a_copy_added_to_another_file_since_the_thread_was_raised_counts_as_moved(self):
+        flagged = "if (user == null) {"
+        before = self.CODE[:2] + [flagged] + self.CODE[3:]
+        after_ = self.CODE[:2] + ["if (user == null || user.gone) {"] + self.CODE[3:]
+        for name, then, now, moved in (("had it", ["a", flagged, "b"], ["a", flagged, "b"], False),
+                                       ("a second one", ["a", flagged, "b"], ["a", flagged, "b", flagged], True),
+                                       ("elsewhere", [flagged, "a", "b"], ["a", "b", flagged], True)):
+            with self.subTest(name):
+                self.out = self.root / name.replace(" ", "-")
+                fake = self.pushed(before, after_)
+                fake.diffs.append({"old_path": "src/o.py", "new_path": "src/o.py", "new_file": True,
+                                   "diff": "@@ -0,0 +1,%d @@\n" % len(now) + "".join(f"+{x}\n" for x in now)})
+                fake.count = "2"
+                for ref, lines in ((HEAD, then), (PUSHED, now)):
+                    fake.raw[("src/o.py", ref)] = ("\n".join(lines) + "\n").encode()
+                self.take(fake)
+                if moved:
+                    self.refused(fake, "src/f0.py:3", "user.gone", "moved")
+                else:
+                    self.closed(fake, "src/f0.py:3", "user.gone")
+
+    def test_a_removed_line_or_whole_file_thread_closes_on_a_fix_that_only_deletes(self):
+        for number, where in enumerate(({"new_line": None, "old_line": 3}, {"new_line": None})):
+            with self.subTest(where=where):
+                self.out = self.root / f"deleted{number}"
+                fake = self.pushed(self.CODE, self.CODE[:4] + self.CODE[5:], **where)
+                self.take(fake)
+                self.refused(fake, "src/f0.py:2", "line 2 line 3", "not new since")
+                self.closed(fake, "src/f0.py:4", "line 4 line 6")
+
+    def test_a_reply_that_lands_mid_batch_stops_the_resolve(self):
+        fake = self.pushed(self.CODE, self.CODE[:2] + ["stop after three"] + self.CODE[3:])
+        fake.discussions.append(json.loads(json.dumps(DEV)))
+        self.take(fake)
+        self.grant("reply", "resolve")
+        reply = {"id": 77, "body": "Still happens, do not close", "author": {"username": "dev"},
+                 "resolvable": True, "resolved": False}
+        after(fake, 1, lambda: fake.discussions[0]["notes"].append(reply))
+        lines, status = self.send(fake, {"kind": "reply", "thread": "h1", "body": "ok"},
+                                  {"kind": "resolve", "thread": "T1", "reason": "fixed", "at": "src/f0.py:3",
+                                   "quote": "stop after three"}, items=[], relies_on=[], head=fake.head)
+        self.assertEqual((status, len(fake.writes)), (2, 1), lines)
+        self.assertIn("NOT SENT resolve T1 (fixed): resolve refused: the thread has a newer reply", "\n".join(lines))
+        states = [e["state"] for e in json.loads(self.ledger.read_text(encoding="utf-8"))["operations"].values()]
+        self.assertEqual(sorted(states), ["confirmed", "failed"])
+
+    def test_a_skipped_resolve_says_the_thread_is_open_again(self):
+        fake = self.pushed(self.CODE, self.CODE[:2] + ["stop after three"] + self.CODE[3:])
+        self.take(fake)
+        resolve = {"kind": "resolve", "thread": "T1", "reason": "fixed", "at": "src/f0.py:3",
+                   "quote": "stop after three"}
+        self.send(fake, resolve, items=[], relies_on=[], head=fake.head)
+        fake.discussions[0]["notes"][0]["resolved"] = False  # a person reopened it
+        self.take(fake)
+        lines, _ = self.send(fake, resolve, items=[], relies_on=[], head=fake.head)
+        self.assertIn("already-confirmed; the thread is open again", lines[0])
 
     def test_words_of_an_old_line_are_not_new_because_the_line_around_them_changed(self):
         fake = self.pushed(self.CODE, self.CODE[:8] + ["line 9  # noqa"] + self.CODE[9:])
