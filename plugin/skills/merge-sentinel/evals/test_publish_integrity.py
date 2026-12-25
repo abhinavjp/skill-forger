@@ -714,6 +714,23 @@ class SetAside(MidBatch):
         self.assertEqual((status, len(self.fake.writes)), (0, 3), lines)
         self.assertIn("confirmed approve", "\n".join(lines))
 
+    def test_a_high_finding_keeps_its_thread_however_it_is_typed_or_placed(self):
+        high = self.low(severity="High", title="Retried forever")
+        unplaced = {k: v for k, v in high.items() if k not in ("path", "line")}
+        cases = {"advisory, same title": dict(tv.ADVISORY, severity="High", title="Retry never stops", path="src/f0.py", line=3),
+                 "advisory, retitled": dict(tv.ADVISORY, severity="High", title="Retried forever", path="src/f0.py", line=3),
+                 "title punctuation": self.low(severity="High", title="Retry never stops.", line=90),
+                 "no line": {k: v for k, v in high.items() if k != "line"},
+                 "no path": unplaced,
+                 "line as text": dict(high, line="3"),
+                 "dotted path": dict(high, path="./src/f0.py")}
+        self.own_thread()
+        for name, item in cases.items():
+            with self.subTest(name):
+                with self.assertRaisesRegex(Exception, "item 1 is this thread's finding"):
+                    self.resolving(item)
+                self.assertEqual(self.fake.writes, [])
+
     def test_a_high_finding_keeps_its_thread_however_it_is_filed(self):
         self.own_thread()
         with self.assertRaisesRegex(Exception, "item 1 is this thread's finding.*only a Medium or Low"):

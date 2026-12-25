@@ -33,6 +33,7 @@ import hashlib
 import itertools
 import json
 import os
+import posixpath
 import re
 import sys
 import urllib.parse
@@ -412,8 +413,23 @@ def _unseen_reply(out: Path, thread: str, notes: list, me: str) -> bool:
 
 def _rated_down(item: dict) -> bool:
     """A listed finding that holds nothing: Medium or Low, checked, and filed as not blocking with its reason."""
-    return (item.get("blocks") is False and item.get("severity") in ("Medium", "Low") and str(item.get("status", "")).lower() != rules.basis.UNVERIFIABLE
+    return (item.get("blocks") is False and rules._text(item.get("severity")).capitalize() in ("Medium", "Low") and str(item.get("status", "")).lower() != rules.basis.UNVERIFIABLE
             and len(str(item.get("blocks_reason") or "").split()) >= 4)
+
+
+def _words_of(title: str) -> str:
+    """A title as compared with another: its words, whatever the case and punctuation."""
+    return " ".join(re.findall(r"\w+", title.lower()))
+
+
+def _placed(item: dict) -> tuple:
+    """The item's file and line as they can be compared with a thread's; None for what it does not give."""
+    path = str(item.get("path") or "").strip().replace("\\", "/")
+    line = item.get("line", item.get("old_line"))
+    if isinstance(line, str) and line.strip().isdecimal():
+        line = int(line)
+    return (posixpath.normpath(path).lstrip("/") if path else None,
+            line if type(line) is int and line > 0 else None)
 
 
 def _may_resolve(out: Path, request: dict, notes: list, items: list, me: str, at: int | None = None,
@@ -425,22 +441,25 @@ def _may_resolve(out: Path, request: dict, notes: list, items: list, me: str, at
     if _unseen_reply(out, request["thread"], notes, me):
         raise ValidationError(f"{request['label']} refused: {NEWER_REPLY}")
     first = notes[0]
-    where, title = first.get("position") or {}, _title_of(first.get("body", ""))
+    where, title = first.get("position") or {}, _words_of(_title_of(first.get("body", "")))
     at = at or where.get("new_line") or where.get("old_line")
     for number, item in enumerate(items, 1):
-        if item.get("type") not in ("defect", "question") or _rated_down(item):
+        if _rated_down(item):
             continue
-        line = item.get("line", item.get("old_line"))
-        near = (_author(first) == me and item.get("path") == where.get("new_path")
-                and (lost or isinstance(line, int) and at and abs(at - line) <= 2)
+        path, line = _placed(item)
+        holds = item.get("blocks") is True or rules._severe(item)
+        unplaced = holds and (path is None or path == where.get("new_path") and line is None)
+        near = (_author(first) == me and (holds or item.get("type") in ("defect", "question"))
+                and (unplaced or path == where.get("new_path") and (lost or line and at and abs(at - line) <= 2))
                 and not (item.get("distinct") or number in apart))
-        same = title and title == _text(item.get("title")).lower()
+        same = title and title == _words_of(_text(item.get("title")))
         if near or same:
             raise ValidationError(f"{request['label']} refused: item {number} is this thread's finding, still "
                                   "listed as open; remove this resolve and leave the thread open, or reply on it"
                                   + ('; only a Medium or Low finding filed as not blocking, with a "blocks_reason" of '
                                      'four words or more, frees its thread' if item.get("blocks") is False else "")
                                   + ("" if same else '; if it is a different problem, set "distinct": true on it')
+                                  + (" (it gives no line to tell it apart by)" if unplaced and not same else "")
                                   + (" (the thread's line could not be placed in a file this large, so any item on "
                                      "that file may be it)" if lost and not same else ""))
 
