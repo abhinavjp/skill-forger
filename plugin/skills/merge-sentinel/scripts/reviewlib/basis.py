@@ -11,11 +11,28 @@ from .gitlab import TransportError
 REQUIRED = True
 NEAR = 3  # lines a stated line may be off
 POLICY = ".merge-sentinel/policy.md"
+UNVERIFIABLE = "not verifiable here"
 ASK = ('"relies_on": every value, unit, rule, or behaviour of other code that this change is only right if, and '
        'that its own lines do not show. Each entry is {"fact": "...", "at": "path:line" (base:path:line for the old version) or "description", '
        '"quote": "<words copied from there that settle it>"} or, when nothing you can read settles it, '
-       '{"fact": "...", "status": "open", "item": N} with a defect, deciding question or dependency. Use [] only '
-       "if there is nothing of the kind.")
+       '{"fact": "...", "status": "open", "item": N} with a dependency or a "not verifiable here" finding (an open '
+       "fact with a failing path you traced is a finding with blocks: true instead). Use [] only if there is nothing "
+       "of the kind.")
+
+
+def blocking(item: object) -> bool:
+    """A finding that holds the merge. Unsaid counts as holding; what could not be checked never does alone."""
+    return (isinstance(item, dict) and item.get("type") in ("defect", "question")
+            and item.get("blocks") is not False and item.get("status") != UNVERIFIABLE)
+
+
+def unverifiable(entry: object, items: list) -> bool:
+    """An open fact listed as not checked, by the "item" number of its finding."""
+    number = entry.get("item") if isinstance(entry, dict) else None
+    if type(number) is not int or not 1 <= number <= len(items) or is_settled(entry):
+        return False
+    item = items[number - 1]
+    return isinstance(item, dict) and item.get("type") == "question" and item.get("status") == UNVERIFIABLE
 
 
 def _plain(text: str) -> str:
@@ -238,9 +255,7 @@ def is_settled(entry: dict) -> bool:
 
 
 def asked(batch: dict) -> bool:
-    items = [i for i in batch.get("items") or [] if isinstance(i, dict)]
-    return REQUIRED and not any(i.get("type") == "defect" or (i.get("type") == "question" and i.get("decides") is True)
-                                for i in items)
+    return REQUIRED and not any(blocking(i) for i in batch.get("items") or [])
 
 
 def problems(out: Path, state: dict, batch: dict, transport) -> list[str]:
@@ -257,10 +272,12 @@ def problems(out: Path, state: dict, batch: dict, transport) -> list[str]:
             found.append(f"{label}: needs a fact")
         elif awaited(entry, batch["items"]):
             continue  # its hold refuses approval until that merge request is merged
+        elif unverifiable(entry, batch["items"]):
+            continue  # listed as not checked; incomplete when it covers a stated requirement
         elif not is_settled(entry):
             found.append(f"{label} \"{str(entry['fact'])[:80]}\": it is open, so the change cannot be approved as it "
-                         "stands. File the item that raises it: a defect, a question with decides: true, or a "
-                         'dependency, and for a dependency give its number here as "item": N.')
+                         "stands. File the item that raises it: a finding with blocks: true, a dependency, or a "
+                         '"not verifiable here" finding, and for the last two give its number here as "item": N.')
         else:
             quote, at = _plain(str(entry.get("quote") or "")), str(entry.get("at") or "")
             wrong = ("it needs a location and a quote of at least 6 characters" if not at.strip() or len(quote) < 6

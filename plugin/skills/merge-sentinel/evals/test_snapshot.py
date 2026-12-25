@@ -364,7 +364,8 @@ class ApprovalGoesLast(Base):
 
 class Lifecycle(Base):
     FINDING = {"type": "defect", "severity": "High", "title": "Retry never stops", "path": "src/f0.py", "line": 3,
-               "issue": "The loop has no limit.", "why": "A failing call runs forever.", "fix": "Stop after 3."}
+               "issue": "The loop has no limit.", "why": "A failing call runs forever.", "fix": "Stop after 3.",
+               "origin": "introduced", "status": "confirmed", "blocks": True, "blocks_reason": "Callers hang."}
     SUMMARY = {"kind": "top-level-note", "summary": True}
 
     def round(self, fake, items, *operations):

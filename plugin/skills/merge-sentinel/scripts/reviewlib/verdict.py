@@ -1,8 +1,11 @@
 """The review result, computed from typed items and provider facts, never written freely.
 
 An item is one of:
-  defect     severity (Blocker..Low), title, issue, why, fix [, path, line]
-  question   title, issue, why, fix, decides (true/false), search [terms] [, hits_checked, path, line]
+  defect     a confirmed finding
+  question   an unconfirmed or "not verifiable here" finding; also search [terms] [, hits_checked]
+             Both: severity (Blocker..Low), title, issue, why, fix, origin (introduced/pre-existing),
+             status (confirmed/unconfirmed/not verifiable here), blocks (true/false) [, path, line,
+             blocks_reason, worsens, searched_in, requirement]. Only "blocks" decides what holds.
   dependency mr (the merge request that must merge first), why
   gate       scope (merge/delivery), title, basis (the fact or rule read), clear
   advisory   title, not_blocking_because [, issue, why, fix, override]   ("note" is the same)
@@ -28,6 +31,11 @@ from .gitlab import TransportError
 SEVERITIES = ("Blocker", "Critical", "High", "Medium", "Low")
 STOPS = ("Blocker", "Critical", "High")
 FIELDS = ("title", "issue", "why", "fix")
+ORIGINS = ("introduced", "pre-existing")
+STATUSES = ("confirmed", "unconfirmed", basis.UNVERIFIABLE)
+NOT_FOUND = re.compile(r"\b(?:not found|no match(?:es)?|(?:could|can) ?not (?:be )?f(?:i|ou)nd|couldn'?t (?:be )?f(?:i|ou)nd|"
+                       r"found no|nowhere)\b", re.I)
+SAID = ("title", "issue", "why", "fix", "blocks_reason", "not_blocking_because")
 RANK = {"not assessed": 0, "eligible": 0, "unknown": 1, "held": 2}
 ANSWERS = ("met", "unmet", "unknown")
 MAX_TERMS, MAX_HITS = 5, 8
@@ -83,8 +91,57 @@ def _may_block(label: str, item: dict, asks: bool = True,
         return []
     return [f"{label}: {' and '.join(reasons)}, so it may hold this merge request. Retype it: an order between "
             "merge requests is a dependency in the round of the one that waits, an open fact that decides "
-            "correctness is a question with decides: true, a release or policy condition is a gate. If it truly "
+            "correctness is a finding with blocks: true, a release or policy condition is a gate. If it truly "
             "cannot hold this merge request, add \"override\": \"<the fact that shows it>\"."]
+
+
+def _severe(item: dict) -> bool:
+    return _text(item.get("severity")).capitalize() in STOPS
+
+
+def _finding(label: str, kind: str, item: dict) -> list[str]:
+    """What a defect or a question must say, and the two claims that need their reason."""
+    missing = [f for f in FIELDS if not _text(item.get(f))]
+    problems = []
+    if _text(item.get("severity")).capitalize() not in SEVERITIES:
+        missing.append("severity (" + "/".join(SEVERITIES) + ")")
+    for key, allowed in (("origin", ORIGINS), ("status", STATUSES)):
+        said = _text(item.get(key)).lower()
+        if said in allowed:
+            item[key] = said
+        else:
+            missing.append(f"{key} ({' or '.join(allowed)})")
+    if not isinstance(item.get("blocks"), bool):
+        missing.append("blocks (true if this must be fixed or answered before the merge)")
+    status, origin = item.get("status"), item.get("origin")
+    if status in STATUSES and (status == "confirmed") != (kind == "defect"):
+        problems.append(f"{label}: a confirmed finding is a defect; an unconfirmed or "
+                        f"\"{basis.UNVERIFIABLE}\" one is a question")
+    if kind == "question":
+        terms = item.get("search")
+        if not (isinstance(terms, list) and terms and all(_text(t) for t in terms)):
+            missing.append("search (the terms you searched the repository for; at most 5)")
+        elif len(terms) > MAX_TERMS:
+            problems.append(f"{label}: at most {MAX_TERMS} search terms")
+    line = item.get("line", item.get("old_line"))
+    if item.get("blocks") is True:
+        for key, what in (("blocks_reason", "who is harmed and how it is reached"), ("path", "where it fails")):
+            if not _text(item.get(key)):
+                missing.append(f"{key} ({what}; blocks is true)")
+        if status == "unconfirmed" and type(line) is not int:
+            missing.append("line (the failing path you traced in code you read; without one, blocks is false)")
+        if origin == "pre-existing" and not _text(item.get("worsens")):
+            missing.append("worsens (how this change makes the older problem worse; if it does not, blocks is false)")
+    elif item.get("blocks") is False and status == "confirmed" and origin == "introduced" and _severe(item) \
+            and not _text(item.get("blocks_reason")):
+        missing.append("blocks_reason (why a confirmed High or above defect this change introduces does not block)")
+    claims = " ".join(_text(item.get(f)) for f in ("title", "issue", "why"))
+    if (status == basis.UNVERIFIABLE or status == "unconfirmed" and NOT_FOUND.search(claims)) \
+            and not _text(item.get("searched_in")):
+        missing.append("searched_in (the repositories and folders you searched)")
+    if missing:
+        problems.append(f"{label}: needs {', '.join(missing)}")
+    return problems
 
 
 def lint(items: object, state: dict) -> list[str]:
@@ -100,27 +157,9 @@ def lint(items: object, state: dict) -> list[str]:
         kind, label = item.get("type"), _label(number, item)
         if kind == "note":
             kind = item["type"] = "advisory"
-        if kind == "defect":
-            missing = [f for f in FIELDS if not _text(item.get(f))]
-            if _text(item.get("severity")).capitalize() not in SEVERITIES:
-                missing.append("severity (" + "/".join(SEVERITIES) + ")")
-            if missing:
-                problems.append(f"{label}: needs {', '.join(missing)}")
-        elif kind == "question":
-            missing = [f for f in FIELDS if not _text(item.get(f))]
-            if not isinstance(item.get("decides"), bool):
-                missing.append("decides (true if the answer decides whether the changed code is right)")
-            terms = item.get("search")
-            if not (isinstance(terms, list) and terms and all(_text(t) for t in terms)):
-                missing.append("search (the terms you searched the repository for; at most 5)")
-            elif len(terms) > MAX_TERMS:
-                problems.append(f"{label}: at most {MAX_TERMS} search terms")
-            if item.get("decides") is False and not _text(item.get("not_blocking_because")):
-                missing.append("not_blocking_because (decides is false)")
-            if missing:
-                problems.append(f"{label}: needs {', '.join(missing)}")
-            elif item.get("decides") is False:
-                problems.extend(_may_block(label, item, asks=False))
+        if kind in ("defect", "question"):
+            found = _finding(label, kind, item)
+            problems.extend(found or ([] if basis.blocking(item) else _may_block(label, item, False, SAID)))
         elif kind == "dependency":
             if not _text(item.get("why")):
                 problems.append(f"{label}: needs why (the fact that sets the order)")
@@ -373,12 +412,35 @@ def _levels(holds: list, state: dict) -> tuple:
     return merge, delivery
 
 
+def split(findings: list) -> tuple[list, list, list]:
+    """The findings that hold the merge, the comments that do not, and what could not be checked."""
+    held = [i for i in findings if basis.blocking(i)]
+    unchecked = [i for i in findings if i.get("status") == basis.UNVERIFIABLE]
+    return held, [i for i in findings if not basis.blocking(i) and i not in unchecked], unchecked
+
+
+def verdict_label(result: dict) -> str:
+    """The verdict as written: an approval with findings that do not block says so."""
+    approve = result["code_verdict"] == "approve"
+    return "approve with comments" if approve and split(result["findings"])[1] else result["code_verdict"]
+
+
+def comment_line(item: dict, where: str) -> str:
+    """One finding that does not block, as the reader gets it."""
+    kind = _text(item.get("severity")).capitalize() + (" question" if item["type"] == "question" else "")
+    older = ", pre-existing" if item.get("origin") == "pre-existing" else ""
+    reason = _text(item.get("blocks_reason"))
+    return f"- {kind}{older}: {_text(item.get('title'))}{where}" + (f". Does not block: {reason}" if reason else "")
+
+
 def decide(state: dict, batch: dict, facts: dict) -> dict:
     """Code verdict, eligibility and holds, from typed items and facts only."""
     items = batch.get("items") or []
-    defects = [i for i in items if i["type"] == "defect"]
-    deciding = [i for i in items if i["type"] == "question" and i["decides"]]
-    if any(_text(i["severity"]).capitalize() in STOPS for i in defects):
+    findings = [i for i in items if i["type"] in ("defect", "question")]
+    held, _, unchecked = split(findings)
+    defects = [i for i in held if i["type"] == "defect"]
+    deciding = [i for i in held if i["type"] == "question"]
+    if any(_severe(i) for i in defects):
         verdict = "do not approve"
     elif defects or deciding:
         verdict = "changes required"
@@ -397,6 +459,8 @@ def decide(state: dict, batch: dict, facts: dict) -> dict:
     unread = [_text(u) for u in batch.get("unread") or [] if _text(u)]
     gaps = list(state.get("problems") or []) + unread
     gaps += [f"{snapshot.printable(path)} (cited as a requirement, not read)" for path in facts.get("unread") or []]
+    gaps += [f"\"{_text(i.get('title'))}\" is {basis.UNVERIFIABLE} and covers a stated requirement "
+             f"({_text(i['requirement'])})" for i in unchecked if _text(i.get("requirement"))]
     if verdict == "approve" and any(not g.startswith("approvals unavailable") for g in gaps):
         verdict = "incomplete"  # code that was not read cannot be approved
     if gaps:
@@ -425,7 +489,7 @@ def decide(state: dict, batch: dict, facts: dict) -> dict:
     return {
         "target": target, "head": (state.get("refs") or {}).get("head_sha", ""), "code_verdict": verdict,
         "merge": merge, "delivery": delivery, "holds": holds, "gates": gate_states,
-        "findings": [i for i in items if i["type"] in ("defect", "question")],
+        "findings": findings,
         "advisories": [i for i in items if i["type"] == "advisory"],
         "coverage": ("complete" if not gaps else "incomplete") + f" ({len(state.get('files') or [])} changed files)",
         "approve_allowed": verdict == "approve" and not review_holds and not gap,
@@ -461,7 +525,7 @@ def render(result: dict) -> str:
     ready = ("yes" if result["ready_to_merge"] else f"no ({'; '.join(waits)})" if waits or not result.get("gate_gap")
              else f"not established ({result['gate_gap']})")
     out = [f"RESULT {result['target']} at head {result['head']} (report this block as written)",
-           f"Code verdict: {result['code_verdict']}", f"Merge: {shown_level(result, 'merge')}",
+           f"Code verdict: {verdict_label(result)}", f"Merge: {shown_level(result, 'merge')}",
            f"Delivery: {shown_level(result, 'delivery')}", f"Ready to merge: {ready}",
            "Approval: " + ("allowed" if result["approve_allowed"]
                            else "not allowed (" + "; ".join(result["approve_blockers"]) + ")")]
@@ -469,14 +533,21 @@ def render(result: dict) -> str:
         out.append("Holds:")
         out.extend(f"- [{h['scope']}{'' if h['level'] == 'held' else ', ' + h['level']}] {h['title']}. "
                    f"Why: {h['why']} To clear: {h['clear']}" for h in result["holds"])
-    if result["findings"]:
+    held, comments, unchecked = split(result["findings"])
+    if held:
         out.append("Findings:")
-        for item in result["findings"]:
-            if item["type"] == "defect":
-                out.append(f"- {_text(item['severity']).capitalize()}: {_text(item['title'])}{_where(item)}")
-            else:
-                kind = "Question, decides correctness" if item["decides"] else "Question"
-                out.append(f"- {kind}: {_text(item['title'])}{_where(item)}")
+        for item in held:
+            kind = (_text(item['severity']).capitalize() if item["type"] == "defect"
+                    else "Question, decides correctness")
+            out.append(f"- {kind}: {_text(item['title'])}{_where(item)}")
+    if comments:
+        out.append("Comments, do not block:")
+        out.extend(comment_line(item, _where(item)) for item in comments)
+    if unchecked:
+        out.append("Not checked (not verifiable here):")
+        out.extend(f"- {_text(i['title'])}{_where(i)}. Searched in: {_text(i.get('searched_in'))}"
+                   + (f". Stated requirement: {_text(i['requirement'])}" if _text(i.get("requirement")) else "")
+                   for i in unchecked)
     if result["advisories"]:
         out.append("Not blocking:")
         out.extend(f"- {_text(i['title'])}. Does not block because: {_text(i['not_blocking_because'])}"
@@ -522,9 +593,9 @@ def _dropped(out: Path, state: dict, items: list) -> list:
         before = []
     items = [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
     present = {_text(i.get("title")) for i in items}
-    now = [_text(i.get("title")) for i in items
-           if i.get("type") in ("advisory", "note", "question") and i.get("decides") is not True
-           and _text(i.get("title")) and _may_block("", i)]
+    now = [_text(i.get("title")) for i in items if _text(i.get("title")) and (
+        i.get("type") in ("advisory", "note") and _may_block("", i)
+        or i.get("type") in ("defect", "question") and not basis.blocking(i) and _may_block("", i, False, SAID))]
     if now:
         try:
             path.write_text(json.dumps({"version": version, "titles": sorted(set(before) | set(now))}),
@@ -532,7 +603,7 @@ def _dropped(out: Path, state: dict, items: list) -> list:
         except OSError:
             pass
     return [f'"{title}" was refused as possibly blocking, and removing it does not settle it. Keep that title and '
-            "file it as a question with decides: true, a dependency or a gate, or as an advisory whose "
+            "file it as a finding with blocks: true, a dependency or a gate, or as an advisory whose "
             '"override" states the fact that settles it.' for title in before if title not in present]
 
 
@@ -650,8 +721,8 @@ def evaluate(rounds: list, connect, reread: bool = False) -> tuple:
         for entry, item in waiting:
             if facts["deps"].get(_mr(item["mr"], state)) == "merged":  # its hold is gone
                 found.append(f"relies_on \"{_text(entry.get('fact'))[:80]}\": {_mr(item['mr'], state)} is merged, so "
-                             "the fact can no longer wait for it. Quote what settles it, or raise a defect "
-                             "or a question with decides: true.")
+                             "the fact can no longer wait for it. Quote what settles it, or raise a finding "
+                             "with blocks: true.")
         shown.remember(out, [snapshot.search_key(state, t) for t, hits in facts["search"].items() if hits is not None])
         if found:
             problems.extend(f"{out}: {p}" for p in found)

@@ -335,10 +335,10 @@ def _review_policy(out: Path, command: str, named: str, files: list, read, ref: 
 
 def _named_documents(text: str, source: dict) -> list[str]:
     """Documents a policy names, as written and next to it: the rules it sends the reviewer to."""
-    from .sources import DOC
+    from .sources import NAMED
     folder = posixpath.dirname(source["path"]) if source["from"] == "target" else ""
     names = set()
-    for raw in DOC.findall(text):
+    for raw in NAMED.findall(text):
         name = re.sub(r"^(\./)+", "", raw)
         names.update(posixpath.normpath(p) for p in (name, posixpath.join(folder, name)))
     return sorted(n for n in names if not n.startswith("../") and n != source["path"])
@@ -359,7 +359,8 @@ def policy_moved(transport, state: dict, target: str) -> str:
     if read_hash(text or "") != then:
         return "the project policy changed after the snapshot"
     for name, was in ((state.get("policy_source") or {}).get("named") or {}).items():
-        if read_hash(read(name)) != was:
+        now = read_hash(read(name))
+        if now is None or now != was:  # unreadable both times is not unchanged
             return f"{printable(name)}, which the policy names, changed after the snapshot or could not be read"
     return ""
 
@@ -621,6 +622,55 @@ def _base_file(repo: str, base: str, name: str) -> str | None:
     return None if "\0" in text else text
 
 
+def _repositories(repo: str) -> dict:
+    """Git repositories under or beside the checkout, ignored ones included. Only their paths are looked at."""
+    try:
+        root = Path(_git(repo, "rev-parse", "--show-toplevel").strip()).resolve()
+    except (SnapshotError, OSError, subprocess.SubprocessError):
+        return {}
+    found, looked, todo = [], 0, [(root, 0)]
+    while todo and looked < MAX_FOLDERS:
+        folder, depth = todo.pop(0)
+        try:
+            children = sorted(p for p in folder.iterdir() if p.is_dir() and not p.is_symlink())
+        except OSError:
+            continue
+        for child in children:
+            looked += 1
+            if child.name in (".git", "node_modules"):
+                continue
+            if (child / ".git").exists():
+                found.append(child.relative_to(root).as_posix())
+            elif depth < 2:
+                todo.append((child, depth + 1))
+    complete = not todo and looked < MAX_FOLDERS
+    try:
+        found += [f"../{p.name}" for p in sorted(root.parent.iterdir())[:MAX_FOLDERS]
+                  if p != root and p.is_dir() and (p / ".git").exists()]
+    except OSError:
+        complete = False
+    return {"root": str(root), "paths": found[:MAX_REPOSITORIES],
+            "complete": complete and len(found) <= MAX_REPOSITORIES}
+
+
+MAX_FOLDERS, MAX_REPOSITORIES = 3000, 40
+
+
+def record_repositories(out: Path, repo: str) -> None:
+    _json(Path(out) / "repositories.json", dict(_repositories(repo), schema_version=RECORDS))
+
+
+def repositories_item(out: Path) -> str:
+    """The evidence index: other code that may hold what the change relies on."""
+    near = record_file(Path(out) / "repositories.json") or {}
+    if not near.get("paths"):
+        return ""
+    return (f"Git repositories under or beside the checkout {printable(near['root'])}, ignored ones included, "
+            "not searched by this script" + ("" if near["complete"] else " (this list is not complete)") + ": "
+            + ", ".join(map(printable, near["paths"]))
+            + '. A "not found" claim names where it searched, in "searched_in".')
+
+
 def fetch_local(repo: str, base: str, head: str | None, out: Path, policy_path: str = "") -> dict | None:
     """Snapshot base...head, or base against the working tree when head is None."""
     if base.startswith("-") or (head or "").startswith("-"):
@@ -788,6 +838,8 @@ def index(out: Path, full: bool = False) -> list[str]:
     items.extend(_file_line(f) for f in state["files"])
     from . import sources
     items.extend(sources.index_items(out))
+    if repositories_item(out):
+        items.append(repositories_item(out))
     human = [t for t in state["threads"] if not t["system"]]
     open_ = [t for t in human if t["resolvable"] and not t["resolved"]]
     items.append(f"Discussions: {len(human)} human ({len(open_)} unresolved), "
@@ -977,6 +1029,8 @@ def file_item(out: Path, path: str, ref: str, transport: Transport | None, proje
                                          if f["path"] == path and f["kind"] != "deleted"]
     elif side:
         keys = [text_key(path, text, side)]
+    if not side and not project and ref == (state.get("mr") or {}).get("target_branch"):
+        keys = [text_key(path, text)]  # a cited requirement is also read as the target branch has it
     item = keyed(f"### {printable(path)} at {ref}\n{numbered}", *keys)
     if keys:
         item.numbers = _file_numbers(keys[0], text)

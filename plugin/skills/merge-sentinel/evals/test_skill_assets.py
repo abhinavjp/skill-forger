@@ -102,7 +102,7 @@ class SkillAssetTests(unittest.TestCase):
     def test_results_are_computed_from_typed_items(self) -> None:
         content = (ROOT / "SKILL.md").read_text(encoding="utf-8")
         for phrase in ("scripts/verdict.py --input review.json", "every review", '"type": "defect"',
-                       '"type": "question", "decides"', '"type": "dependency"', '"type": "gate"', '"basis"',
+                       '"type": "question", "status": "unconfirmed"', '"blocks": true', '"type": "dependency"', '"type": "gate"', '"basis"',
                        '"not_blocking_because"', "Report its block as written"):
             self.assertIn(phrase, content)
 
@@ -121,12 +121,13 @@ class SkillAssetTests(unittest.TestCase):
             self.assertIn(phrase, skill)
         self.assertIn("the full `file` and `search` commands", skill)
         for phrase in ("in parallel: Discovery and Severity.", "never run the code under review", "changed files",
-                       "JSON answer format", "whatever the severity, and always if it would be High or above",
+                       "JSON answer format", "true only if it must be fixed or answered before this merge",
                        '"hits_checked"', "counted from 1"):
             self.assertIn(phrase, skill)
         brief = self.read_reference("review-brief.md")
         self.assertIn("never changes the verdict", brief)
-        self.assertIn("Severity goes into the item, never `blocks_merge` or `blocks`", skill)
+        self.assertIn("Only `blocks` holds; the rest are comments.", skill)
+        self.assertNotIn("any defect means", (skill + brief).lower())
         self.assertNotIn("follow-ups open", skill)
         for phrase in ("never limits what you may investigate", "one per failure mode", "drop only what the code disproves",
                        "deciding question", "**Blocker, Critical**: lost or wrong data", "**High**: the same harms",

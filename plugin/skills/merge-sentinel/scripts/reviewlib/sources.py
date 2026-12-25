@@ -21,6 +21,28 @@ MR_URL = re.compile(r"https?://([\w.:-]+)/([\w./-]+?)/(?:-/)?merge_requests/(\d+
 MR_REF = re.compile(r"(?<![\w/.-])((?:[\w.-]+(?:/[\w.-]+)+)?)!(\d+)\b")
 DOC = re.compile(r"(?<![\w/.\\-])((?:\.{1,2}/)?(?:[\w.-]+/)*[\w.-]+\.(?:md|markdown|rst|adoc|txt))(?![\w/-])", re.I)
 SKIP = re.compile(r"(?:^|/)(?:readme|changelog|license|licence|contributing|code_of_conduct|notice)[^/]*$", re.I)
+# What a policy names is its rules, whatever they are written in.
+NAMED = re.compile(DOC.pattern.replace("|txt)", "|txt|ya?ml|json|toml|ini|cfg|conf|xml|csv|proto|graphql|sql)"), re.I)
+LINK = re.compile(r"https?://([\w.:-]+)/([\w./-]+?)/-/(?:blob|raw)/([^\s)\]>\"'`?#]+)")
+REQUIRED = {"description", "commit messages", "a discussion"}  # where requirements are stated
+
+
+def _linked(text: str, state: dict) -> tuple[list[str], list[str]]:
+    """Paths of the documents a text links to in this project, and the links to documents elsewhere."""
+    here, elsewhere = [], []
+    mr = state["mr"]
+    refs = (mr.get("target_branch"), mr.get("source_branch"), state["refs"]["head_sha"], state["refs"]["base_sha"])
+    for found in LINK.finditer(text):
+        rest = urllib.parse.unquote(found[3]).rstrip(".,;:")
+        if "/" not in rest or not DOC.fullmatch(rest.rsplit("/", 1)[1]):
+            continue
+        if found[1].lower() != state["host"].lower() or found[2].lower() != state["project"].lower():
+            elsewhere.append(found[0].rstrip(".,;:"))
+            continue
+        # a branch name may hold a slash, so the known refs are tried before the first part
+        ref = next((r for r in refs if r and rest.startswith(r + "/")), rest.split("/", 1)[0])
+        here.append(rest[len(ref) + 1:])
+    return here, elsewhere
 
 
 def _candidates(text: str) -> list[str]:
@@ -71,15 +93,21 @@ def collect(out: Path, transport) -> None:
     """Write sources.json: cited documents, which fit in the index, and their open lines."""
     state = snapshot.load(out)
     citing: dict[str, list[str]] = {}
+    elsewhere: list[str] = []
 
     def cite(text: str, where: str, base: str = "") -> None:
         for raw in _candidates(text):
-            names = [raw.lstrip("./")] if not raw.startswith("..") else []
+            names = [re.sub(r"^(\./)+", "", raw)] if not raw.startswith("..") else []
             if base and "/" in base:  # next to the citing file
                 names.append(posixpath.normpath(posixpath.join(base.rsplit("/", 1)[0], raw)))
             for name in names:
                 if name and not SKIP.search(name) or (where == "description" and name):
                     citing.setdefault(name, []).append(where)
+        if state["mode"] == "gitlab":
+            here, away = _linked(text, state)
+            elsewhere.extend(away)
+            for name in here:
+                citing.setdefault(name, []).append(where)
 
     if state["mode"] == "gitlab":
         cite(state["description"] + "\n" + state["mr"]["title"], "description")
@@ -100,26 +128,41 @@ def collect(out: Path, transport) -> None:
             if text:
                 cite(text, entry["path"], entry["path"])
     refs = _open_references(state, transport)
-    sources, used, notes, absent = [], 0, [], []
+    sources, used, notes, absent, watch = [], 0, [], [], []
     target = (state["mr"].get("target_branch") if state["mode"] == "gitlab" and transport else "") or ""
+
+    def add(path: str, where: list, text: str | None, **extra) -> None:
+        nonlocal used
+        inline = bool(text) and len(text) <= INLINE_EACH and used + len(text) <= INLINE_TOTAL
+        used += len(text) if inline else 0
+        sources.append(dict({"id": f"S{len(sources) + 1}", "path": path, "cited_by": sorted(set(where))[:3],
+                             "chars": len(text or ""), "key": snapshot.text_key(path, text) if text else "",
+                             "inline": inline}, **extra))
+
     for path, where in citing.items():
-        if path in changed or path.startswith("../"):
+        if path.startswith("../"):
+            continue
+        required = bool(target and REQUIRED & set(where))  # requirement text: watched on the target branch
+        if required and len(watch) == MAX_REFS:
+            required = False
+            notes.append(f"More than {MAX_REFS} cited documents: {snapshot.printable(path)} is not watched.")
+        there = snapshot._raw_file(transport, state["project"], path, target) if required else ""
+        if required:
+            watch.append({"path": path, "target": snapshot.read_hash(there)})
+        if path in changed:
             continue
         text = _head_text(out, path, transport)
-        if not text:
-            if text is None:
-                sources.append({"id": f"S{len(sources) + 1}", "path": path, "cited_by": sorted(set(where))[:3],
-                                "chars": 0, "key": "", "inline": False})
-            elif {"description", "commit messages", "a discussion"} & set(where):
-                absent.append(path)
-            continue
-        number = len(sources) + 1
-        inline = len(text) <= INLINE_EACH and used + len(text) <= INLINE_TOTAL
-        used += len(text) if inline else 0
-        sources.append({"id": f"S{number}", "path": path, "cited_by": sorted(set(where))[:3], "chars": len(text),
-                        "key": snapshot.text_key(path, text), "inline": inline})
-        if target and {"description", "commit messages", "a discussion"} & set(where):  # requirement text
-            sources[-1]["target"] = snapshot.read_hash(snapshot._raw_file(transport, state["project"], path, target))
+        if text is None or text:
+            add(path, where, text)
+        elif REQUIRED & set(where):
+            absent.append(path)
+        if there and there != text:  # the target says something the reviewer was not shown
+            add(path, where, there, ref=target, copy=there if len(there) <= INLINE_EACH else "")
+        elif text and required and there == "":
+            notes.append(f"{snapshot.printable(path)}, which the change cites, is not on the target branch {target}.")
+    if elsewhere:
+        notes.append("Linked documents of another project or host, not read or watched by this script: "
+                     + " ".join(map(snapshot.printable, sorted(set(elsewhere))[:8])))
     if absent:
         notes.append("Cited, but not in the repository at head: " + ", ".join(absent[:8])
                      + (f" and {len(absent) - 8} more" if len(absent) > 8 else ""))
@@ -127,14 +170,14 @@ def collect(out: Path, transport) -> None:
     if whole < present:
         notes.append(f"Citations were looked for in every diff, but in the whole text of only {whole} of {present} "
                      "changed files.")
-    save(out, sources, refs, notes)
+    save(out, sources, refs, notes, watch)
 
 
-def save(out: Path, sources: list, refs: list, notes: list = ()) -> None:
+def save(out: Path, sources: list, refs: list, notes: list = (), watch: list = ()) -> None:
     """Without this file no result is given, so a failed write is an error."""
     atomic_write_json(Path(out) / "sources.json",
                       {"schema_version": snapshot.RECORDS, "sources": sources, "refs": refs,
-                       "notes": list(notes)})
+                       "notes": list(notes), "watch": list(watch)})
 
 
 def _stored(out: Path, name: str) -> list:
@@ -143,9 +186,9 @@ def _stored(out: Path, name: str) -> list:
 
 def moved(out: Path, state: dict, transport, target: str) -> str:
     """Why a cited requirement may say something else on the target branch than it did at take, or ""."""
-    for source in load(out):
-        if "target" in source and source["target"] != snapshot.read_hash(
-                snapshot._raw_file(transport, state["project"], source["path"], target)):
+    for source in _stored(out, "watch"):
+        now = snapshot.read_hash(snapshot._raw_file(transport, state["project"], source["path"], target))
+        if now is None or now != source["target"]:
             return (f"{snapshot.printable(source['path'])}, which the change cites, changed on the target branch "
                     "after the snapshot or could not be read")
     return ""
@@ -180,14 +223,19 @@ def index_items(out: Path) -> list[str]:
     for s in sources:
         name, cited = snapshot.printable(s["path"]), snapshot.printable(", ".join(s["cited_by"]))
         label = f"{s['id']} {name} (cited by {cited}, {s['chars']} chars)"
+        ref, at = s.get("ref"), ""
+        if ref:
+            label = (f"{s['id']} {name} on {snapshot.printable(ref)}, which differs from head (cited by {cited}, "
+                     f"{s['chars']} chars)")
+            at = f" --ref {snapshot.quoted_path(ref)}"
         if not s["key"]:
             items.append(f"--- {s['id']} {name} (cited by {cited}): COULD NOT BE READ")
         elif s["inline"]:
-            text = snapshot.file_text(out, s["path"], "head", None)
+            text = s["copy"] if ref else snapshot.file_text(out, s["path"], "head", None)
             item = snapshot.keyed(f"--- {label}\n{text.rstrip()}", snapshot.text_key(s["path"], text))
             item.numbers = snapshot._file_numbers(item.keys[0], text.rstrip())
             items.append(item)
         else:
-            state = "read" if s["key"] in keys else f"not shown: read it with: snapshot.py file {snapshot.quoted(out)} {snapshot.quoted_path(s['path'])}"
+            state = "read" if s["key"] in keys else f"not shown: read it with: snapshot.py file {snapshot.quoted(out)} {snapshot.quoted_path(s['path'])}{at}"
             items.append(f"--- {label}: {state}")
     return items

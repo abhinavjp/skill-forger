@@ -270,14 +270,14 @@ class OpenThreads(ts.Base):
         lines, status = self.approve(fake, {"kind": "approve"})
         self.assertEqual((status, len(self.approvals(fake))), (0, 1), lines)
 
-    def test_a_thread_this_batch_opens_holds_its_approval(self):
+    def test_a_finding_that_does_not_block_opens_no_thread(self):
         fake = ts.Fake()
-        asked = {"type": "question", "decides": False, "not_blocking_because": "either value works", "search": ["limit"],
-                 "title": "Why five?", "issue": "i",
+        asked = {"type": "question", "severity": "Low", "origin": "introduced", "status": "unconfirmed",
+                 "blocks": False, "search": ["limit"], "title": "Why five?", "issue": "i",
                  "why": "w", "fix": "say why", "path": "src/f0.py", "line": 2}
-        lines, status = self.approve(fake, {"kind": "inline-discussion", "item": 1}, {"kind": "approve"},
-                                     items=[asked])
-        self.assertEqual((status, self.approvals(fake)), (2, []), lines)
+        with self.assertRaisesRegex(ValidationError, "does not block"):
+            self.approve(fake, {"kind": "inline-discussion", "item": 1}, {"kind": "approve"}, items=[asked])
+        self.assertEqual(fake.writes, [])
 
     def test_a_thread_opened_while_the_batch_runs_holds_the_approval(self):
         fake = ts.Fake()
@@ -304,13 +304,12 @@ class OpenThreads(ts.Base):
                     lines, status = self.approve(fake, {"kind": "approve"})
                     self.assertEqual((status, len(self.approvals(fake))), (0, 1), lines)
 
-    def test_only_a_finding_already_raised_word_for_word_is_exempt_from_the_hold(self):
-        asked = {"type": "question", "decides": False, "not_blocking_because": "either value works",
-                 "search": ["limit"], "title": "Retry never stops", "issue": "i", "why": "w", "fix": "say why",
-                 "path": "src/f0.py", "line": 2}
-        operations = ({"kind": "inline-discussion", "item": 1}, {"kind": "top-level-note", "summary": True},
-                      {"kind": "approve"})
-        fake = ts.Fake(notes=[ours(resolved=True)])  # the same title, but not the same finding
+    def test_an_open_thread_of_ours_holds_the_approval_of_a_later_comment(self):
+        asked = {"type": "question", "severity": "Low", "origin": "introduced", "status": "unconfirmed",
+                 "blocks": False, "search": ["limit"], "title": "Retry never stops", "issue": "i", "why": "w",
+                 "fix": "say why", "path": "src/f0.py", "line": 2}
+        operations = ({"kind": "top-level-note", "summary": True}, {"kind": "approve"})
+        fake = ts.Fake(notes=[ours()])  # raised in an earlier round and still open
         lines, status = self.approve(fake, *operations, items=[asked])
         self.assertEqual((status, self.approvals(fake)), (2, []), lines)
         summaries = [body["body"] for path, body in fake.writes if path.endswith("/notes")]
@@ -483,6 +482,175 @@ class Resolve(ts.Base):
         self.refused(fake, "src/f0.py:9", "line 9", "not new since")
         self.refused(fake, "src/f0.py:9", "LINE 9", "not new since")
         self.closed(fake, "src/f0.py:9", "9  # noqa")
+
+
+class Watched(MidBatch):
+    """What an approval rests on is watched up to the write, and what only holds it does not stop findings."""
+
+    def cited(self, description, raw):
+        self.fake.info["description"] = description
+        self.fake.raw.update(raw)
+        self.take(self.fake)
+        sources.collect(self.out, self.fake)
+
+    def seen(self):
+        self.show(self.out)
+        return "\n".join(snapshot.index(self.out))
+
+    def approval_held(self, why, written=2):
+        lines, status = self.run_batch()
+        text = "\n".join(lines)
+        self.assertEqual(len(self.fake.writes), written, text)
+        self.assertNotIn("confirmed approve", text)
+        self.assertIn(why, text)
+        return text
+
+    def approved(self):
+        lines, status = self.run_batch()
+        self.assertEqual((status, len(self.fake.writes)), (0, 3), lines)
+        return "\n".join(lines)
+
+    def arrives(self, author, body, written=1):
+        after(self.fake, written, lambda: self.fake.discussions.append(
+            {"id": "n1", "notes": [{"id": 9, "body": body, "author": {"username": author}}]}))
+
+    def test_a_description_edited_while_the_discussions_are_read_stops_the_approval(self):
+        real = self.fake.request
+
+        def request(method, path, params=None, body=None):
+            data = real(method, path, params, body)
+            if method == "GET" and path.endswith("/discussions") and len(self.fake.writes) == 2:
+                self.fake.info["description"] = "Must also keep an audit record."
+            return data
+
+        self.fake.request = request
+        self.stopped(2, "the description changed")
+
+    def test_a_linked_document_is_read_and_watched(self):
+        link = "Implements https://gitlab.test/group/app/-/blob/main/docs/spec.md"
+        self.cited(link, {("docs/spec.md", HEAD): b"Retry 3.\n", ("docs/spec.md", "main"): b"Retry 3.\n"})
+        self.assertIn("Retry 3.", self.seen())
+        after(self.fake, 1, lambda: self.fake.raw.update({("docs/spec.md", "main"): b"Retry 3 and audit.\n"}))
+        self.stopped(1, "docs/spec.md, which the change cites")
+
+    def test_a_cited_document_added_to_the_target_after_the_snapshot_stops_the_writes(self):
+        self.cited("Implements docs/spec.md", {})
+        self.seen()
+        after(self.fake, 1, lambda: self.fake.raw.update({("docs/spec.md", "main"): b"Audit it.\n"}))
+        self.stopped(1, "docs/spec.md, which the change cites")
+
+    def test_a_target_copy_the_head_does_not_have_is_shown_before_approval(self):
+        for raw in ({("docs/spec.md", "main"): b"Audit it.\n"},
+                    {("docs/spec.md", HEAD): b"Retry 3.\n", ("docs/spec.md", "main"): b"Audit it.\n"}):
+            with self.subTest(at_head=len(raw) > 1):
+                self.setUp()
+                self.cited("Implements docs/spec.md", raw)
+                self.assertIn("docs/spec.md", sources.unread(self.out))
+                text = self.seen()
+                self.assertIn("on main, which differs from head", text)
+                self.assertIn("Audit it.", text)
+                self.assertEqual(sources.unread(self.out), [])
+
+    def test_a_long_target_copy_counts_once_read_at_the_target(self):
+        long = ("Audit it. " * 500).encode()
+        self.cited("Implements docs/spec.md", {("docs/spec.md", "main"): long})
+        self.assertIn("--ref main", self.seen())
+        self.assertEqual(sources.unread(self.out), ["docs/spec.md"])
+        item = snapshot.file_item(self.out, "docs/spec.md", "main", self.fake)
+        shown.remember(self.out, list(item.keys))
+        self.assertEqual(sources.unread(self.out), [])
+
+    def test_documents_cited_in_commits_and_discussions_are_watched(self):
+        real = self.fake.request
+
+        def request(method, path, params=None, body=None):
+            if path.endswith("/commits") and int((params or {}).get("page", 1)) == 1:
+                return json.dumps([{"id": "d" * 40, "title": "As docs/by-commit.md says"}]).encode()
+            return real(method, path, params, body)
+
+        for name in ("docs/by-commit.md", "docs/by-thread.md"):
+            with self.subTest(name=name):
+                self.setUp()
+                real = self.fake.request
+                self.fake.request = request
+                self.fake.discussions[0]["notes"][0]["body"] = "Please follow docs/by-thread.md."
+                self.cited("plain", {(name, HEAD): b"a\n", (name, "main"): b"a\n"})
+                self.seen()
+                after(self.fake, 1, lambda: self.fake.raw.update({(name, "main"): b"b\n"}))
+                self.stopped(1, f"{name}, which the change cites")
+
+    def policy_names(self, text, raw):
+        self.fake.raw.update(dict({POLICY: text}, **{}))
+        self.fake.raw.update(raw)
+        self.take(self.fake)
+
+    def test_a_yaml_file_the_policy_names_is_watched(self):
+        self.policy_names(b"## Sources\n- Follow docs/rules.yml\n", {("docs/rules.yml", "main"): b"a: 1\n"})
+        after(self.fake, 1, lambda: self.fake.raw.update({("docs/rules.yml", "main"): b"a: 2\n"}))
+        self.stopped(1, "docs/rules.yml, which the policy names")
+
+    def test_a_document_the_policy_names_beside_itself_is_watched(self):
+        name = (".merge-sentinel/rules.md", "main")
+        self.policy_names(b"## Sources\n- Follow rules.md\n", {name: b"a\n"})
+        after(self.fake, 1, lambda: self.fake.raw.update({name: b"b\n"}))
+        self.stopped(1, ".merge-sentinel/rules.md, which the policy names")
+
+    def test_a_named_document_unreadable_at_take_and_at_publish_stops(self):
+        self.policy_names(b"## Sources\n- Follow docs/rules.md\n", {("docs/rules.md", "main"): b"a\0b"})
+        with self.assertRaisesRegex(Exception, "docs/rules.md, which the policy names.*could not be read"):
+            self.run_batch()
+        self.assertEqual(self.fake.writes, [])
+
+    def test_a_comment_of_the_reviewers_own_account_holds_the_approval(self):
+        self.arrives("reviewer", "Do not approve: it must also audit.")
+        self.approval_held("a comment or thread changed")
+
+    def test_a_note_this_tool_signed_does_not_hold_it(self):
+        self.arrives("reviewer", "Noted.\n\n— Merge Sentinel · evidence-led review · head " + "c" * 8)
+        self.approved()
+
+    def test_the_hold_names_the_new_note(self):
+        self.arrives("project_1_bot", "Coverage 81%")
+        self.approval_held("project_1_bot")
+
+    def gated(self, then):
+        self.fake.raw[POLICY] = b"## Merge gates\n- The pipeline is green\n"
+        self.fake.info["head_pipeline"] = {"id": 3, "status": then, "sha": HEAD}
+        gate = self.take(self.fake)["gates"][0]["id"]
+        after(self.fake, 2, lambda: self.fake.info.update(head_pipeline={"id": 3, "status": "failed", "sha": HEAD}))
+        return self.send(self.fake, *BATCH, items=[], relies_on=[],
+                         gates={gate: {"state": "met", "basis": "pipeline success"}})
+
+    def test_a_pipeline_that_fails_after_the_snapshot_holds_a_gated_approval(self):
+        for then in ("running", "success"):
+            with self.subTest(then=then):
+                self.setUp()
+                lines, status = self.gated(then)
+                self.assertEqual(len(self.fake.writes), 2, lines)
+                self.assertIn("the pipeline a merge gate may rest on", "\n".join(lines))
+
+    def test_without_a_merge_gate_the_pipeline_holds_nothing(self):
+        self.fake.info["head_pipeline"] = {"id": 3, "status": "success", "sha": HEAD}
+        self.take(self.fake)
+        after(self.fake, 2, lambda: self.fake.info.update(head_pipeline={"id": 3, "status": "failed", "sha": HEAD}))
+        self.approved()
+
+    def test_ticking_a_checkbox_holds_only_the_approval(self):
+        self.fake.info["description"] = "- [ ] tested\n1. [x] documented"
+        self.take(self.fake)
+        after(self.fake, 1, lambda: self.fake.info.update(description="- [x] tested\n1. [ ] documented"))
+        self.approval_held("a checkbox in the description was ticked or cleared")
+
+    def test_other_words_of_a_checklist_still_stop_every_write(self):
+        self.fake.info["description"] = "- [ ] tested"
+        self.take(self.fake)
+        after(self.fake, 1, lambda: self.fake.info.update(description="- [x] tested and audited"))
+        self.stopped(1, "the description changed")
+
+    def test_no_tracker_is_named_without_an_approval(self):
+        lines, status = self.send(self.fake, *BATCH[:2], items=[], relies_on=[])
+        self.assertEqual(status, 0, lines)
+        self.assertNotIn("Not read or rechecked", "\n".join(lines))
 
 
 if __name__ == "__main__":

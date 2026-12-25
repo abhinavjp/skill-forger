@@ -12,8 +12,8 @@
 - **Fixes are checked before they are proposed** against other callers,
   consumers and local conventions.
 - **Less noise.** Passes are given the requirements and recorded decisions.
-  One unread source is one question, a missing test or screenshot is advisory,
-  and severity follows ordinary use. The review brief traces each requirement,
+  An unread source alone is not a finding, a missing test or screenshot is
+  advisory, and severity follows ordinary use. The review brief traces each requirement,
   checks callers and screen states, and refutes before keeping a finding.
   Merges, issue updates and messages have
   their own short rule in `references/publication.md`.
@@ -25,13 +25,24 @@
 - **The script computes the result.** Items are typed, `verdict.py` and
   `publish.py` derive the verdict, holds and approval permission, and a
   suggestion that would hold the change is refused.
+- **Only blocking findings block.** Each finding carries severity, origin,
+  status, `blocks` and why. A confirmed blocker means changes required, an
+  unconfirmed one (failing path traced) is a deciding question, the rest are
+  comments ("approve with comments"). "Not verifiable here" never blocks; it is
+  listed as not checked, and makes the review incomplete when it covers a stated
+  requirement. A confirmed introduced High or above marked non-blocking needs a
+  reason. The snapshot lists git repositories nested under or beside the
+  checkout, and unverifiable or "not found" claims say where they searched.
 - **Writes and approval held to what is still true.** `publish.py` reads the
   head, target, title, description, policy, the documents the policy names,
   cited requirement documents on the target branch and the grant again before
   every write, and stops what they no longer cover ("NOT SENT", "STOPPED: N
-  written, M not sent"). Approval also waits for this reviewer's own threads, a
-  mergeable, non-draft request, others' comments as the review read them,
-  unchanged labels and, under a merge gate, a pipeline still passing. It says
+  written, M not sent"). Linked blob documents, documents absent at head and a
+  target copy that differs from head are watched and shown; an unreadable named
+  document stops. Approval also waits for this reviewer's own threads, a
+  mergeable, non-draft request, notes as the review read them (this account's
+  included unless the tool signed them), unchanged labels and checkboxes and,
+  under a merge gate, a pipeline not turned from passing. It says
   which grant conditions were only declared and which issues were not read. A thread closes only on words
   shown to be newer than it: unsigned threads at the current head, unpositioned
   threads and moved flagged lines get a reply instead. Only "settled" counts as

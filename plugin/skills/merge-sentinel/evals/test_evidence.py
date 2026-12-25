@@ -281,7 +281,9 @@ class Printed(Command):
         self.fake.request = lambda method, path, params=None, body=None: (
             json.dumps(hit).encode() if path.endswith("/search") else real(method, path, params, body))
         ask = {"type": "question", "title": "Which unit?", "issue": "Unclear.", "why": "It decides.", "fix": "Say so.",
-               "decides": True, "search": ["AMOUNT"], "hits_checked": "It names no unit."}
+               "severity": "High", "origin": "introduced", "status": "unconfirmed", "blocks": True,
+               "blocks_reason": "Customers are charged.", "path": "src/x.py", "line": 1,
+               "search": ["AMOUNT"], "hits_checked": "It names no unit."}
         self.run_cli("search", self.out, "AMOUNT")
         self.assertEqual(self.judge(items=[ask])[1], "")
         self.fake.head = "c" * 40

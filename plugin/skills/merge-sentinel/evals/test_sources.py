@@ -4,7 +4,9 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -20,7 +22,8 @@ from test_snapshot import HEAD, Base, Fake  # noqa: E402
 
 DOC = "# Fees\n\nThe fee is 64.\nWhether late sign-ups pay less is a cabinet decision. Cabinet has not decided it.\n"
 DEFECT = {"type": "defect", "severity": "High", "title": "Settles an open fee", "path": "src/f0.py", "line": 3,
-          "issue": "It halves the fee.", "why": "Nobody approved that fee.", "fix": "Wait for the decision."}
+          "issue": "It halves the fee.", "why": "Nobody approved that fee.", "fix": "Wait for the decision.",
+          "origin": "introduced", "status": "confirmed", "blocks": True, "blocks_reason": "Members pay the wrong fee."}
 ADVISORY = {"type": "advisory", "title": "Name is vague", "not_blocking_because": "Behaviour is right."}
 
 
@@ -212,6 +215,47 @@ class Evidence(Base):
                      "The approved list is read from config."):
             self.assertEqual(publish.contradiction(text, held), "", text)
         self.assertEqual(publish.contradiction("Ready to merge.", {"ready_to_merge": True}), "")
+
+
+class Cited(Base):
+    def test_a_dot_folder_keeps_its_dot(self):
+        fake = DocFake("Per ./.github/spec.md the fee changes.")
+        fake.raw[(".github/spec.md", HEAD)] = DOC.encode()
+        self.take(fake)
+        sources.collect(self.out, fake)
+        self.assertEqual([s["path"] for s in sources.load(self.out)], [".github/spec.md"])
+
+    def test_a_link_to_a_document_elsewhere_is_said_not_to_be_watched(self):
+        fake = DocFake("See https://gitlab.test/other/app/-/blob/main/docs/spec.md")
+        self.take(fake)
+        sources.collect(self.out, fake)
+        self.assertEqual(sources.load(self.out), [])
+        self.assertIn("not read or watched by this script: https://gitlab.test/other/app/-/blob/main/docs/spec.md",
+                      "\n".join(snapshot.index(self.out)))
+
+
+class NearbyRepositories(unittest.TestCase):
+    def test_nested_ignored_and_sibling_repositories_are_listed_by_path_only(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "app"
+            for folder in (root, root / "ignored" / "lib", Path(temp) / "shared"):
+                folder.mkdir(parents=True)
+                subprocess.run(["git", "init", "-q", str(folder)], check=True, capture_output=True)
+            (root / "plain").mkdir()
+            (Path(temp) / "notes").mkdir()
+            (root / ".gitignore").write_text("ignored/\n", encoding="utf-8")
+            (root / "ignored" / "lib" / "secret.txt").write_text("never read", encoding="utf-8")
+            out = Path(temp) / "snap"
+            out.mkdir()
+            snapshot.record_repositories(out, str(root / "plain"))
+            found = snapshot.record_file(out / "repositories.json")
+            self.assertEqual((found["paths"], found["complete"]), (["ignored/lib", "../shared"], True))
+            line = snapshot.repositories_item(out)
+            self.assertIn("ignored/lib, ../shared", line)
+            self.assertIn("searched_in", line)
+            self.assertNotIn("secret", line)
+            snapshot.record_repositories(out, str(Path(temp) / "notes"))  # not a checkout: nothing to claim
+            self.assertEqual(snapshot.repositories_item(out), "")
 
 
 if __name__ == "__main__":

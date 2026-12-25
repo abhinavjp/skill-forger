@@ -2,7 +2,13 @@
 
 ## Failures and uncertainty
 
-`publish.py` reports each operation. `failed` did not happen: fix the cause and run the same command again. `UNCERTAIN` may have happened: run the same command again; it reads the remote first and sends only what is absent. `skipped` is already there. Head, target, title, description, the policy, the documents it names and the cited requirement documents on the target branch are read again before every write: any of them changed or unreadable stops it and the rest (snapshot again and review what moved). One landing between that read and the write cannot be stopped. A grant revoked meanwhile covers no later write. `approve` also waits for this reviewer's own threads; for a mergeable, open, non-draft request; for comments of others that are no newer, edited, removed or reopened than the snapshot read; for unchanged labels; and, under a merge gate, for a pipeline that passed still passing. No script checks `conditions_met` or reads an issue or outside tracker: say what the approval took from them. Report what was and was not published.
+`publish.py` reports each operation. `failed` did not happen: fix the cause and run the same command again. `UNCERTAIN` may have happened: run the same command again; it reads the remote first and sends only what is absent. `skipped` is already there. Head, target, title, description, the policy, the documents it names and the cited requirement documents on the target branch are read again before every write: any of them changed or unreadable stops it and the rest (snapshot again and review what moved). The merge request is read last; a change landing between that read and the write cannot be stopped. A grant revoked meanwhile covers no later write.
+
+`approve` also waits for this reviewer's own threads; for a mergeable, open, non-draft request; for no note written, edited, removed or reopened since the snapshot read the discussions, this account's included unless this tool marked or signed it (the hold names the authors); for unchanged labels and description checkboxes (a tick holds only the approval); and, under a merge gate, for a pipeline that succeeds or is as the snapshot saw it.
+
+Cited documents are those the description, commit messages and discussions name by path or by a blob link into this project, up to a cap the snapshot reports when passed. Where the target branch's copy differs from head, it is shown or must be read before approval. A linked document of another project or host is named as not watched. No script checks `conditions_met` or reads an issue or outside tracker: say what the approval took from them. Report what was and was not published.
+
+A finding with `blocks: false` goes in the summary note, never a thread.
 
 ## Writing through a connector
 

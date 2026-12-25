@@ -296,7 +296,8 @@ class Run:
                 "title": title or f"Rule at line {line} ignores a missing key [{self.tag}]",
                 "issue": f"The invented rule at line {line} reads a key that may be absent.",
                 "why": "Invented reason used only by the live publish test.",
-                "fix": "Invented fix: check the key first.", "path": CODE, "line": line}
+                "fix": "Invented fix: check the key first.", "path": CODE, "line": line, "origin": "introduced",
+                "status": "confirmed", "blocks": True, "blocks_reason": "Invented reason: the live test holds."}
 
     @staticmethod
     def grant(*operations: str) -> dict:

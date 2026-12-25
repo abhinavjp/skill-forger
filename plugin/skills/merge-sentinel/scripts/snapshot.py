@@ -110,6 +110,7 @@ def main(argv: list[str] | None = None) -> int:
             for out, _ in targets:
                 usages.collect(out, None if args.local else transport)
                 sources.collect(out, None if args.local else transport)
+                snapshot.record_repositories(out, args.repo)
             for out, _ in targets:
                 snapshot.finish(out)
             full = full and not any(previous for _, previous in targets)  # one footer serves every folder

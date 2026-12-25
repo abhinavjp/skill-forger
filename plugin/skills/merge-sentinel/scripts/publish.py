@@ -54,6 +54,7 @@ SEVERITIES = ("Blocker", "Critical", "High", "Medium", "Low", "Question")
 FIELDS = ("title", "issue", "why", "fix")
 
 
+CHECKBOX = re.compile(r"(?m)^([ \t>]*(?:[-*+]|\d+[.)])[ \t]+\[)[ xX~]\]")
 DRAFT = re.compile(r"\A(?:\s*(?:draft:|wip:|\[draft\]|\(draft\)))+\s*", re.I)
 # Issues and tracker keys a merge request names: requirement text no script here can watch.
 TRACKED = re.compile(r"\b[A-Z][A-Z0-9]{1,9}-[0-9]+\b|(?<![\w&/])#[0-9]+\b")
@@ -153,15 +154,24 @@ def summary_body(summary: object, batch: dict, head: str) -> str:
     taken = [k for k in ("merge", "delivery", "holds") if k in extra]
     if taken:
         raise ValidationError(f"summary {', '.join(taken)}: computed from the items; remove them")
-    out = [f"**Code review: {result['code_verdict']}** (head {head[:8]})"]
-    findings = []
-    for item in result["findings"]:
-        severity = _text(item.get("severity")).capitalize() if item["type"] == "defect" else "Question"
+    out = [f"**Code review: {rules.verdict_label(result)}** (head {head[:8]})"]
+
+    def where(item: dict) -> str:
         line = item.get("line", item.get("old_line"))
-        where = f" (`{snapshot.printable(item['path'])}:{line}`)" if item.get("path") and line else ""
-        findings.append(f"- {severity}: {_text(item['title'])}{where}")
+        return f" (`{snapshot.printable(item['path'])}:{line}`)" if item.get("path") and line else ""
+
+    held, comments, unchecked = rules.split(result["findings"])
+    findings = []
+    for item in held:
+        severity = _text(item.get("severity")).capitalize() if item["type"] == "defect" else "Question"
+        findings.append(f"- {severity}: {_text(item['title'])}{where(item)}")
     if findings:
         out.append("**Findings**\n" + "\n".join(findings))
+    if comments:
+        out.append("**Comments, do not block**\n" + "\n".join(rules.comment_line(i, where(i)) for i in comments))
+    if unchecked:  # where it was searched names local folders, so it stays out of the note
+        out.append("**Not checked (not verifiable here)**\n"
+                   + "\n".join(f"- {_text(i['title'])}{where(i)}" for i in unchecked))
     out.append(f"**Merge: {rules.shown_level(result, 'merge')}**")
     out.append(f"**Delivery: {rules.shown_level(result, 'delivery')}**")
     if result.get("gate_gap"):
@@ -209,7 +219,8 @@ def summary_identity(summary: object, batch: dict, head: str) -> str:
     """What the reviewer judged. Provider facts change on their own; they must not repost the note."""
     result, extra = batch["_result"], summary if isinstance(summary, dict) else {}
     return json.dumps([head, result["code_verdict"],
-                       sorted([str(i.get(k, "")) for k in ("type", "severity", "title", "mr", "path")]
+                       sorted([str(i.get(k, "")) for k in ("type", "severity", "title", "mr", "path", "status",
+                                                           "origin", "blocks")]
                               for i in batch.get("items") or []),
                        extra.get("fixed"), extra.get("notes"), batch.get("unread")]
                       + ([result["gates"]] if result.get("gates") else [])
@@ -395,7 +406,8 @@ def _unseen_reply(out: Path, thread: str, notes: list, me: str) -> bool:
     """Whether someone else wrote in the thread, or edited, after the snapshot read it."""
     raw = json.loads((out / "raw" / "discussions.json").read_text(encoding="utf-8"))
     seen = {(n.get("id"), n.get("body")) for d in raw if str(d.get("id")) == thread for n in d.get("notes") or []}
-    return any(_author(n) != me and not n.get("system") and (n.get("id"), n.get("body")) not in seen for n in notes)
+    return any(not _by_this_tool(n, me) and not n.get("system") and (n.get("id"), n.get("body")) not in seen
+               for n in notes)
 
 
 def _may_resolve(out: Path, request: dict, notes: list, items: list, me: str, at: int | None = None,
@@ -783,36 +795,51 @@ def _position(out: Path, state: dict, item: dict) -> dict:
     return position
 
 
+def _by_this_tool(note: dict, me: str) -> bool:
+    """The reviewer's account may also be a person: only what this tool marked or signed is its own."""
+    body = str(note.get("body", ""))
+    return _author(note) == me and bool(MARKER.search(body) or SIGNED.search(body))
+
+
 def _words_of_others(threads: dict, me: str) -> dict:
-    """(thread, note) -> (words, still open) of everything others wrote, {thread id: notes} given."""
-    return {(ident, note.get("id")): (note.get("body"), bool(note.get("resolvable") and not note.get("resolved")))
+    """(thread, note) -> (words, still open, author) of all this tool did not write, {thread id: notes} given."""
+    return {(ident, note.get("id")): (note.get("body"), bool(note.get("resolvable") and not note.get("resolved")),
+                                      _author(note))
             for ident, notes in threads.items() for note in notes
-            if _author(note) != me and not note.get("system")}
+            if not _by_this_tool(note, me) and not note.get("system")}
 
 
-def _unread_words(out: Path, live: dict, me: str) -> bool:
-    """Whether others wrote, edited, removed or reopened something after the snapshot read the discussions."""
+def _unread_words(out: Path, live: dict, me: str) -> str:
+    """What was written, edited, removed or reopened after the snapshot read the discussions, or ""."""
     raw = json.loads((out / "raw" / "discussions.json").read_text(encoding="utf-8"))
     then = _words_of_others({str(d.get("id")): d.get("notes") or [] for d in raw}, me)
     now = _words_of_others(live, me)
-    return bool(set(then) - set(now)) or any(
-        key not in then or words != then[key][0] or (still_open and not then[key][1])
-        for key, (words, still_open) in now.items())
+    changed = [f"a note by {snapshot.printable(str(author))}" for key, (words, still_open, author) in now.items()
+               if key not in then or words != then[key][0] or (still_open and not then[key][1])]
+    changed += [f"a removed note by {snapshot.printable(str(then[key][2]))}" for key in set(then) - set(now)]
+    return ", ".join(changed[:3]) + (f" and {len(changed) - 3} more" if len(changed) > 3 else "")
 
 
 def _approval_held(out: Path, state: dict, info: dict, live: dict, me: str) -> str:
     """Why the merge request of this moment holds the approval, or ""."""
     if _mergeability(info) != "mergeable":
         return "GitLab does not report the merge request as mergeable"
-    if _unread_words(out, live, me):
-        return "a comment or thread changed since the review read the discussions"
+    words = _unread_words(out, live, me)
+    if words:
+        return f"a comment or thread changed since the review read the discussions ({words})"
+    then, now = state.get("description"), info.get("description") or ""
+    if then is not None and DRAFT.sub("", then) != DRAFT.sub("", now):  # anything more has stopped every write
+        return ("a checkbox in the description was ticked or cleared after the snapshot; take the snapshot again "
+                "to approve")
     labels = (state.get("mr") or {}).get("labels")
     if labels is not None and sorted(map(str, info.get("labels") or [])) != labels:
         return "the labels changed after the snapshot"
-    if (any(gate.get("scope") == "merge" for gate in state.get("gates") or [])
-            and (state.get("pipeline") or {}).get("status") == "success"
-            and (info.get("head_pipeline") or {}).get("status") != "success"):
-        return "the pipeline a merge gate may rest on no longer reports success"
+    then = (state.get("pipeline") or {}).get("status") or ""
+    now = (info.get("head_pipeline") or {}).get("status") or ""
+    if any(gate.get("scope") == "merge" for gate in state.get("gates") or []) and now not in ("success", then):
+        return ("the pipeline a merge gate may rest on no longer reports success" if then == "success" else
+                f"the pipeline a merge gate may rest on was {then or 'absent'} at the snapshot and is now "
+                f"{now or 'absent'}")
     return ""
 
 
@@ -841,6 +868,9 @@ def plan(out: Path, state: dict, batch: dict) -> list[dict]:
             raise ValidationError(f"unsupported kind: {kind}")
         if "item" in item:
             item = _from_item(item, typed)
+            if kind == "inline-discussion" and not basis.blocking(typed[item["item"] - 1]):
+                raise ValidationError(f"item {item['item']} does not block: it goes in the summary note, because an "
+                                      "open thread would hold the merge")
         elif typed is not None and kind == "inline-discussion":
             raise ValidationError('an inline-discussion raises one of the items: give "item": N')
         elif typed is not None and kind == "top-level-note" and "summary" not in item:
@@ -1057,9 +1087,38 @@ def with_result(transport, out: Path, batch: dict) -> dict:
         batch = dict(batch, _result=results[0])
     computed = batch["_result"]["code_verdict"]
     given = batch.get("code_verdict")
-    if given and given != computed:
+    if given and given not in (computed, rules.verdict_label(batch["_result"])):
         raise ValidationError(f"code_verdict {given!r} is not what the items give ({computed!r}); remove it")
     return batch
+
+
+def _unticked(text: str) -> str:
+    """The words without the state of their checkboxes."""
+    return CHECKBOX.sub(r"\1 ]", DRAFT.sub("", text))
+
+
+def _mr_moved(info: dict, state: dict) -> str:
+    """Why the merge request of this read is not the one reviewed, or ""."""
+    refs = info.get("diff_refs") or {}
+    head = state["refs"]["head_sha"]
+    if refs.get("head_sha") != head:
+        return (f"stale head: reviewed {head[:12]}, live {str(refs.get('head_sha'))[:12]}; "
+                "take the snapshot again and review what changed")
+    target = info.get("target_branch", "")
+    if (refs.get("start_sha") != state["refs"]["start_sha"]
+            or target != (state.get("mr") or {}).get("target_branch", target)):
+        return ("the merge request is compared against another target now; take the snapshot again and "
+                "review what changed")
+    title = (state.get("mr") or {}).get("title")
+    words = (("title", title, info.get("title")),
+             ("description", state.get("description"), info.get("description") or ""))
+    # GitLab writes "Draft:" into the title itself; the draft state is judged by _mergeability
+    changed = [name for name, then, now in words
+               if then is not None and _unticked(then) != _unticked(str(now))]
+    if changed:
+        return (f"the {' and '.join(changed)} changed after the snapshot; take the snapshot again and review "
+                "what the change asks now")
+    return ""
 
 
 def _stale(transport, out: Path, base: str, state: dict) -> tuple[dict, str]:
@@ -1069,25 +1128,10 @@ def _stale(transport, out: Path, base: str, state: dict) -> tuple[dict, str]:
     that lands between this read and the write that follows it cannot be stopped from here.
     """
     info = transport.get_json(base)
-    refs = info.get("diff_refs") or {}
-    head = state["refs"]["head_sha"]
-    if refs.get("head_sha") != head:
-        return info, (f"stale head: reviewed {head[:12]}, live {str(refs.get('head_sha'))[:12]}; "
-                      "take the snapshot again and review what changed")
+    why = _mr_moved(info, state)
+    if why:
+        return info, why
     target = info.get("target_branch", "")
-    if (refs.get("start_sha") != state["refs"]["start_sha"]
-            or target != (state.get("mr") or {}).get("target_branch", target)):
-        return info, ("the merge request is compared against another target now; take the snapshot again and "
-                      "review what changed")
-    title = (state.get("mr") or {}).get("title")
-    words = (("title", title, info.get("title")),
-             ("description", state.get("description"), info.get("description") or ""))
-    # GitLab writes "Draft:" into the title itself; the draft state is judged by _mergeability
-    changed = [name for name, then, now in words
-               if then is not None and DRAFT.sub("", then) != DRAFT.sub("", str(now))]
-    if changed:
-        return info, (f"the {' and '.join(changed)} changed after the snapshot; take the snapshot again and review "
-                      "what the change asks now")
     moved = snapshot.policy_moved(transport, state, target)
     if moved:
         return info, f"{moved}; take the snapshot again and judge the change by the policy it prints"
@@ -1100,10 +1144,15 @@ def _stale(transport, out: Path, base: str, state: dict) -> tuple[dict, str]:
 def _before_write(transport, out: Path, base: str, state: dict, request: dict, me: str) -> tuple[str, str]:
     """(why nothing more may be written, why this write may not be sent), read just before the write."""
     try:
-        info, stale = _stale(transport, out, base, state)
-        if stale or request["kind"] not in ("approve", "resolve"):
+        _, stale = _stale(transport, out, base, state)
+        if stale:
             return stale, ""
-        discussions = list(transport.pages(base + "/discussions"))
+        judged = request["kind"] in ("approve", "resolve")
+        discussions = list(transport.pages(base + "/discussions")) if judged else []
+        info = transport.get_json(base)  # read last, so an edit made during the reads above is seen
+        stale = _mr_moved(info, state)
+        if stale or not judged:
+            return stale, ""
         if request["kind"] == "resolve":
             notes = next((d.get("notes") for d in discussions if str(d.get("id")) == request["thread"]), None)
             if not notes:

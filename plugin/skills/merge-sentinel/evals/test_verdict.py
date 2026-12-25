@@ -22,10 +22,14 @@ from reviewlib import basis, gitlab, snapshot, verdict  # noqa: E402
 from reviewlib.models import ValidationError  # noqa: E402
 
 DEFECT = {"type": "defect", "severity": "High", "title": "Retry never stops", "path": "src/f0.py", "line": 3,
-          "issue": "The loop has no limit.", "why": "A failing call runs forever.", "fix": "Stop after 3 tries."}
-QUESTION = {"type": "question", "decides": True, "title": "Which unit is amount in?", "search": ["amount_unit"],
+          "issue": "The loop has no limit.", "why": "A failing call runs forever.", "fix": "Stop after 3 tries.",
+          "origin": "introduced", "status": "confirmed", "blocks": True,
+          "blocks_reason": "Every caller of a failing endpoint hangs."}
+QUESTION = {"type": "question", "title": "Which unit is amount in?", "search": ["amount_unit"],
             "issue": "src/f0.py:3 reads amount.", "why": "Cents read as euros charge 100 times too much.",
-            "fix": "Say which unit the vendor sends."}
+            "fix": "Say which unit the vendor sends.", "severity": "High", "origin": "introduced",
+            "status": "unconfirmed", "blocks": True, "blocks_reason": "Customers are charged through line 3.",
+            "path": "src/f0.py", "line": 3}
 ADVISORY = {"type": "advisory", "title": "Name is vague", "not_blocking_because": "Behaviour is right."}
 STATE = {"mode": "gitlab", "project": "group/app", "iid": "5", "refs": {"head_sha": "h" * 40},
          "mr": {"state": "opened", "detailed_merge_status": "mergeable"}, "approvals": {"left": 0},
@@ -46,7 +50,7 @@ class MeasuredFailures(unittest.TestCase):
                 "not_blocking_because": "It is only a suggestion."}
         problems = verdict.lint([item], STATE)
         self.assertEqual(len(problems), 1)
-        self.assertIn("question with decides: true", problems[0])
+        self.assertIn("finding with blocks: true", problems[0])
 
     def test_merge_order_filed_as_a_suggestion_is_refused(self):
         item = {"type": "advisory", "title": "Merge order",
@@ -63,9 +67,9 @@ class MeasuredFailures(unittest.TestCase):
     def test_the_same_texts_as_non_deciding_questions_are_refused(self):
         for text in ("The vendor spec that defines status 3 is unpublished; it may change what 3 means.",
                      "Merge only after the other MR that adds the column."):
-            item = dict(QUESTION, decides=False, issue=text, not_blocking_because="Only a question.")
+            item = dict(QUESTION, blocks=False, issue=text, not_blocking_because="Only a question.")
             self.assertEqual(len(verdict.lint([item], STATE)), 1, text)
-        self.assertIn("not_blocking_because", verdict.lint([dict(QUESTION, decides=False)], STATE)[0])
+        self.assertEqual(verdict.lint([dict(QUESTION, blocks=False)], STATE), [])
 
     def test_a_delivery_gate_naming_another_merge_request_is_refused(self):
         gate = {"type": "gate", "scope": "delivery", "title": "Ship with group/lib!7", "basis": "b", "clear": "c"}
@@ -95,7 +99,7 @@ class Lint(unittest.TestCase):
                  dict(DEFECT, severity="Question")]
         problems = verdict.lint(items, STATE)
         self.assertEqual(len(problems), 5)
-        self.assertIn("decides", problems[0])
+        self.assertIn("blocks", problems[0])
         self.assertIn("search", problems[0])
         self.assertIn("OTHER merge request", problems[1])
         self.assertIn("basis", problems[2])
@@ -114,7 +118,7 @@ class Decide(unittest.TestCase):
         result = decide([QUESTION])
         self.assertEqual((result["code_verdict"], result["merge"], result["approve_allowed"]),
                          ("changes required", "held", False))
-        self.assertEqual(decide([dict(QUESTION, decides=False)])["code_verdict"], "approve")
+        self.assertEqual(decide([dict(QUESTION, blocks=False)])["code_verdict"], "approve")
 
     def test_clean_review_is_ready_to_merge(self):
         result = decide([])
@@ -169,22 +173,98 @@ class Decide(unittest.TestCase):
         self.assertEqual((result["code_verdict"], result["merge"], result["ready_to_merge"]), ("approve", "unknown", False))
 
 
-class AnyDefect(unittest.TestCase):
-    """An open defect means changes are required, whatever a pass or a reviewer says about blocking."""
-    FLAGS = ({}, {"blocks": False}, {"blocks_merge": False},
-             {"blocks": False, "blocks_merge": False, "not_blocking_because": "Only an unused admin page is slow."})
+class BlockingRule(unittest.TestCase):
+    """Only a finding filed as blocking holds the merge; what could not be checked never does alone."""
+    OLD = dict(DEFECT, severity="Low", origin="pre-existing", blocks=False, blocks_reason="")
+    ABSENT = dict(QUESTION, title="Storage of the new field is not visible", status="not verifiable here",
+                  searched_in="this repository and the two beside it")
 
-    def test_a_low_defect_yields_changes_required_and_no_flag_changes_it(self):
+    def judged(self, *items):
+        self.assertEqual(verdict.lint(list(items), STATE), [])
+        result = decide(list(items))
+        return result, verdict.render(result)
+
+    def test_only_low_pre_existing_items_approve_with_comments(self):
+        result, text = self.judged(*(dict(self.OLD, title=f"Old flaw {n}") for n in range(4)))
+        self.assertEqual((result["code_verdict"], result["merge"], result["approve_allowed"],
+                          result["ready_to_merge"]), ("approve", "eligible", True, True))
+        self.assertIn("Code verdict: approve with comments\n", text)
+        self.assertIn("Comments, do not block:\n- Low, pre-existing: Old flaw 0 (src/f0.py:3)", text)
+        self.assertNotIn("Findings:", text)
+        note = publish.summary_body(True, {"_result": result, "items": []}, "a" * 40)
+        self.assertIn("**Code review: approve with comments**", note)
+        self.assertIn("**Comments, do not block**\n- Low, pre-existing: Old flaw 0 (`src/f0.py:3`)", note)
+
+    def test_only_an_absent_package_rated_high_never_requires_changes(self):
+        for item in (self.ABSENT, dict(self.ABSENT, blocks=False)):
+            result, text = self.judged(item)
+            self.assertEqual((result["code_verdict"], result["approve_allowed"]), ("approve", True))
+            self.assertIn("Not checked (not verifiable here):\n- Storage of the new field is not visible "
+                          "(src/f0.py:3). Searched in: this repository and the two beside it", text)
+        result, text = self.judged(dict(self.ABSENT, status="unconfirmed", blocks=False))
+        self.assertEqual(result["code_verdict"], "approve")
+        self.assertIn("Code verdict: approve with comments\n", text)
+
+    def test_what_could_not_check_a_stated_requirement_leaves_the_review_incomplete(self):
+        result, text = self.judged(dict(self.ABSENT, requirement="The field is stored."))
+        self.assertEqual((result["code_verdict"], result["approve_allowed"], result["ready_to_merge"]),
+                         ("incomplete", False, False))
+        self.assertIn("covers a stated requirement (The field is stored.)", text)
+        note = publish.summary_body(True, {"_result": result, "items": []}, "a" * 40)
+        self.assertIn("**Not checked (not verifiable here)**\n- Storage of the new field", note)
+        self.assertNotIn("beside it", note)  # where it searched names local folders
+
+    def test_a_traced_unconfirmed_blocker_still_holds(self):
+        result, text = self.judged(QUESTION)
+        self.assertEqual((result["code_verdict"], result["merge"], result["approve_allowed"]),
+                         ("changes required", "held", False))
+        self.assertIn("- Question, decides correctness: Which unit is amount in? (src/f0.py:3)", text)
+        untraced = {k: v for k, v in QUESTION.items() if k != "line"}
+        self.assertIn("failing path you traced", verdict.lint([untraced], STATE)[0])
+
+    def test_a_high_confirmed_introduced_defect_cannot_be_waved_through_without_a_reason(self):
+        for severity in verdict.STOPS:
+            item = dict(DEFECT, severity=severity, blocks=False, blocks_reason="")
+            self.assertIn("blocks_reason", verdict.lint([item], STATE)[0], severity)
+        self.assertEqual(verdict.lint([dict(item, blocks_reason="Only the unused admin page calls it.")], STATE), [])
+        self.assertEqual(verdict.lint([dict(item, severity="Medium")], STATE), [])
+
+    def test_a_blocking_claim_needs_its_reason_and_place(self):
+        for field in ("blocks_reason", "path"):
+            self.assertIn(field, verdict.lint([dict(DEFECT, **{field: ""})], STATE)[0])
+        older = dict(DEFECT, origin="pre-existing")
+        self.assertIn("worsens", verdict.lint([older], STATE)[0])
+        self.assertEqual(verdict.lint([dict(older, worsens="The change calls it on every request.")], STATE), [])
+
+    def test_blocking_findings_keep_their_severity_verdicts_and_old_flags_decide_nothing(self):
         for severity, expected in (("Low", "changes required"), ("Medium", "changes required"),
                                    ("High", "do not approve")):
-            for flags in self.FLAGS:
-                with self.subTest(severity=severity, flags=flags):
-                    item = dict(DEFECT, severity=severity, **flags)
-                    self.assertEqual(verdict.lint([item], STATE), [])
-                    result = decide([item, ADVISORY])
-                    self.assertEqual((result["code_verdict"], result["merge"], result["approve_allowed"],
-                                      result["ready_to_merge"]), (expected, "held", False, False))
-                    self.assertEqual(basis.problems(Path("."), STATE, {"items": [item]}, None), [])
+            result, _ = self.judged(dict(DEFECT, severity=severity, blocks_merge=False, decides=False), ADVISORY)
+            self.assertEqual((result["code_verdict"], result["approve_allowed"]), (expected, False), severity)
+
+    def test_a_finding_that_leaves_blocks_or_status_out_is_refused(self):
+        for field in ("blocks", "status", "origin", "severity"):
+            item = {k: v for k, v in DEFECT.items() if k != field}
+            self.assertIn(field, verdict.lint([item], STATE)[0])
+            self.assertEqual(decide([DEFECT])["approve_allowed"], False)
+        self.assertIn("confirmed finding is a defect", verdict.lint([dict(DEFECT, status="unconfirmed")], STATE)[0])
+        self.assertIn("confirmed finding is a defect", verdict.lint([dict(QUESTION, status="confirmed")], STATE)[0])
+
+    def test_a_not_found_claim_names_where_it_searched(self):
+        absent = {k: v for k, v in self.ABSENT.items() if k != "searched_in"}
+        self.assertIn("searched_in", verdict.lint([absent], STATE)[0])
+        claim = dict(QUESTION, issue="The handler was not found.")
+        self.assertIn("searched_in", verdict.lint([claim], STATE)[0])
+        self.assertEqual(verdict.lint([dict(claim, searched_in="this repository")], STATE), [])
+
+    def test_a_round_that_would_approve_still_says_what_it_relies_on(self):
+        for item in (self.OLD, self.ABSENT):
+            self.assertIn("relies_on", basis.problems(Path("."), STATE, {"items": [item]}, None)[0])
+        fact = {"fact": "the package stores it", "status": "open", "item": 1}
+        self.assertEqual(basis.problems(Path("."), STATE, {"items": [self.ABSENT], "relies_on": [fact]}, None), [])
+        for item in (self.OLD, ADVISORY, dict(QUESTION, blocks=False)):
+            problems = basis.problems(Path("."), STATE, {"items": [item], "relies_on": [fact]}, None)
+            self.assertIn("it is open", problems[0])
 
 
 class Dependencies(unittest.TestCase):
@@ -385,12 +465,19 @@ class PublishEnforces(Base):
         self.fake.dependency = "merged"
         self.assertIn("can no longer wait", "".join(evaluate(2)[1]))
 
-    def test_a_low_defect_refuses_approval_whatever_its_flags(self):
-        self.grant("approve")
-        for flags in AnyDefect.FLAGS:
-            with self.assertRaisesRegex(ValidationError, "approve refused: code verdict is changes required"):
-                self.send({"kind": "approve"}, items=[dict(DEFECT, severity="Low", **flags)])
+    def test_a_low_defect_refuses_approval_only_when_it_blocks(self):
+        self.grant("approve", "inline-discussion", "top-level-note")
+        low = dict(DEFECT, severity="Low")
+        with self.assertRaisesRegex(ValidationError, "approve refused: code verdict is changes required"):
+            self.send({"kind": "approve"}, items=[dict(low, blocks_merge=False)])
+        with self.assertRaisesRegex(ValidationError, "does not block"):
+            self.send({"kind": "inline-discussion", "item": 1}, items=[dict(low, blocks=False)])
         self.assertEqual(self.fake.writes, [])
+        lines, status = self.send({"kind": "top-level-note", "summary": True}, {"kind": "approve"},
+                                  items=[dict(low, blocks=False)], code_verdict="approve with comments")
+        self.assertEqual(status, 0, lines)
+        self.assertIn("**Code review: approve with comments**", self.fake.writes[0][1]["body"])
+        self.assertTrue(self.fake.writes[-1][0].endswith("/approve"))
 
     def test_new_provider_facts_alone_do_not_post_a_second_summary(self):
         self.grant("top-level-note")
