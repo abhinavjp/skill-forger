@@ -333,6 +333,15 @@ def _review_policy(out: Path, command: str, named: str, files: list, read, ref: 
     return text, source, stated_gates(text or "")
 
 
+def _unread_rule(name: str) -> str:
+    return f"{printable(name)}, which the policy names, could not be read"
+
+
+def _unread_rules(source: dict | None) -> list[str]:
+    """Problems for the policy's documents that could not be read: they hold approval, not the findings."""
+    return [_unread_rule(n) for n, digest in ((source or {}).get("named") or {}).items() if digest is None]
+
+
 def _named_documents(text: str, source: dict) -> list[str]:
     """Documents a policy names, as written and next to it: the rules it sends the reviewer to."""
     from .sources import NAMED
@@ -360,7 +369,8 @@ def policy_moved(transport, state: dict, target: str) -> str:
         return "the project policy changed after the snapshot"
     for name, was in ((state.get("policy_source") or {}).get("named") or {}).items():
         now = read_hash(read(name))
-        if now is None or now != was:  # unreadable both times is not unchanged
+        # unreadable both times is unchanged only where the snapshot says so, and so holds the approval
+        if now != was or now is None and _unread_rule(name) not in state["problems"]:
             return f"{printable(name)}, which the policy names, changed after the snapshot or could not be read"
     return ""
 
@@ -423,6 +433,7 @@ def fetch(transport: Transport, mr: str, out: Path, policy_path: str = "") -> di
         lambda name: _raw_file(transport, project, name, target) if target else ABSENT, target)
     if policy is None:
         problems.append(POLICY_UNREAD)
+    problems += _unread_rules(policy_source)
     threads = [_thread(d) for d in discussions]
     pipeline = info.get("head_pipeline") or {}
     state = {
@@ -725,6 +736,7 @@ def fetch_local(repo: str, base: str, head: str | None, out: Path, policy_path: 
         out, command, policy_path, files, lambda name: _base_file(repo, base, name), base)
     if policy is None:
         problems.append("the project policy could not be read")
+    problems += _unread_rules(policy_source)
     state = {"schema_version": SCHEMA, "mode": "local", "repo": str(Path(repo).resolve()), "host": "",
              "project": "", "iid": "", "description": "", "threads": [], "problems": problems, "complete": not problems,
              "refs": {"base_sha": merge_base, "start_sha": merge_base, "head_sha": head_sha},

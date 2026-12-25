@@ -29,7 +29,7 @@ Before judging, start fresh subagents with this host's own subagent tool, never 
 
 One pass only for a trivial change or without subagents. Say which was done.
 
-Turn the adjudicated findings into items with `severity`, `path`, `line`, `origin` (`introduced`, `pre-existing`), `status` (`confirmed`: a `defect`; `unconfirmed` or `not verifiable here`: a `question`), `blocks_reason` (who is harmed, how) and `blocks`, your judgement: true only if it must be fixed or answered before this merge. Unconfirmed blocks only with the failing path traced in code you read; pre-existing only if the change makes it worse (`worsens`: how); `not verifiable here` never (give any `requirement` it covers). A confirmed introduced High or above with `blocks: false` says why. Unverifiable and "not found" claims give `searched_in`.
+Turn the adjudicated findings into items with `severity`, `path`, `line`, `origin` (`introduced`, `pre-existing`), `status` (`confirmed`: a `defect`; `unconfirmed` or `not verifiable here`: a `question`), `blocks_reason` (who is harmed, how) and `blocks`, your judgement: true only if it must be fixed or answered before this merge. Unconfirmed blocks only with the failing path traced in code you read; pre-existing only if the change makes it worse (`worsens`: how); `not verifiable here` never (give any `requirement` it covers). `blocks: false` at High+ says why; an introduced Critical cannot be. Unverifiable and "not found" claims give `searched_in`.
 
 ## Judge
 

@@ -410,6 +410,12 @@ def _unseen_reply(out: Path, thread: str, notes: list, me: str) -> bool:
                for n in notes)
 
 
+def _rated_down(item: dict) -> bool:
+    """A listed finding that holds nothing: checked, and filed as not blocking with its reason."""
+    return (item.get("blocks") is False and str(item.get("status", "")).lower() != rules.basis.UNVERIFIABLE
+            and len(str(item.get("blocks_reason") or "").split()) >= 4)
+
+
 def _may_resolve(out: Path, request: dict, notes: list, items: list, me: str, at: int | None = None,
                  apart: set = frozenset(), lost: bool = False) -> None:
     """Resolving hides a thread: it must be the thread that was read, about nothing the review still lists."""
@@ -422,7 +428,7 @@ def _may_resolve(out: Path, request: dict, notes: list, items: list, me: str, at
     where, title = first.get("position") or {}, _title_of(first.get("body", ""))
     at = at or where.get("new_line") or where.get("old_line")
     for number, item in enumerate(items, 1):
-        if item.get("type") not in ("defect", "question"):
+        if item.get("type") not in ("defect", "question") or _rated_down(item):
             continue
         line = item.get("line", item.get("old_line"))
         near = (_author(first) == me and item.get("path") == where.get("new_path")
@@ -432,6 +438,8 @@ def _may_resolve(out: Path, request: dict, notes: list, items: list, me: str, at
         if near or same:
             raise ValidationError(f"{request['label']} refused: item {number} is this thread's finding, still "
                                   "listed as open; remove this resolve and leave the thread open, or reply on it"
+                                  + ('; if it no longer holds the merge, say why in its "blocks_reason" (four words '
+                                     'or more)' if item.get("blocks") is False else "")
                                   + ("" if same else '; if it is a different problem, set "distinct": true on it')
                                   + (" (the thread's line could not be placed in a file this large, so any item on "
                                      "that file may be it)" if lost and not same else ""))

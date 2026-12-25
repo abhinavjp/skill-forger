@@ -30,16 +30,22 @@
   unconfirmed one (failing path traced) is a deciding question, the rest are
   comments ("approve with comments"). "Not verifiable here" never blocks; it is
   listed as not checked, and makes the review incomplete when it covers a stated
-  requirement. A confirmed introduced High or above marked non-blocking needs a
-  reason. The snapshot lists git repositories nested under or beside the
+  requirement. Setting a finding aside has limits: any High or above marked
+  non-blocking gives a reason of four words or more, an introduced Blocker or
+  Critical cannot be, "not verifiable here" marked blocking is refused, and
+  "pre-existing" on an added line says why. While a relied-on fact is open, an
+  unchecked High or above names the requirement it covers or "none". A thread
+  whose listed finding is re-rated non-blocking, with its reason, can be
+  resolved. Merge-order words no longer retype a confirmed defect. The snapshot lists git repositories nested under or beside the
   checkout, and unverifiable or "not found" claims say where they searched.
 - **Writes and approval held to what is still true.** `publish.py` reads the
   head, target, title, description, policy, the documents the policy names,
   cited requirement documents on the target branch and the grant again before
   every write, and stops what they no longer cover ("NOT SENT", "STOPPED: N
-  written, M not sent"). Linked blob documents, documents absent at head and a
-  target copy that differs from head are watched and shown; an unreadable named
-  document stops. Approval also waits for this reviewer's own threads, a
+  written, M not sent"). Linked blob documents, with or without `/-/`, documents
+  absent at head and a target copy that differs from head are watched and shown.
+  A policy-named document unreadable at snapshot holds approval only and is
+  named; one that changes or stops being readable stops the writes. Approval also waits for this reviewer's own threads, a
   mergeable, non-draft request, notes as the review read them (this account's
   included unless the tool signed them), unchanged labels and checkboxes and,
   under a merge gate, a pipeline not turned from passing. It says

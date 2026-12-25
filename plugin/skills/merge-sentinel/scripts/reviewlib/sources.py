@@ -23,7 +23,7 @@ DOC = re.compile(r"(?<![\w/.\\-])((?:\.{1,2}/)?(?:[\w.-]+/)*[\w.-]+\.(?:md|markd
 SKIP = re.compile(r"(?:^|/)(?:readme|changelog|license|licence|contributing|code_of_conduct|notice)[^/]*$", re.I)
 # What a policy names is its rules, whatever they are written in.
 NAMED = re.compile(DOC.pattern.replace("|txt)", "|txt|ya?ml|json|toml|ini|cfg|conf|xml|csv|proto|graphql|sql)"), re.I)
-LINK = re.compile(r"https?://([\w.:-]+)/([\w./-]+?)/-/(?:blob|raw)/([^\s)\]>\"'`?#]+)")
+LINK = re.compile(r"https?://([\w.:-]+)/([\w./-]+?)/(?:-/)?(?:blob|raw)/([^\s)\]>\"'`?#]+)")
 REQUIRED = {"description", "commit messages", "a discussion"}  # where requirements are stated
 
 

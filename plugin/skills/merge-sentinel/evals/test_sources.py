@@ -225,6 +225,15 @@ class Cited(Base):
         sources.collect(self.out, fake)
         self.assertEqual([s["path"] for s in sources.load(self.out)], [".github/spec.md"])
 
+    def test_a_legacy_blob_link_without_the_dash_is_followed(self):
+        fake = DocFake("Implements https://gitlab.test/group/app/blob/main/docs/spec.md")
+        fake.raw[("docs/spec.md", HEAD)] = DOC.encode()
+        fake.raw[("docs/spec.md", "main")] = DOC.encode()
+        self.take(fake)
+        sources.collect(self.out, fake)
+        self.assertEqual([s["path"] for s in sources.load(self.out)], ["docs/spec.md"])
+        self.assertEqual([s["path"] for s in sources._stored(self.out, "watch")], ["docs/spec.md"])
+
     def test_a_link_to_a_document_elsewhere_is_said_not_to_be_watched(self):
         fake = DocFake("See https://gitlab.test/other/app/-/blob/main/docs/spec.md")
         self.take(fake)

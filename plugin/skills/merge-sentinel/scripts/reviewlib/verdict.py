@@ -81,7 +81,8 @@ def _may_block(label: str, item: dict, asks: bool = True,
     words = " ".join(_text(item.get(f)) for f in fields)
     checks = [(OTHER_MR, "names another merge request")]
     if only is None:
-        checks.append((ORDER, "sets an order or waits on something"))
+        if not (item.get("type") == "defect" and item.get("status") == "confirmed"):  # proven code, not an order
+            checks.append((ORDER, "sets an order or waits on something"))
         if asks:
             checks.append((ASKS, "asks someone to confirm or verify something"))
             checks.append((PENDING, "waits on a fact that is not settled yet"))
@@ -99,8 +100,46 @@ def _severe(item: dict) -> bool:
     return _text(item.get("severity")).capitalize() in STOPS
 
 
+def _words(value: object) -> int:
+    return len(_text(value).split())
+
+
+def _covers(item: dict) -> str:
+    """The stated requirement an unchecked finding covers, "" when it says there is none."""
+    said = _text(item.get("requirement"))
+    return "" if said.strip(" .\"'").lower() == "none" else said
+
+
+def _unnamed(batch: dict) -> list[str]:
+    """Beside an open fact, an unchecked High or above finding says which requirement it covers."""
+    facts, items = batch.get("relies_on"), batch.get("items")
+    if not (isinstance(facts, list) and isinstance(items, list)
+            and any(isinstance(f, dict) and not basis.is_settled(f) for f in facts)):
+        return []
+    return [f"{_label(number, item)}: needs requirement (the words it covers, or \"none\"), "
+            "because a relies_on fact is open"
+            for number, item in enumerate(items, 1)
+            if isinstance(item, dict) and item.get("status") == basis.UNVERIFIABLE and _severe(item)
+            and not _text(item.get("requirement"))]
+
+
+def _called_old(out: Path, state: dict, items: object) -> list[str]:
+    """"pre-existing" on a line this diff adds, set aside without saying why it predates the change."""
+    problems = []
+    for number, item in enumerate(items if isinstance(items, list) else [], 1):
+        if not (isinstance(item, dict) and item.get("origin") == "pre-existing" and item.get("blocks") is False
+                and _words(item.get("blocks_reason")) < 4):
+            continue
+        entry = next((f for f in state.get("files") or [] if f.get("path") == item.get("path")), None)
+        line = str(item.get("line"))
+        if entry and line.isdigit() and int(line) in basis.added_lines(snapshot.diff_text(out, entry)):
+            problems.append(f"{_label(number, item)}: {snapshot.printable(item['path'])}:{line} is a line this diff "
+                            "adds; give blocks_reason (at least four words) saying why the problem predates the change")
+    return problems
+
+
 def _finding(label: str, kind: str, item: dict) -> list[str]:
-    """What a defect or a question must say, and the two claims that need their reason."""
+    """What a defect or a question must say, and the claims that need their reason."""
     missing = [f for f in FIELDS if not _text(item.get(f))]
     problems = []
     if _text(item.get("severity")).capitalize() not in SEVERITIES:
@@ -124,7 +163,11 @@ def _finding(label: str, kind: str, item: dict) -> list[str]:
         elif len(terms) > MAX_TERMS:
             problems.append(f"{label}: at most {MAX_TERMS} search terms")
     line = item.get("line", item.get("old_line"))
+    severity = _text(item.get("severity")).capitalize()
     if item.get("blocks") is True:
+        if status == basis.UNVERIFIABLE:
+            problems.append(f"{label}: \"{basis.UNVERIFIABLE}\" never blocks, so \"blocks\": true is refused: set "
+                            "false with its reason, or trace the failing path in code you read and file it unconfirmed")
         for key, what in (("blocks_reason", "who is harmed and how it is reached"), ("path", "where it fails")):
             if not _text(item.get(key)):
                 missing.append(f"{key} ({what}; blocks is true)")
@@ -132,9 +175,12 @@ def _finding(label: str, kind: str, item: dict) -> list[str]:
             missing.append("line (the failing path you traced in code you read; without one, blocks is false)")
         if origin == "pre-existing" and not _text(item.get("worsens")):
             missing.append("worsens (how this change makes the older problem worse; if it does not, blocks is false)")
-    elif item.get("blocks") is False and status == "confirmed" and origin == "introduced" and _severe(item) \
-            and not _text(item.get("blocks_reason")):
-        missing.append("blocks_reason (why a confirmed High or above defect this change introduces does not block)")
+    elif item.get("blocks") is False:
+        if origin == "introduced" and severity in ("Blocker", "Critical"):
+            problems.append(f"{label}: an introduced {severity} cannot be filed as not blocking: it blocks (confirmed, "
+                            f"or the failing path traced), or it is not {severity}, so rate it High or lower")
+        if _severe(item) and _words(item.get("blocks_reason")) < 4:
+            missing.append("blocks_reason (at least four words: why a High or above finding does not block)")
     claims = " ".join(_text(item.get(f)) for f in ("title", "issue", "why"))
     if (status == basis.UNVERIFIABLE or status == "unconfirmed" and NOT_FOUND.search(claims)) \
             and not _text(item.get("searched_in")):
@@ -460,7 +506,7 @@ def decide(state: dict, batch: dict, facts: dict) -> dict:
     gaps = list(state.get("problems") or []) + unread
     gaps += [f"{snapshot.printable(path)} (cited as a requirement, not read)" for path in facts.get("unread") or []]
     gaps += [f"\"{_text(i.get('title'))}\" is {basis.UNVERIFIABLE} and covers a stated requirement "
-             f"({_text(i['requirement'])})" for i in unchecked if _text(i.get("requirement"))]
+             f"({_covers(i)})" for i in unchecked if _covers(i)]
     if verdict == "approve" and any(not g.startswith("approvals unavailable") for g in gaps):
         verdict = "incomplete"  # code that was not read cannot be approved
     if gaps:
@@ -669,6 +715,7 @@ def evaluate(rounds: list, connect, reread: bool = False) -> tuple:
             problems.append(f"{out}: this snapshot was taken before policy gates were read; run take again")
             continue
         found = lint(batch.get("items"), state) + _other_head(batch, state) + _gate_problems(batch, state)
+        found += _unnamed(batch) + _called_old(out, state, batch.get("items"))  # after lint: it normalises them
         found += _dropped(out, state, batch.get("items"))
         found += _open_merge_requests(out, batch)
         unread = " ".join(str(u) for u in batch.get("unread") or [])

@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import publish  # noqa: E402
 import test_snapshot as ts  # noqa: E402  (the module, so that its test classes do not run here twice)
+import test_verdict as tv  # noqa: E402
 from reviewlib import basis, gitlab, shown, snapshot, sources  # noqa: E402
 from validate_publication import ValidationError, revoke_grant  # noqa: E402
 
@@ -597,7 +598,22 @@ class Watched(MidBatch):
 
     def test_a_named_document_unreadable_at_take_and_at_publish_stops(self):
         self.policy_names(b"## Sources\n- Follow docs/rules.md\n", {("docs/rules.md", "main"): b"a\0b"})
+        self.assertIn("docs/rules.md, which the policy names, could not be read", self.seen())
+        text = self.approval_held("approve refused: code verdict is incomplete")
+        self.assertIn("docs/rules.md, which the policy names, could not be read", self.fake.writes[1][1]["body"])
+        self.assertNotIn("STOPPED", text)
+
+    def test_a_named_document_read_at_take_and_unreadable_at_publish_stops(self):
+        self.policy_names(b"## Sources\n- Follow docs/rules.md\n", {("docs/rules.md", "main"): b"Audit."})
+        self.fake.raw[("docs/rules.md", "main")] = b"a\0b"
         with self.assertRaisesRegex(Exception, "docs/rules.md, which the policy names.*could not be read"):
+            self.run_batch()
+        self.assertEqual(self.fake.writes, [])
+
+    def test_a_named_document_unreadable_at_take_and_readable_at_publish_stops(self):
+        self.policy_names(b"## Sources\n- Follow docs/rules.md\n", {("docs/rules.md", "main"): b"a\0b"})
+        self.fake.raw[("docs/rules.md", "main")] = b"Audit."
+        with self.assertRaisesRegex(Exception, "docs/rules.md, which the policy names.*changed after"):
             self.run_batch()
         self.assertEqual(self.fake.writes, [])
 
@@ -651,6 +667,60 @@ class Watched(MidBatch):
         lines, status = self.send(self.fake, *BATCH[:2], items=[], relies_on=[])
         self.assertEqual(status, 0, lines)
         self.assertNotIn("Not read or rechecked", "\n".join(lines))
+
+
+class SetAside(MidBatch):
+    """What setting a finding aside takes, and what it frees."""
+    REASON = "The only caller caps the retries."
+    UNSEEN = dict(tv.QUESTION, status="not verifiable here", searched_in="this repository", blocks=False,
+                  blocks_reason="The unit is defined elsewhere.")
+    OPEN = [{"fact": "amount is in cents", "status": "open", "item": 1}]
+
+    def low(self, **changes):
+        return dict(tv.DEFECT, **dict({"severity": "Low", "blocks": False, "blocks_reason": self.REASON}, **changes))
+
+    def test_pre_existing_on_an_added_line_says_why_it_predates_the_change(self):
+        item = self.low(origin="pre-existing", line=2, blocks_reason="")
+        with self.assertRaisesRegex(Exception, "src/f0.py:2 is a line this diff adds.*predates"):
+            self.send(self.fake, *BATCH, items=[item], relies_on=[])
+        self.assertEqual(self.fake.writes, [])
+        lines, status = self.send(self.fake, *BATCH, items=[dict(item, blocks_reason=self.REASON)], relies_on=[])
+        self.assertEqual((status, len(self.fake.writes)), (0, 3), lines)
+
+    def test_an_open_fact_beside_an_unseen_high_finding_names_the_requirement(self):
+        with self.assertRaisesRegex(Exception, "item 1.*needs requirement"):
+            self.send(self.fake, *BATCH, items=[self.UNSEEN], relies_on=self.OPEN)
+        self.assertEqual(self.fake.writes, [])
+        lines, status = self.send(self.fake, *BATCH, items=[dict(self.UNSEEN, requirement="none")],
+                                  relies_on=self.OPEN)
+        self.assertEqual((status, len(self.fake.writes)), (0, 3), lines)
+
+    def own_thread(self):
+        body = "**High: Retry never stops**\n**Issue:** x\n\n<!-- merge-sentinel:fp=" + "a" * 64 + " -->"
+        self.fake.discussions.append({"id": "o1", "notes": [{
+            "id": 50, "body": body, "author": {"username": "reviewer"}, "resolvable": True, "resolved": False,
+            "position": {"new_path": "src/f0.py", "new_line": 3, "head_sha": "d" * 40}}]})
+        self.fake.raw[("src/f0.py", "d" * 40)] = b"keep\nold\ntail\n"  # raised before the quoted words
+        self.take(self.fake)
+        self.grant("resolve", "reply", "top-level-note", "approve", grant_id="g2")
+
+    def resolving(self, item):
+        resolve = dict({"kind": "resolve", "thread": "o1", "reason": "accepted"}, **ts.SEEN)
+        return self.send(self.fake, resolve, *BATCH[1:], items=[item], relies_on=[])
+
+    def test_a_thread_whose_finding_no_longer_blocks_is_resolved_and_approval_follows(self):
+        self.own_thread()
+        lines, status = self.resolving(self.low())
+        self.assertEqual((status, len(self.fake.writes)), (0, 3), lines)
+        self.assertIn("confirmed approve", "\n".join(lines))
+
+    def test_a_thread_is_not_resolved_without_the_reason_or_while_unchecked(self):
+        self.own_thread()
+        for item in (self.low(blocks_reason=""), self.low(blocks_reason="not now"), dict(self.UNSEEN, severity="Low",
+                     title="Retry never stops")):
+            with self.assertRaisesRegex(Exception, "item 1 is this thread's finding"):
+                self.resolving(item)
+        self.assertEqual(self.fake.writes, [])
 
 
 if __name__ == "__main__":

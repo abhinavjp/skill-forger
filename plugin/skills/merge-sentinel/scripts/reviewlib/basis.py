@@ -71,6 +71,20 @@ def _diff_lines(diff: str, side: str) -> dict:
     return lines
 
 
+def added_lines(diff: str) -> set:
+    """The numbers, in the new version, of the lines a diff adds."""
+    added, number = set(), 0
+    for line in diff.split("\n"):
+        start = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)", line)
+        if start:
+            number = int(start[1])
+        elif number and line[:1] in (" ", "+"):
+            if line[0] == "+":
+                added.add(number)
+            number += 1
+    return added
+
+
 def _wrong(places: list, first: int, last: int, at: str) -> str:
     """Why a quote found at these lines does not match the stated ones, or ""."""
     if not places:

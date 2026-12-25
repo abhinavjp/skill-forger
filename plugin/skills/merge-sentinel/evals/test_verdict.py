@@ -173,11 +173,53 @@ class Decide(unittest.TestCase):
         self.assertEqual((result["code_verdict"], result["merge"], result["ready_to_merge"]), ("approve", "unknown", False))
 
 
+class SetAside(unittest.TestCase):
+    """A finding is set aside only with a stated reason, and some not at all."""
+    UNSEEN = dict(QUESTION, status="not verifiable here", searched_in="this repository", blocks=False)
+    REASON = "The only caller caps the retries."
+
+    def refused(self, item, words):
+        problems = verdict.lint([dict(item)], STATE)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(words, problems[0])
+
+    def test_not_verifiable_here_filed_as_blocking_is_refused(self):
+        self.refused(dict(self.UNSEEN, blocks=True), "never blocks")
+
+    def test_a_high_finding_set_aside_gives_a_reason_of_four_words(self):
+        for item in (dict(DEFECT, origin="pre-existing"), dict(DEFECT), dict(QUESTION), self.UNSEEN):
+            for reason in ("", "ok", "not a problem"):
+                self.refused(dict(item, blocks=False, blocks_reason=reason), "four words")
+            self.assertEqual(verdict.lint([dict(item, blocks=False, blocks_reason=self.REASON)], STATE), [])
+        self.assertEqual(verdict.lint([dict(DEFECT, severity="Medium", blocks=False, blocks_reason="")], STATE), [])
+
+    def test_an_introduced_blocker_or_critical_is_never_set_aside(self):
+        for severity in ("Blocker", "critical"):
+            for item in (DEFECT, QUESTION, self.UNSEEN):
+                self.refused(dict(item, severity=severity, blocks=False, blocks_reason=self.REASON),
+                             "High or lower")
+        old = dict(DEFECT, severity="Critical", origin="pre-existing", blocks=False, blocks_reason=self.REASON)
+        self.assertEqual(verdict.lint([old], STATE), [])
+
+    def test_merge_order_words_do_not_retype_a_confirmed_defect(self):
+        for issue in ("It merges the two maps before the loop.", "The lock is left unreleased on the error path."):
+            defect = dict(DEFECT, severity="Low", blocks=False, blocks_reason="", issue=issue)
+            self.assertEqual(verdict.lint([defect], STATE), [])
+            self.refused(dict(ADVISORY, issue=issue), "sets an order")
+        self.refused(dict(DEFECT, severity="Low", blocks=False, issue="Needs the column of !7."),
+                     "names another merge request")
+
+    def test_a_requirement_of_none_leaves_nothing_unreviewed(self):
+        result = decide([dict(self.UNSEEN, blocks_reason=self.REASON, requirement='"None".')])
+        self.assertEqual((result["code_verdict"], result["approve_allowed"]), ("approve", True))
+
+
 class BlockingRule(unittest.TestCase):
     """Only a finding filed as blocking holds the merge; what could not be checked never does alone."""
     OLD = dict(DEFECT, severity="Low", origin="pre-existing", blocks=False, blocks_reason="")
     ABSENT = dict(QUESTION, title="Storage of the new field is not visible", status="not verifiable here",
-                  searched_in="this repository and the two beside it")
+                  searched_in="this repository and the two beside it", blocks=False,
+                  blocks_reason="The storage code is not here.")
 
     def judged(self, *items):
         self.assertEqual(verdict.lint(list(items), STATE), [])
@@ -196,12 +238,11 @@ class BlockingRule(unittest.TestCase):
         self.assertIn("**Comments, do not block**\n- Low, pre-existing: Old flaw 0 (`src/f0.py:3`)", note)
 
     def test_only_an_absent_package_rated_high_never_requires_changes(self):
-        for item in (self.ABSENT, dict(self.ABSENT, blocks=False)):
-            result, text = self.judged(item)
-            self.assertEqual((result["code_verdict"], result["approve_allowed"]), ("approve", True))
-            self.assertIn("Not checked (not verifiable here):\n- Storage of the new field is not visible "
-                          "(src/f0.py:3). Searched in: this repository and the two beside it", text)
-        result, text = self.judged(dict(self.ABSENT, status="unconfirmed", blocks=False))
+        result, text = self.judged(self.ABSENT)
+        self.assertEqual((result["code_verdict"], result["approve_allowed"]), ("approve", True))
+        self.assertIn("Not checked (not verifiable here):\n- Storage of the new field is not visible "
+                      "(src/f0.py:3). Searched in: this repository and the two beside it", text)
+        result, text = self.judged(dict(self.ABSENT, status="unconfirmed"))
         self.assertEqual(result["code_verdict"], "approve")
         self.assertIn("Code verdict: approve with comments\n", text)
 
@@ -225,7 +266,7 @@ class BlockingRule(unittest.TestCase):
     def test_a_high_confirmed_introduced_defect_cannot_be_waved_through_without_a_reason(self):
         for severity in verdict.STOPS:
             item = dict(DEFECT, severity=severity, blocks=False, blocks_reason="")
-            self.assertIn("blocks_reason", verdict.lint([item], STATE)[0], severity)
+            self.assertIn("blocks_reason", " ".join(verdict.lint([item], STATE)), severity)
         self.assertEqual(verdict.lint([dict(item, blocks_reason="Only the unused admin page calls it.")], STATE), [])
         self.assertEqual(verdict.lint([dict(item, severity="Medium")], STATE), [])
 

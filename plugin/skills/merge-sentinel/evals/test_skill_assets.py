@@ -133,6 +133,10 @@ class SkillAssetTests(unittest.TestCase):
                        "deciding question", "**Blocker, Critical**: lost or wrong data", "**High**: the same harms",
                        "**Medium**: a real defect"):
             self.assertIn(phrase, brief)
+        adjudication = brief.split("## Adjudication", 1)[1]
+        self.assertNotIn("or open (", adjudication)
+        for status in ("confirmed", "unconfirmed", "not verifiable here"):
+            self.assertIn(status, adjudication)
 
     def test_a_low_defect_missed_earlier_is_still_a_defect(self) -> None:
         content = self.read_reference("rereview.md")
