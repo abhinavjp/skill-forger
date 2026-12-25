@@ -10,6 +10,7 @@ import difflib
 import hashlib
 import json
 import os
+import posixpath
 import re
 import subprocess
 import urllib.parse
@@ -130,6 +131,11 @@ def _json(path: Path, value: object) -> None:
 
 def _hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def read_hash(text: str | None) -> str | None:
+    """One file as a read gave it: "" when not there or empty, None when it could not be read."""
+    return None if text is None else _hash(text) if text else ""
 
 
 def _count(diff: str) -> tuple[int, int, int]:
@@ -321,21 +327,41 @@ def _review_policy(out: Path, command: str, named: str, files: list, read, ref: 
         raise SnapshotError(f"{error}. Nothing was taken; fix it and run again: {repair}") from None
     if source:
         source["hash"] = _hash(text)
+        named_files = _named_documents(text, source)
+        if named_files:
+            source["named"] = {name: read_hash(read(name)) for name in named_files}
     return text, source, stated_gates(text or "")
+
+
+def _named_documents(text: str, source: dict) -> list[str]:
+    """Documents a policy names, as written and next to it: the rules it sends the reviewer to."""
+    from .sources import DOC
+    folder = posixpath.dirname(source["path"]) if source["from"] == "target" else ""
+    names = set()
+    for raw in DOC.findall(text):
+        name = re.sub(r"^(\./)+", "", raw)
+        names.update(posixpath.normpath(p) for p in (name, posixpath.join(folder, name)))
+    return sorted(n for n in names if not n.startswith("../") and n != source["path"])
 
 
 def policy_moved(transport, state: dict, target: str) -> str:
     """Why the policy this review followed may not be the one in force now, or ""."""
+    def read(name):
+        return _raw_file(transport, state["project"], name, target) if target else ABSENT
+
     try:
-        text, _ = _policy(state.get("policy_named") or "", state["files"],
-                          lambda name: _raw_file(transport, state["project"], name, target) if target else ABSENT,
-                          target)
+        text, _ = _policy(state.get("policy_named") or "", state["files"], read, target)
     except SnapshotError as error:
         return f"the policy could not be read again ({error})"
     then = (state.get("policy_source") or {}).get("hash", "")
     if text is None:  # one that take could not read either already leaves the coverage incomplete
         return "" if POLICY_UNREAD in state["problems"] else "the project policy could not be read again"
-    return "" if (_hash(text) if text else "") == then else "the project policy changed after the snapshot"
+    if read_hash(text or "") != then:
+        return "the project policy changed after the snapshot"
+    for name, was in ((state.get("policy_source") or {}).get("named") or {}).items():
+        if read_hash(read(name)) != was:
+            return f"{printable(name)}, which the policy names, changed after the snapshot or could not be read"
+    return ""
 
 
 def policy_origin(state: dict) -> str:
@@ -401,9 +427,10 @@ def fetch(transport: Transport, mr: str, out: Path, policy_path: str = "") -> di
     state = {
         "schema_version": SCHEMA, "mode": "gitlab", "host": transport.host, "project": project, "iid": iid,
         "refs": {k: refs.get(k) for k in ("base_sha", "start_sha", "head_sha")},
-        "mr": {name: info.get(name) for name in (
+        "mr": dict({name: info.get(name) for name in (
             "title", "state", "draft", "source_branch", "target_branch", "has_conflicts",
             "detailed_merge_status", "blocking_discussions_resolved", "web_url")},
+            labels=sorted(map(str, info.get("labels") or []))),
         "author": (info.get("author") or {}).get("username", "?"),
         "description": info.get("description") or "",
         "pipeline": {"id": pipeline.get("id"), "status": pipeline.get("status"), "sha": pipeline.get("sha")},
@@ -745,6 +772,8 @@ def index(out: Path, full: bool = False) -> list[str]:
     if state["mode"] == "gitlab":
         text = state["description"]
         items.append(f"Title: {state['mr']['title']}")
+        if state["mr"].get("labels"):
+            items.append("Labels: " + ", ".join(map(printable, state["mr"]["labels"])))
         items.append(keyed(f"Description:\n{text}", description_key(state)) if len(text) <= INLINE_DESCRIPTION
                      else f"Description: {len(text)} chars -> show --description")
         references = sorted(set(REFERENCE.findall(
@@ -1083,6 +1112,8 @@ def delta(previous: dict, current: dict) -> list[str]:
     ):
         lines.append(f"{title}: {', '.join(map(printable, names)) if names else 'none'}")
     if previous.get("policy_source") != current.get("policy_source"):
-        lines.append(f"Policy changed: {policy_origin(previous)} -> {policy_origin(current)}")
+        then, now = policy_origin(previous), policy_origin(current)
+        lines.append(f"Policy changed: {then} -> {now}" if then != now
+                     else f"Policy changed: a document that {now} names was edited")
     lines.append(f"diffs unchanged: {sum(1 for p in new if old.get(p) == new[p])}")
     return lines

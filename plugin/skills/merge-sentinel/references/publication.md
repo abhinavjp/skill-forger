@@ -2,7 +2,7 @@
 
 ## Failures and uncertainty
 
-`publish.py` reports each operation. `failed` did not happen: fix the cause and run the same command again. `UNCERTAIN` may have happened: run the same command again; it reads the remote first and sends only what is absent. `skipped` is already there. A stale head, or a policy edited or unreadable since the snapshot, stops every write: snapshot again and review what moved. Head, target and policy are re-read before every write, so a change mid-batch stops the rest; one landing between that read and the write cannot be stopped. `approve` waits while this reviewer's own threads are open. Report what was and was not published.
+`publish.py` reports each operation. `failed` did not happen: fix the cause and run the same command again. `UNCERTAIN` may have happened: run the same command again; it reads the remote first and sends only what is absent. `skipped` is already there. Head, target, title, description, the policy, the documents it names and the cited requirement documents on the target branch are read again before every write: any of them changed or unreadable stops it and the rest (snapshot again and review what moved). One landing between that read and the write cannot be stopped. A grant revoked meanwhile covers no later write. `approve` also waits for this reviewer's own threads; for a mergeable, open, non-draft request; for comments of others that are no newer, edited, removed or reopened than the snapshot read; for unchanged labels; and, under a merge gate, for a pipeline that passed still passing. No script checks `conditions_met` or reads an issue or outside tracker: say what the approval took from them. Report what was and was not published.
 
 ## Writing through a connector
 

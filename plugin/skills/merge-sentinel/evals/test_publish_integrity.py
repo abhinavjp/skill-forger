@@ -13,8 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import publish  # noqa: E402
 import test_snapshot as ts  # noqa: E402  (the module, so that its test classes do not run here twice)
-from reviewlib import basis, gitlab  # noqa: E402
-from validate_publication import ValidationError  # noqa: E402
+from reviewlib import basis, gitlab, shown, snapshot, sources  # noqa: E402
+from validate_publication import ValidationError, revoke_grant  # noqa: E402
 
 HEAD = ts.HEAD
 PUSHED = "c" * 40
@@ -108,6 +108,132 @@ class MidBatch(ts.Base):
 
         after(self.fake, 1, fail)
         self.stopped(1, "gateway")
+
+    def test_new_words_of_the_change_between_writes_stop_every_later_write(self):
+        for field, value in (("description", "see group/lib!7\n\nMust also keep an audit record."),
+                             ("title", "T ABC-12 and audit")):
+            for written in (1, 2):
+                with self.subTest(field=field, written=written):
+                    self.setUp()
+                    after(self.fake, written, lambda: self.fake.info.update({field: value}))
+                    self.stopped(written, f"the {field} changed")
+
+    def test_marking_the_title_draft_is_not_a_change_of_its_words(self):
+        self.fake.info["title"] = "Draft: T ABC-12"
+        lines, status = self.run_batch()
+        self.assertEqual((status, len(self.fake.writes)), (0, 3), lines)
+
+    def test_a_description_edited_before_publishing_sends_nothing(self):
+        self.fake.info["description"] = "Must also keep an audit record."
+        with self.assertRaisesRegex(ValidationError, "the description changed"):
+            self.run_batch()
+        self.assertEqual(self.fake.writes, [])
+
+    def test_labels_are_read_and_a_change_of_them_holds_the_approval(self):
+        self.fake.info["labels"] = ["needs-security-review"]
+        self.take(self.fake)
+        self.assertIn("needs-security-review", "\n".join(snapshot.index(self.out)))
+        after(self.fake, 1, lambda: self.fake.info.update(labels=["do-not-merge"]))
+        self.held("the labels changed")
+
+    def test_a_cited_requirement_changing_on_the_target_branch_stops_every_later_write(self):
+        self.fake.info["description"] = "Implements docs/spec.md"
+        self.fake.raw.update({("docs/spec.md", HEAD): b"Retry 3 times.\n", ("docs/spec.md", "main"): b"Retry 3 times.\n"})
+        self.take(self.fake)
+        sources.collect(self.out, self.fake)
+        shown.remember(self.out, [source["key"] for source in sources.load(self.out)])
+        after(self.fake, 1, lambda: self.fake.raw.update({("docs/spec.md", "main"): b"Retry 3 times and audit.\n"}))
+        self.stopped(1, "docs/spec.md, which the change cites")
+
+    def test_an_approval_says_which_tracker_it_did_not_read(self):
+        lines, status = self.run_batch()
+        self.assertEqual(status, 0, lines)
+        self.assertIn("ABC-12", "\n".join(line for line in lines if "Not read or rechecked" in line))
+
+    def test_a_document_the_policy_names_changing_stops_every_later_write(self):
+        for written in (1, 2):
+            with self.subTest(written=written):
+                self.setUp()
+                self.fake.raw.update({POLICY: b"## Sources\n- Follow docs/rules.md for every change.\n",
+                                      ("docs/rules.md", "main"): b"Retries stop after 3.\n"})
+                self.take(self.fake)
+                after(self.fake, written, lambda: self.fake.raw.update(
+                    {("docs/rules.md", "main"): b"Retries stop after 3. Every retry is audited.\n"}))
+                self.stopped(written, "docs/rules.md, which the policy names")
+
+    def held(self, why, sent=2):
+        lines, status = self.run_batch()
+        text = "\n".join(lines)
+        self.assertEqual((status, len(self.fake.writes)), (2, sent), text)
+        self.assertNotIn("/approve", " ".join(path for path, _ in self.fake.writes))
+        self.assertIn(why, text)
+        return text
+
+    def test_words_of_another_person_that_the_review_did_not_read_hold_the_approval(self):
+        comment = {"id": "n2", "notes": [{"id": 8, "body": "It must also be audited.", "author": {"username": "lead"},
+                                          "resolvable": False}]}
+        changes = {
+            "new": lambda: self.fake.discussions.append(comment),
+            "edited": lambda: self.fake.discussions[0]["notes"][0].update(body="Name the limit and audit it."),
+            "deleted": lambda: self.fake.discussions[0]["notes"].clear(),
+        }
+        for name, change in changes.items():
+            for written in (0, 1):
+                with self.subTest(name, written=written):
+                    self.setUp()
+                    if written:
+                        after(self.fake, written, change)
+                    else:
+                        change()  # before publishing
+                    self.held("changed since the review read")
+
+    def test_a_thread_of_another_person_opened_again_holds_the_approval(self):
+        self.fake.discussions[0]["notes"][0]["resolved"] = True
+        self.take(self.fake)
+        after(self.fake, 1, lambda: self.fake.discussions[0]["notes"][0].update(resolved=False))
+        self.held("changed since the review read")
+
+    def test_system_notes_and_settled_threads_do_not_hold_the_approval(self):
+        system = {"id": "s1", "notes": [{"id": 9, "body": "added 1 commit", "system": True,
+                                         "author": {"username": "dev"}}]}
+        after(self.fake, 1, lambda: (self.fake.discussions.append(system),
+                                     self.fake.discussions[0]["notes"][0].update(resolved=True)))
+        lines, status = self.run_batch()
+        self.assertEqual((status, len(self.fake.writes)), (0, 3), lines)
+
+    def test_a_merge_request_turned_draft_or_closed_is_not_approved(self):
+        for field, value in (("draft", True), ("state", "closed")):
+            with self.subTest(field):
+                self.setUp()
+                after(self.fake, 2, lambda: self.fake.info.update({field: value}))
+                self.held("mergeable")
+
+    def test_a_grant_revoked_between_writes_covers_nothing_more(self):
+        def revoke():
+            ledger = json.loads(self.ledger.read_text(encoding="utf-8"))
+            revoke_grant({"schema_version": 1, "grant_id": "g"}, ledger)
+            self.ledger.write_text(json.dumps(ledger), encoding="utf-8")
+
+        after(self.fake, 1, revoke)
+        text = self.held("no grant covers top-level-note", sent=1)
+        self.assertIn("NOT SENT approve", text)
+
+    def test_conditions_the_run_declares_are_said_to_be_unchecked(self):
+        self.ledger.unlink()
+        self.grant(*ALL, conditions=["ci-green"])
+        lines, status = self.send(self.fake, *BATCH, items=[], relies_on=[], conditions_met=["ci-green"])
+        self.assertEqual(status, 0, lines)
+        self.assertIn("ci-green", "\n".join(line for line in lines if "not checked" in line))
+
+    def test_a_pipeline_that_stopped_passing_holds_the_approval_a_gate_rests_on(self):
+        self.fake.raw[POLICY] = b"## Merge gates\n- The pipeline is green\n"
+        self.fake.info["head_pipeline"] = {"id": 3, "status": "success", "sha": HEAD}
+        gate = self.take(self.fake)["gates"][0]["id"]
+        after(self.fake, 2, lambda: self.fake.info.update(head_pipeline={"id": 4, "status": "failed", "sha": HEAD}))
+        lines, status = self.send(self.fake, *BATCH, items=[], relies_on=[],
+                                  gates={gate: {"state": "met", "basis": "pipeline success"}})
+        self.assertEqual((status, len(self.fake.writes)), (2, 2), lines)
+        self.assertIn("pipeline", "\n".join(lines))
 
 
 def ours(ident="t1", path="src/f0.py", resolved=False):

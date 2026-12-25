@@ -101,6 +101,7 @@ def collect(out: Path, transport) -> None:
                 cite(text, entry["path"], entry["path"])
     refs = _open_references(state, transport)
     sources, used, notes, absent = [], 0, [], []
+    target = (state["mr"].get("target_branch") if state["mode"] == "gitlab" and transport else "") or ""
     for path, where in citing.items():
         if path in changed or path.startswith("../"):
             continue
@@ -117,6 +118,8 @@ def collect(out: Path, transport) -> None:
         used += len(text) if inline else 0
         sources.append({"id": f"S{number}", "path": path, "cited_by": sorted(set(where))[:3], "chars": len(text),
                         "key": snapshot.text_key(path, text), "inline": inline})
+        if target and {"description", "commit messages", "a discussion"} & set(where):  # requirement text
+            sources[-1]["target"] = snapshot.read_hash(snapshot._raw_file(transport, state["project"], path, target))
     if absent:
         notes.append("Cited, but not in the repository at head: " + ", ".join(absent[:8])
                      + (f" and {len(absent) - 8} more" if len(absent) > 8 else ""))
@@ -136,6 +139,16 @@ def save(out: Path, sources: list, refs: list, notes: list = ()) -> None:
 
 def _stored(out: Path, name: str) -> list:
     return (snapshot.record_file(Path(out) / "sources.json") or {}).get(name) or []
+
+
+def moved(out: Path, state: dict, transport, target: str) -> str:
+    """Why a cited requirement may say something else on the target branch than it did at take, or ""."""
+    for source in load(out):
+        if "target" in source and source["target"] != snapshot.read_hash(
+                snapshot._raw_file(transport, state["project"], source["path"], target)):
+            return (f"{snapshot.printable(source['path'])}, which the change cites, changed on the target branch "
+                    "after the snapshot or could not be read")
+    return ""
 
 
 def load(out: Path) -> list[dict]:

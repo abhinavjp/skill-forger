@@ -36,6 +36,7 @@ class Fake(gitlab.Transport):
         self.diffs = [{"old_path": f"src/f{n}.py", "new_path": f"src/f{n}.py", "diff": DIFF} for n in range(files)]
         self.discussions = list(notes)
         self.raw = {}
+        self.info = {}  # fields of the merge request a test sets or changes
         self.count = str(files)
 
     def request(self, method, path, params=None, body=None):
@@ -53,17 +54,18 @@ class Fake(gitlab.Transport):
             if key not in self.raw:
                 raise gitlab.TransportError("missing", 404)
             return self.raw[key]
-        for suffix, items in (("/diffs", self.diffs), ("/discussions", self.discussions), ("/commits", [])):
+        for suffix, items in (("/diffs", self.diffs), ("/discussions", self.discussions), ("/commits", []),
+                              ("/jobs", [])):
             if path.endswith(suffix):
                 return json.dumps(items[(page - 1) * 100:page * 100]).encode()
         if path == "user":
             return b'{"username": "reviewer"}'
         if path.endswith("/approvals"):
             return b'{"approvals_left": 1}'
-        return json.dumps({
+        return json.dumps(dict({
             "diff_refs": {"base_sha": BASE, "start_sha": BASE, "head_sha": self.head},
             "changes_count": self.count, "title": "T ABC-12", "description": "see group/lib!7",
-            "target_branch": "main", "detailed_merge_status": "mergeable"}).encode()
+            "target_branch": "main", "detailed_merge_status": "mergeable"}, **self.info)).encode()
 
     def _apply(self, path, body):
         self.writes.append((path, body))

@@ -26,9 +26,13 @@
   `publish.py` derive the verdict, holds and approval permission, and a
   suggestion that would hold the change is refused.
 - **Writes and approval held to what is still true.** `publish.py` reads the
-  head, target and policy again before every write and stops the rest
-  ("NOT SENT", "STOPPED: N written, M not sent"). Approval also waits for this
-  reviewer's own threads and a mergeable request. A thread closes only on words
+  head, target, title, description, policy, the documents the policy names,
+  cited requirement documents on the target branch and the grant again before
+  every write, and stops what they no longer cover ("NOT SENT", "STOPPED: N
+  written, M not sent"). Approval also waits for this reviewer's own threads, a
+  mergeable, non-draft request, others' comments as the review read them,
+  unchanged labels and, under a merge gate, a pipeline still passing. It says
+  which grant conditions were only declared and which issues were not read. A thread closes only on words
   shown to be newer than it: unsigned threads at the current head, unpositioned
   threads and moved flagged lines get a reply instead. Only "settled" counts as
   settled, the input cannot set the script's own values, and a signature line

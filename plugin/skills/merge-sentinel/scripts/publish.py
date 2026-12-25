@@ -39,7 +39,7 @@ import urllib.parse
 from pathlib import Path
 
 import validate_publication as guard
-from reviewlib import basis, snapshot
+from reviewlib import basis, snapshot, sources
 from reviewlib import verdict as rules
 from reviewlib.gitlab import TransportError, _netloc, connect
 from reviewlib.models import (LockedError, ValidationError, atomic_write_json, file_lock, load_json)
@@ -52,6 +52,11 @@ QUESTION = re.compile(r"\A\s*\*\*Question: ")  # finding_body's first line for a
 HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 SEVERITIES = ("Blocker", "Critical", "High", "Medium", "Low", "Question")
 FIELDS = ("title", "issue", "why", "fix")
+
+
+DRAFT = re.compile(r"\A(?:\s*(?:draft:|wip:|\[draft\]|\(draft\)))+\s*", re.I)
+# Issues and tracker keys a merge request names: requirement text no script here can watch.
+TRACKED = re.compile(r"\b[A-Z][A-Z0-9]{1,9}-[0-9]+\b|(?<![\w&/])#[0-9]+\b")
 
 
 def _text(value: object) -> str:
@@ -778,10 +783,43 @@ def _position(out: Path, state: dict, item: dict) -> dict:
     return position
 
 
+def _words_of_others(threads: dict, me: str) -> dict:
+    """(thread, note) -> (words, still open) of everything others wrote, {thread id: notes} given."""
+    return {(ident, note.get("id")): (note.get("body"), bool(note.get("resolvable") and not note.get("resolved")))
+            for ident, notes in threads.items() for note in notes
+            if _author(note) != me and not note.get("system")}
+
+
+def _unread_words(out: Path, live: dict, me: str) -> bool:
+    """Whether others wrote, edited, removed or reopened something after the snapshot read the discussions."""
+    raw = json.loads((out / "raw" / "discussions.json").read_text(encoding="utf-8"))
+    then = _words_of_others({str(d.get("id")): d.get("notes") or [] for d in raw}, me)
+    now = _words_of_others(live, me)
+    return bool(set(then) - set(now)) or any(
+        key not in then or words != then[key][0] or (still_open and not then[key][1])
+        for key, (words, still_open) in now.items())
+
+
+def _approval_held(out: Path, state: dict, info: dict, live: dict, me: str) -> str:
+    """Why the merge request of this moment holds the approval, or ""."""
+    if _mergeability(info) != "mergeable":
+        return "GitLab does not report the merge request as mergeable"
+    if _unread_words(out, live, me):
+        return "a comment or thread changed since the review read the discussions"
+    labels = (state.get("mr") or {}).get("labels")
+    if labels is not None and sorted(map(str, info.get("labels") or [])) != labels:
+        return "the labels changed after the snapshot"
+    if (any(gate.get("scope") == "merge" for gate in state.get("gates") or [])
+            and (state.get("pipeline") or {}).get("status") == "success"
+            and (info.get("head_pipeline") or {}).get("status") != "success"):
+        return "the pipeline a merge gate may rest on no longer reports success"
+    return ""
+
+
 def _mergeability(info: dict) -> str:
     """Whether an approval may be sent: not_approved is the one hold the approval itself clears."""
     level, status = rules.merge_status(info)
-    if info.get("has_conflicts"):
+    if info.get("has_conflicts") or info.get("draft") or info.get("state") not in (None, "opened"):
         return "blocked"
     if level == "eligible" or status == "not_approved":
         return "mergeable"
@@ -955,17 +993,22 @@ def _grant(state: dict, given: dict, ledger: dict) -> dict | None:
     return None
 
 
-def _approval_unavailable(state: dict, info: dict, batch: dict, ledger: dict) -> tuple[str, str]:
+def _asked(state: dict, batch: dict) -> dict:
+    """What a grant is asked to cover. "conditions_met" is the run's own word: no script can check it."""
+    return {"target": {"repository": state["project"], "merge_request": state["iid"]},
+            "remote": {"head_sha": state["refs"]["head_sha"]}, "conditions_met": batch.get("conditions_met", [])}
+
+
+def _approval_unavailable(out: Path, state: dict, info: dict, batch: dict, ledger: dict, live: dict,
+                          me: str) -> tuple[str, str]:
     """Why the grant or the provider does not allow the approval now: in full, and for the note."""
-    if _mergeability(info) != "mergeable":
-        why = "GitLab does not report the merge request as mergeable"
+    why = _approval_held(out, state, info, live, me)
+    if why:
         return f"approve refused: {why}", why
-    asked = {"target": {"repository": state["project"], "merge_request": state["iid"]},
-             "remote": {"head_sha": state["refs"]["head_sha"]}, "conditions_met": batch.get("conditions_met", [])}
     trial = copy.deepcopy(ledger)  # the grant given now is recorded with the writes, not here
     revoked = _grant(state, batch["grant"], trial) if "grant" in batch else None
     try:
-        guard._authorize(asked, trial, "approve")
+        guard._authorize(_asked(state, batch), trial, "approve")
     except ValidationError as error:
         known = revoked and "approve" in revoked["operations"]
         return (f"approve refused: {error}" + (". A grant of the same scope was revoked" if known else ""),
@@ -973,8 +1016,8 @@ def _approval_unavailable(state: dict, info: dict, batch: dict, ledger: dict) ->
     return "", ""
 
 
-def _judge_approval(transport, base: str, state: dict, info: dict, batch: dict, ledger: dict, me: str,
-                    live: dict) -> tuple:
+def _judge_approval(transport, base: str, out: Path, state: dict, info: dict, batch: dict, ledger: dict,
+                    me: str, live: dict) -> tuple:
     """(batch, lines): an approval that is refused is left out, and the rest of the review is still sent."""
     if not any(op.get("kind") == "approve" for op in batch.get("operations") or []):
         return batch, []
@@ -989,7 +1032,7 @@ def _judge_approval(transport, base: str, state: dict, info: dict, batch: dict, 
         reason, public = f"approve refused: {held}", held_public
     lasting = bool(reason)  # about the review itself, not about the merge facts of this moment
     if not reason:
-        reason, public = _approval_unavailable(state, info, batch, ledger)
+        reason, public = _approval_unavailable(out, state, info, batch, ledger, live, me)
     if not reason:
         return batch, []
     key = _digest(state["project"], state["iid"], state["refs"]["head_sha"], "approve", "", "")
@@ -1019,7 +1062,7 @@ def with_result(transport, out: Path, batch: dict) -> dict:
     return batch
 
 
-def _stale(transport, base: str, state: dict) -> tuple[dict, str]:
+def _stale(transport, out: Path, base: str, state: dict) -> tuple[dict, str]:
     """The merge request as it is now, and why this review no longer speaks for it ("" while it does).
 
     Asked again before every write. The provider holds only the approval to a head, so a push or an edit
@@ -1036,16 +1079,28 @@ def _stale(transport, base: str, state: dict) -> tuple[dict, str]:
             or target != (state.get("mr") or {}).get("target_branch", target)):
         return info, ("the merge request is compared against another target now; take the snapshot again and "
                       "review what changed")
+    title = (state.get("mr") or {}).get("title")
+    words = (("title", title, info.get("title")),
+             ("description", state.get("description"), info.get("description") or ""))
+    # GitLab writes "Draft:" into the title itself; the draft state is judged by _mergeability
+    changed = [name for name, then, now in words
+               if then is not None and DRAFT.sub("", then) != DRAFT.sub("", str(now))]
+    if changed:
+        return info, (f"the {' and '.join(changed)} changed after the snapshot; take the snapshot again and review "
+                      "what the change asks now")
     moved = snapshot.policy_moved(transport, state, target)
     if moved:
         return info, f"{moved}; take the snapshot again and judge the change by the policy it prints"
+    moved = sources.moved(out, state, transport, target)
+    if moved:
+        return info, f"{moved}; take the snapshot again and judge the change by what it says now"
     return info, ""
 
 
 def _before_write(transport, out: Path, base: str, state: dict, request: dict, me: str) -> tuple[str, str]:
     """(why nothing more may be written, why this write may not be sent), read just before the write."""
     try:
-        info, stale = _stale(transport, base, state)
+        info, stale = _stale(transport, out, base, state)
         if stale or request["kind"] not in ("approve", "resolve"):
             return stale, ""
         discussions = list(transport.pages(base + "/discussions"))
@@ -1056,14 +1111,14 @@ def _before_write(transport, out: Path, base: str, state: dict, request: dict, m
             if _unseen_reply(out, request["thread"], notes, me):
                 return "", f"resolve refused: {NEWER_REPLY}"
             return "", ""
-        open_ours = [str(d.get("id")) for d in discussions if _ours_open(d.get("notes") or [], me)]
+        live = {str(d.get("id")): d.get("notes") or [] for d in discussions}
+        open_ours = [ident for ident, notes in live.items() if _ours_open(notes, me)]
+        why = _approval_held(out, state, info, live, me)
     except Exception as error:  # what cannot be read again is not taken to be unchanged
         return f"the merge request could not be read again ({error}); run the same command again", ""
     if open_ours:
         return "", f"approve refused: this reviewer's thread {', '.join(open_ours)} is not resolved"
-    if _mergeability(info) != "mergeable":
-        return "", "approve refused: GitLab does not report the merge request as mergeable"
-    return "", ""
+    return "", f"approve refused: {why}" if why else ""
 
 
 def publish(transport, out: Path, ledger_path: Path, batch: dict, dry_run: bool = False,
@@ -1082,7 +1137,7 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failur
     base = f"projects/{urllib.parse.quote(state['project'], safe='')}/merge_requests/{state['iid']}"
     batch = with_result(transport, out, batch)
     head = state["refs"]["head_sha"]
-    info, stale = _stale(transport, base, state)
+    info, stale = _stale(transport, out, base, state)
     if stale:
         raise ValidationError(stale)
     refs = info.get("diff_refs") or {}
@@ -1116,7 +1171,8 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failur
                  _uncompared={t for t, intact in titles if intact is None})
     open_threads = [(ident, first["position"].get("new_path"), now[ident][0], _title_of(first.get("body", "")))
                     for ident, first in mine if not first.get("resolved")]
-    batch, lines = _judge_approval(transport, base, state, info, batch, guard._load_ledger(ledger_path), me, live)
+    batch, lines = _judge_approval(transport, base, out, state, info, batch, guard._load_ledger(ledger_path),
+                                   me, live)
     refused = 2 if batch.get("_refused") else 0
     planned = plan(out, state, batch)
     apart = {op.get("item") for op in batch["operations"] if op.get("distinct")}
@@ -1199,6 +1255,7 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failur
         return lines + [f"would send {r['label']}" for r in pending], refused
 
     status = written = 0
+    declared, approved = set(), False  # what this run said of a grant, and whether it approved
     resolved = {r["thread"]: all(n.get("resolved") for n in live.get(r["thread"]) or [] if n.get("resolvable"))
                 for r in planned if r["kind"] in ("resolve", "reopen")}
     for number, request in enumerate(pending):
@@ -1208,6 +1265,12 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failur
             lines.append(f"NOT SENT {request['label']}: an earlier write failed; run the same command again")
             continue
         stale, held = _before_write(transport, out, base, state, request, me)
+        if not (stale or held):  # a grant revoked since the last write covers nothing more
+            current = guard._load_ledger(ledger_path)
+            try:
+                grant = current["grants"][guard._authorize(_asked(state, batch), current, request["kind"])]
+            except ValidationError as error:
+                held = f"{request['kind']} refused: {error}"
         if stale:  # the review no longer speaks for the merge request: nothing further goes out
             for rest in pending[number:]:
                 _record(ledger_path, rest["key"], "failed", error="not sent")
@@ -1243,9 +1306,16 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failur
             continue
         _record(ledger_path, request["key"], "confirmed", remote_id, undoes=request["undoes"])
         written += 1
+        declared.update(grant.get("conditions", []))
+        approved = approved or request["kind"] == "approve"
         if request["kind"] in ("resolve", "reopen"):
             resolved[request["thread"]] = request["kind"] == "resolve"
         lines.append(f"confirmed {request['label']} -> {remote_id}")
+    if declared:
+        lines.append(f"Declared met by this run and not checked by the script: {', '.join(sorted(declared))}")
+    tracked = sorted(set(TRACKED.findall(f"{(state.get('mr') or {}).get('title')} {state.get('description')}")))
+    if approved and tracked:
+        lines.append(f"Not read or rechecked by this script: {', '.join(tracked)} (issues or an outside tracker)")
     return lines, status or refused
 
 
