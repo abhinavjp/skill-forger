@@ -714,6 +714,12 @@ class SetAside(MidBatch):
         self.assertEqual((status, len(self.fake.writes)), (0, 3), lines)
         self.assertIn("confirmed approve", "\n".join(lines))
 
+    def test_a_high_finding_keeps_its_thread_however_it_is_filed(self):
+        self.own_thread()
+        with self.assertRaisesRegex(Exception, "item 1 is this thread's finding.*only a Medium or Low"):
+            self.resolving(self.low(severity="High"))
+        self.assertEqual(self.fake.writes, [])
+
     def test_a_thread_is_not_resolved_without_the_reason_or_while_unchecked(self):
         self.own_thread()
         for item in (self.low(blocks_reason=""), self.low(blocks_reason="not now"), dict(self.UNSEEN, severity="Low",
