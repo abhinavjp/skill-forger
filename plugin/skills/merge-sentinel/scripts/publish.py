@@ -433,7 +433,7 @@ def _placed(item: dict) -> tuple:
 
 
 def _may_resolve(out: Path, request: dict, notes: list, items: list, me: str, at: int | None = None,
-                 apart: set = frozenset(), lost: bool = False) -> None:
+                 apart: set = frozenset(), lost: bool = False, files: list = ()) -> None:
     """Resolving hides a thread: it must be the thread that was read, about nothing the review still lists."""
     states = [n.get("resolved") for n in notes if n.get("resolvable")]
     if not notes or (states and all(states)):
@@ -443,14 +443,18 @@ def _may_resolve(out: Path, request: dict, notes: list, items: list, me: str, at
     first = notes[0]
     where, title = first.get("position") or {}, _words_of(_title_of(first.get("body", "")))
     at = at or where.get("new_line") or where.get("old_line")
+    home = where.get("new_path")  # the thread's file, under the names a rename gives it
+    homes = ({home} | {f["path"] for f in files if f["old_path"] == home}
+             | {f["old_path"] for f in files if f["path"] == home})
+    known = homes | {f[key] for f in files for key in ("path", "old_path")}
     for number, item in enumerate(items, 1):
         if _rated_down(item):
             continue
         path, line = _placed(item)
         holds = item.get("blocks") is True or rules._severe(item)
-        unplaced = holds and (path is None or path == where.get("new_path") and line is None)
+        unplaced = holds and (path not in known or path in homes and line is None)
         near = (_author(first) == me and (holds or item.get("type") in ("defect", "question"))
-                and (unplaced or path == where.get("new_path") and (lost or line and at and abs(at - line) <= 2))
+                and (unplaced or path in homes and (lost or line and at and abs(at - line) <= 2))
                 and not (item.get("distinct") or number in apart))
         same = title and title == _words_of(_text(item.get("title")))
         if near or same:
@@ -459,7 +463,7 @@ def _may_resolve(out: Path, request: dict, notes: list, items: list, me: str, at
                                   + ('; only a Medium or Low finding filed as not blocking, with a "blocks_reason" of '
                                      'four words or more, frees its thread' if item.get("blocks") is False else "")
                                   + ("" if same else '; if it is a different problem, set "distinct": true on it')
-                                  + (" (it gives no line to tell it apart by)" if unplaced and not same else "")
+                                  + (" (its path and line do not place it, so it cannot be told apart)" if unplaced and not same else "")
                                   + (" (the thread's line could not be placed in a file this large, so any item on "
                                      "that file may be it)" if lost and not same else ""))
 
@@ -1255,7 +1259,7 @@ def _publish(transport, out, ledger_path, batch, dry_run, run_lock, after_failur
     for request in planned:
         if request["kind"] == "resolve":
             _may_resolve(out, request, live.get(request["thread"]) or [], batch.get("items") or [], me,
-                         now.get(request["thread"], (None,))[0], apart, request["thread"] in lost)
+                         now.get(request["thread"], (None,))[0], apart, request["thread"] in lost, state["files"])
             notes = live.get(request["thread"]) or []
             _resolution(out, state, request, notes, transport, me, read, head)
 

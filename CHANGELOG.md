@@ -27,7 +27,8 @@
   suggestion that would hold the change is refused.
 - **A held finding keeps its thread however it is typed or placed.** An item of
   any type with the thread's title, or a High or blocking item with no usable
-  path or line, stops the reviewer resolving its own thread.
+  path or line, stops the reviewer resolving its own thread. A renamed file
+  counts under both its names.
 - **Only blocking findings block.** Each finding carries severity, origin,
   status, `blocks` and why. A confirmed blocker means changes required, an
   unconfirmed one (failing path traced) is a deciding question, the rest are

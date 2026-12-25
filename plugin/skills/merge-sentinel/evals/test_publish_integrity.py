@@ -695,12 +695,12 @@ class SetAside(MidBatch):
                                   relies_on=self.OPEN)
         self.assertEqual((status, len(self.fake.writes)), (0, 3), lines)
 
-    def own_thread(self):
+    def own_thread(self, path="src/f0.py"):
         body = "**High: Retry never stops**\n**Issue:** x\n\n<!-- merge-sentinel:fp=" + "a" * 64 + " -->"
         self.fake.discussions.append({"id": "o1", "notes": [{
             "id": 50, "body": body, "author": {"username": "reviewer"}, "resolvable": True, "resolved": False,
-            "position": {"new_path": "src/f0.py", "new_line": 3, "head_sha": "d" * 40}}]})
-        self.fake.raw[("src/f0.py", "d" * 40)] = b"keep\nold\ntail\n"  # raised before the quoted words
+            "position": {"new_path": path, "new_line": 3, "head_sha": "d" * 40}}]})
+        self.fake.raw[(path, "d" * 40)] = b"keep\nold\ntail\n"  # raised before the quoted words
         self.take(self.fake)
         self.grant("resolve", "reply", "top-level-note", "approve", grant_id="g2")
 
@@ -723,13 +723,30 @@ class SetAside(MidBatch):
                  "no line": {k: v for k, v in high.items() if k != "line"},
                  "no path": unplaced,
                  "line as text": dict(high, line="3"),
-                 "dotted path": dict(high, path="./src/f0.py")}
+                 "dotted path": dict(high, path="./src/f0.py"),
+                 "bare file name": dict(high, path="f0.py"),
+                 "prefixed path": dict(high, path="a/src/f0.py")}
         self.own_thread()
         for name, item in cases.items():
             with self.subTest(name):
                 with self.assertRaisesRegex(Exception, "item 1 is this thread's finding"):
                     self.resolving(item)
                 self.assertEqual(self.fake.writes, [])
+
+    def test_a_high_finding_keeps_its_thread_across_a_rename(self):
+        self.fake.diffs[0]["old_path"] = "src/before.py"
+        self.own_thread("src/before.py")
+        with self.assertRaisesRegex(Exception, "item 1 is this thread's finding"):
+            self.resolving(self.low(severity="High", title="Retried forever"))
+        self.assertEqual(self.fake.writes, [])
+
+    def test_a_high_finding_in_another_changed_file_does_not_hold_the_thread(self):
+        self.fake.diffs.append(dict(self.fake.diffs[0], old_path="src/f1.py", new_path="src/f1.py"))
+        self.fake.count = "2"
+        self.own_thread()
+        lines, status = self.send(self.fake, dict({"kind": "resolve", "thread": "o1", "reason": "accepted"}, **ts.SEEN),
+                              items=[self.low(severity="High", title="Retried forever", path="src/f1.py")], relies_on=[])
+        self.assertEqual(status, 0, lines)
 
     def test_a_high_finding_keeps_its_thread_however_it_is_filed(self):
         self.own_thread()
